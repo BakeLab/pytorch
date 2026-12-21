@@ -54,10 +54,10 @@
 	branch = develop
 [submodule "third_party/flash-attention"]
 	path = third_party/flash-attention
-	url = https://github.com/BakeLab/flash-attention.git
+	url = ../flash-attention.git
 [submodule "third_party/aiter"]
 	path = third_party/aiter
-	url = https://github.com/BakeLab/aiter.git
+	url = ../aiter.git
 [submodule "third_party/mslk"]
 	path = third_party/mslk
 	url = https://github.com/meta-pytorch/MSLK.git
