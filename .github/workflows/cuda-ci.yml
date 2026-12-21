@@ -26,6 +26,7 @@ jobs:
           ref: ${{ github.sha }}
           path: pytorch
           submodules: recursive
+          token: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
           persist-credentials: false
 
       - name: Checkout BakeLab Triton trim
@@ -34,6 +35,7 @@ jobs:
           repository: BakeLab/triton
           ref: trim
           path: triton
+          token: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
           persist-credentials: false
 
       - name: Build and test this commit with Clang 22
