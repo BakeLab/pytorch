@@ -22,7 +22,7 @@ import typing
 import unittest
 from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar
-from typing_extensions import NamedTuple
+from typing import NamedTuple
 from unittest.mock import patch
 
 import numpy as np
@@ -135,29 +135,9 @@ class MyCls:
     a = 1
 
 
-@torch.jit.script_if_tracing
-def inline_script_if_tracing(x):
-    return x + 1.2
-
-
-@torch.jit.ignore
-def inline_ignore(x):
-    return x + 3.4
-
-
-@torch.jit.unused
-def inline_unused(x):
-    return x + 5.6
-
-
 @functools.lru_cache
 def inline_lru_cache_fn_with_default_args(x, y, _=None):
     return torch.sin(x * y)
-
-
-@torch.jit.script_if_tracing
-def inline_script_if_tracing_fn_with_default_args(x, y, c=1.2):
-    return torch.cos(x * y) + c
 
 
 class WithLengthHint:
@@ -223,17 +203,6 @@ def deque_length_hints():
 
 class FunctionTests(torch._dynamo.test_case.TestCase):
     hw_classification = HardwareClassification.GENERIC
-
-    @make_test
-    def test_inline_jit_annotations(x):
-        x = inline_script_if_tracing(x)
-        x = inline_ignore(x)
-        x = inline_unused(x)
-        return
-
-    @make_test
-    def test_inline_script_if_tracing_fn_with_default_args(a, b):
-        return inline_script_if_tracing_fn_with_default_args(a, b)
 
     @make_test
     def test_inline_lru_cache_fn_with_default_args(a, b):
@@ -860,7 +829,7 @@ partial_fn = functools.partial(fn, scale=2)
         @make_test
         def test_itertools_batched(a):
             batches = []
-            for size in itertools.batched((1, 2, 3, 4, 5), 2):
+            for size in itertools.batched((1, 2, 3, 4, 5), 2, strict=False):
                 batches.append(torch.ones(size))
             return batches
 
@@ -1224,13 +1193,6 @@ partial_fn = functools.partial(fn, scale=2)
             RuntimeError, "invalid broadcast shape at dimension 1"
         ):
             compiled_fn(torch.randn(2, 3), torch.randn(2, 5))
-
-    @make_test
-    def test_is_in_onnx_export(x, y):
-        if torch.onnx.is_in_onnx_export():
-            return x - 1
-        else:
-            return y + 1
 
     @make_test
     def test_is_fx_tracing(x, y):
@@ -1688,11 +1650,6 @@ partial_fn = functools.partial(fn, scale=2)
             return x - 1
 
     @make_test
-    def test_get_autocast_gpu_dtype(x):
-        dtype = torch.get_autocast_gpu_dtype()
-        return x.type(dtype)
-
-    @make_test
     def test_is_any_autocast_enabled(x):
         if torch._C._is_any_autocast_enabled():
             return x + 1
@@ -2046,12 +2003,6 @@ partial_fn = functools.partial(fn, scale=2)
         tmp["c"] = v + tmp["d"]
         if "c" in tmp and "missing" not in tmp:
             return tmp["c"] - tmp["a"] + len(tmp)
-
-    @make_test
-    def test_inline_jit__unwrap_optional(x):
-        if torch.jit._unwrap_optional(x) is None:
-            return torch.ones(2, 2)
-        return x.sin()
 
     @make_test
     def test_zip_longest(x):
@@ -3323,16 +3274,10 @@ partial_fn = functools.partial(fn, scale=2)
         assert z.size() == y.size()  # noqa: S101
 
     @make_test
-    def test_jit_annotate(x):
-        y = torch.jit.annotate(Any, x + 1)
-        return y + 2
-
-    @make_test
     def test_is_contiguous_memory_format(tensor):
-        if torch.jit.is_scripting():
-            return None
-        elif tensor.is_contiguous(memory_format=torch.contiguous_format):
+        if tensor.is_contiguous(memory_format=torch.contiguous_format):
             return tensor + 1
+        return None
 
     def test_is_contiguous_frame_counts(self):
         data = [
@@ -3397,16 +3342,11 @@ partial_fn = functools.partial(fn, scale=2)
                 and torch.backends.mps.is_built()
             )
 
-        def is_mtia_available():
-            return hasattr(torch, "mtia") and torch.mtia.is_available()
-
         def clear_device_cache_like(x):
             if is_mps_available():
                 return x + 1
             elif torch.mps.is_available():
                 return x + 2
-            elif is_mtia_available():
-                return x + 3
             elif torch.cuda.is_available():
                 return x + 4
             elif torch.xpu.is_available():
@@ -3424,10 +3364,6 @@ partial_fn = functools.partial(fn, scale=2)
                 x = x + 7
             else:
                 x = x - 7
-            if torch.mtia.is_available():
-                x = x + 11
-            else:
-                x = x - 11
             return x
 
         opt_fn = torch.compile(top_level_predicates, backend="eager", fullgraph=True)
@@ -4252,20 +4188,6 @@ partial_fn = functools.partial(fn, scale=2)
         triple = functools.partial(multiply, y=3)
         return triple(x)
 
-    @unittest.skipUnless(torch.distributed.is_available(), "requires torch.distributed")
-    @make_test
-    def test_flat_param_same_storage_size(x, y):
-        import torch.distributed.fsdp._flat_param as flat_param
-
-        if flat_param._same_storage_size(x, 100):
-            x = x + 1
-        else:
-            x = x - 1
-        if flat_param._same_storage_size(y, 123):
-            y = y + 1
-        else:
-            y = y - 1
-        return x, y
 
     @parametrize(
         "attr",
@@ -5808,20 +5730,6 @@ class GraphModule(torch.nn.Module):
         g = torch.compile(fn, backend="eager", fullgraph=True)(t)
         self.assertEqual(e, g)
 
-    @unittest.skipIf(sys.platform == "darwin", "No mkldnn on MacOS")
-    def test_quantize_per_tensor(self):
-        def fn(t, scale, zero_point):
-            return torch.quantize_per_tensor(t, scale, zero_point, torch.quint8)
-
-        scale = torch.tensor(2.0)
-        zero_point = torch.tensor(10.0)
-        t = torch.rand((2, 2)) * scale + zero_point
-
-        result = fn(t, scale, zero_point)
-        compiled_fn = torch.compile(fn, fullgraph=True)  # noqa: UNSPECIFIED_BACKEND
-        compiled_result = compiled_fn(t, scale, zero_point)
-        self.assertEqual(compiled_result, result)
-
     def test_map_return(self):
         def fn(a, b):
             return map(lambda x: x + 1, [a, b])
@@ -6201,6 +6109,43 @@ class GraphModule(torch.nn.Module):
         self.assertTrue(issubclass(WrapperUserMethodVariable, BaseUserFunctionVariable))
         self.assertIs(WrapperUserMethodVariable._cpython_type, types.MethodType)
         self.assertIs(FunctionWrapperVariable._cpython_type, types.FunctionType)
+
+    def test_cached_classmethod_compile(self):
+        class Base:
+            offset = 1
+
+            @classmethod
+            @functools.cache
+            def get_offset(cls):
+                return cls.offset
+
+        class Derived(Base):
+            offset = 3
+
+        obj = Derived()
+
+        def fn(x):
+            return x + obj.get_offset() + Derived.get_offset() + Base.get_offset()
+
+        x = torch.randn(8)
+        self.assertEqual(torch.compile(fn, fullgraph=True)(x), fn(x))
+
+    def test_compiled_classmethod_preserves_fullgraph(self):
+        class Base:
+            @classmethod
+            @torch.compile(fullgraph=True)
+            def method(cls, x):
+                torch._dynamo.graph_break()
+                return x + 1
+
+        class Derived(Base):
+            pass
+
+        def fn(x):
+            return Derived.method(x)
+
+        with self.assertRaises(torch._dynamo.exc.Unsupported):
+            torch.compile(fn)(torch.randn(8))
 
     def test_wrapper_user_method_torchdynamo_inline(self):
         # Dynamo traces the _torchdynamo_inline target instead of meth, so the
@@ -8022,10 +7967,7 @@ class DefaultsTests(torch._dynamo.test_case.TestCase):
             return data.value.sum()
 
         x = torch.randn(3)
-        expected_msg = (
-            r"(property 'edges' of .*Data' object has no setter"
-            r"|can't set attribute(?: 'edges')?)"
-        )
+        expected_msg = r"property 'edges' of .*Data' object has no setter"
         self.assertRaisesRegex(AttributeError, expected_msg, fn, x)
 
         opt_fn = torch.compile(fn, backend="eager", fullgraph=True)

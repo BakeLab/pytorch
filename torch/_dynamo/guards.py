@@ -38,13 +38,20 @@ import sys
 import textwrap
 import traceback
 import types
-import warnings
 import weakref
 from contextlib import contextmanager
 from copy import deepcopy
 from inspect import currentframe
-from typing import Any, cast, LiteralString, NamedTuple, NoReturn, TYPE_CHECKING
-from typing_extensions import TypeAliasType, TypeVar
+from typing import (
+    Any,
+    cast,
+    LiteralString,
+    NamedTuple,
+    NoReturn,
+    TYPE_CHECKING,
+    TypeAliasType,
+    TypeVar,
+)
 from weakref import ReferenceType
 
 import torch
@@ -1618,15 +1625,6 @@ class GuardBuilder(GuardBuilderBase):
             global_scope if runtime_global_scope is None else runtime_global_scope
         )
         self.scope["__builtins__"] = builtins.__dict__.copy()
-        for (
-            name,
-            package_module,
-        ) in torch.package.package_importer._package_imported_modules.items():
-            name = name.replace(">", "_").replace("<", "_").replace(".", "_dot_")
-            # Write the package module into the scope so that we can import it
-            self.scope["__builtins__"][name] = package_module
-            # Write the demangled name to the scope so that we can use it
-            self.scope[name] = package_module
         self.guard_manager = guard_manager
 
         self.argnames: list[str] = []
@@ -1758,16 +1756,6 @@ class GuardBuilder(GuardBuilderBase):
         # reported in https://github.com/python/cpython/issues/125608,
         # fixed by https://github.com/python/cpython/pull/125611), we cannot take
         # advantage of __dict__ versions to speed up guard checks.
-        if (
-            config.issue_3_13_0_warning
-            and sys.version_info >= (3, 13)
-            and sys.version_info < (3, 13, 1)
-        ):
-            warnings.warn(
-                "Guards may run slower on Python 3.13.0. Consider upgrading to Python 3.13.1+.",
-                RuntimeWarning,
-            )
-            return None
         return example_value
 
     def getattr_on_nn_module(
@@ -4240,11 +4228,7 @@ class GuardBuilder(GuardBuilderBase):
                 #include <cmath>
                 #include <c10/util/generic_math.h>
 
-                #if defined(_MSC_VER)
-                #  define EXTERN_DLL_EXPORT extern "C" __declspec(dllexport)
-                #else
                 #  define EXTERN_DLL_EXPORT extern "C"
-                #endif
 
                 EXTERN_DLL_EXPORT int8_t guard(int64_t *int_values, double *float_values) {{
                   {int_symbols_str}

@@ -186,7 +186,7 @@ function detect_cuda_arch() {
     elif [[ "${TEST_CONFIG}" == *nogpu* ]]; then
       # There won't be nvidia-smi in nogpu tests, so just set TORCH_CUDA_ARCH_LIST to the default
       # minimum supported value here
-      TORCH_CUDA_ARCH_LIST=8.0
+      TORCH_CUDA_ARCH_LIST=12.0
     fi
     export TORCH_CUDA_ARCH_LIST
   fi
@@ -270,7 +270,12 @@ function install_fbgemm() {
     # the CUID hash, giving each object a distinct __hip_cuid. Inline (not exported) and
     # scoped to the ROCm build so it does not affect the PyTorch build (already built).
     if [[ "${build_variant}" == "rocm" ]]; then
-      SCCACHE_RECACHE=1 python setup.py bdist_wheel --build-target=default --build-variant="${build_variant}"
+      # Build fbgemm for the same single architecture as PyTorch.
+      if [[ "${GITHUB_WORKFLOW}" == "inductor-periodic" ]]; then
+        SCCACHE_RECACHE=1 PYTORCH_ROCM_ARCH="gfx1201" python setup.py bdist_wheel --build-target=default --build-variant="${build_variant}"
+      else
+        SCCACHE_RECACHE=1 python setup.py bdist_wheel --build-target=default --build-variant="${build_variant}"
+      fi
     else
       python setup.py bdist_wheel --build-target=default --build-variant="${build_variant}"
     fi

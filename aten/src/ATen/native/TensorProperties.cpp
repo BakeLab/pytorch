@@ -1,13 +1,8 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/Context.h>
-#include <ATen/core/Tensor.h>
 #include <ATen/detail/CUDAHooksInterface.h>
 #include <ATen/native/TensorProperties.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_nested_tensor_size_native.h>
 #include <ATen/ops/contiguous_native.h>
 #include <ATen/ops/cudnn_is_acceptable_native.h>
@@ -27,7 +22,6 @@
 #include <ATen/ops/sym_size_native.h>
 #include <ATen/ops/sym_storage_offset_native.h>
 #include <ATen/ops/sym_stride_native.h>
-#endif
 
 #include <c10/util/irange.h>
 
@@ -128,8 +122,7 @@ bool cudnn_is_acceptable(const Tensor& self) {
 }
 
 Tensor& detach_(Tensor& self) {
-  // this just exists to give us a hook in VariableType and an entry in
-  // Declarations.yaml
+  // this just exists to give us a hook in VariableType
   // TORCH_CHECK(false, "detach_ is not implemented for Tensor");
   return self;
 }

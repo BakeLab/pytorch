@@ -22,30 +22,17 @@ bool MPSHooks::hasMPS() const {
 
 bool MPSHooks::isOnMacOSorNewer(unsigned major, unsigned minor) const {
   switch (major) {
+    case 27:
+      if (minor > 0) {
+        TORCH_WARN("Can't check whether running on 27.", minor, "+ returning one for 27.0+");
+      }
+      [[fallthrough]];
     case 26:
-      switch (minor) {
-        case 0:
-          return is_macos_at_least(MacOSVersion::MACOS_26_0);
-        case 2:
-          return is_macos_at_least(MacOSVersion::MACOS_26_2);
-        case 4:
-          return is_macos_at_least(MacOSVersion::MACOS_26_4);
-        default:
-          TORCH_WARN("Can't check whether running on 26.", minor, "+ returning one for 26.4+");
-          return is_macos_at_least(MacOSVersion::MACOS_26_4);
-      }
     case 15:
-      switch (minor) {
-        case 0:
-          return is_macos_at_least(MacOSVersion::MACOS_15_0);
-        case 1:
-          return is_macos_at_least(MacOSVersion::MACOS_15_1);
-        default:
-          TORCH_WARN("Can't check whether running on 15.", minor, "+ returning one for 15.1+");
-          return is_macos_at_least(MacOSVersion::MACOS_15_1);
-      }
     case 14:
     case 13:
+      // The backend is not brought up below the macOS 27.0 floor, so anything
+      // up to and including 27.0 is satisfied by definition.
       return true;
     default:
       TORCH_WARN("Checking for unexpected MacOS ", major, ".", minor, " returning false");

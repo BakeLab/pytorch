@@ -6,8 +6,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from time import perf_counter_ns
-from typing import Any, Optional
-from typing_extensions import deprecated
+from typing import Any
 from warnings import warn
 
 
@@ -48,11 +47,7 @@ from torch.futures import Future
 __all__ = [
     "profile",
     "record_function",
-    "emit_itt",
-    "emit_nvtx",
-    "load_nvprof",
     "EnforceUnique",
-    "parse_nvprof_trace",
     "KinetoStepTracker",
     "EventList",
     "FunctionEvent",
@@ -135,7 +130,7 @@ class profile:
 
         use_device (str, optional): Enables timing of device events.
             Adds approximately 4us of overhead to each tensor operation when use cuda.
-            The valid devices options are 'cuda', 'xpu', 'mtia' and 'privateuseone'.
+            The valid devices options are 'cuda', 'xpu' and 'privateuseone'.
 
         record_shapes (bool, optional): If shapes recording is set, information
             about input dimensions will be collected. This allows one to see which
@@ -287,7 +282,7 @@ class profile:
                 )
 
         if self.use_device is not None:
-            VALID_DEVICE_OPTIONS = ["cuda", "xpu", "mtia", "hpu"]
+            VALID_DEVICE_OPTIONS = ["cuda", "xpu", "hpu"]
             if _get_privateuse1_backend_name() != "privateuseone":
                 VALID_DEVICE_OPTIONS.append(_get_privateuse1_backend_name())
             if self.use_device not in VALID_DEVICE_OPTIONS:
@@ -302,12 +297,6 @@ class profile:
 
             if self.use_device == "xpu" and not torch.xpu.is_available():
                 warn("XPU is not available, disabling XPU profiling", stacklevel=2)
-                self.use_device = None
-
-            if self.use_device == "hpu" and not (
-                hasattr(torch, "hpu") and torch.hpu.is_available()
-            ):
-                warn("HPU is not available, disabling HPU profiling", stacklevel=2)
                 self.use_device = None
 
         self.kineto_activities = set()
@@ -328,18 +317,6 @@ class profile:
                     "Legacy XPU profiling is not supported. Requires use_kineto=True on XPU devices."
                 )
             self.kineto_activities.add(ProfilerActivity.XPU)
-        elif self.use_device == "mtia":
-            if not (use_kineto and ProfilerActivity.MTIA in _supported_activities()):
-                raise AssertionError(
-                    "Legacy MTIA profiling is not supported. Requires use_kineto=True on MTIA devices."
-                )
-            self.kineto_activities.add(ProfilerActivity.MTIA)
-        elif self.use_device == "hpu":
-            if not (use_kineto and ProfilerActivity.HPU in _supported_activities()):
-                raise AssertionError(
-                    "Legacy HPU profiling is not supported. Requires use_kineto=True on HPU devices."
-                )
-            self.kineto_activities.add(ProfilerActivity.HPU)
         elif self.use_device is not None and self.use_device != "privateuseone":
             if use_kineto:
                 # Native tracing mode: use KINETO_PRIVATEUSE1 with registered IActivityProfiler
@@ -931,13 +908,9 @@ class record_function(_ContextDecorator):  # pyrefly: ignore [invalid-inheritanc
         self.args: str | None = args
         # Whether or not we should run record function's end callbacks when exiting.
         self.run_callbacks_on_exit: bool = True
-        # TODO: TorchScript ignores standard type annotation here
-        # self.record: Optional["torch.classes.profiler._RecordFunction"] = None
-        self.record = torch.jit.annotate(
-            # pyrefly: ignore [not-a-type]
-            Optional["torch.classes.profiler._RecordFunction"],
-            None,
-        )
+        # Quoted so the torchbind class is not looked up at runtime.
+        # pyrefly: ignore [missing-attribute]
+        self.record: "torch.classes.profiler._RecordFunction | None" = None
         self._cuspy_external_id: int | None = None
 
     def __enter__(self):
@@ -946,21 +919,18 @@ class record_function(_ContextDecorator):  # pyrefly: ignore [invalid-inheritanc
         )
         # Route the region to the active cuspy observer, if any. The reference is
         # None unless a cuspy profile is running, so a non-cuspy run never touches
-        # the cuspy chain. Guarded by is_scripting() (the global access doesn't compile under
-        # TorchScript), and the global is read inside the guard so it is dead-code-eliminated.
-        if not torch.jit.is_scripting():
-            observer = _active_cuspy_profiler_observer
-            if observer is not None:
-                self._cuspy_external_id = observer.push_annotation(self.name)
+        # the cuspy chain.
+        observer = _active_cuspy_profiler_observer
+        if observer is not None:
+            self._cuspy_external_id = observer.push_annotation(self.name)
         return self
 
     def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any):
-        if not torch.jit.is_scripting():
-            if self._cuspy_external_id is not None:
-                observer = _active_cuspy_profiler_observer
-                if observer is not None:
-                    observer.pop_annotation()
-                self._cuspy_external_id = None
+        if self._cuspy_external_id is not None:
+            observer = _active_cuspy_profiler_observer
+            if observer is not None:
+                observer.pop_annotation()
+            self._cuspy_external_id = None
         if not self.run_callbacks_on_exit:
             return
 
@@ -971,11 +941,8 @@ class record_function(_ContextDecorator):  # pyrefly: ignore [invalid-inheritanc
 
         # TODO: Too slow with __torch_function__ handling enabled
         # See https://github.com/pytorch/pytorch/issues/76410
-        if not torch.jit.is_scripting():
-            with torch._C.DisableTorchFunctionSubclass():
-                torch.ops.profiler._record_function_exit._RecordFunction(record)
-        else:
-            torch.ops.profiler._record_function_exit(record)
+        with torch._C.DisableTorchFunctionSubclass():
+            torch.ops.profiler._record_function_exit._RecordFunction(record)
 
     def _call_end_callbacks_on_future(self, fut: Future[Any]) -> Future[Any]:
         """Use for profiling async calls that return a future.
@@ -1009,89 +976,15 @@ class record_function(_ContextDecorator):  # pyrefly: ignore [invalid-inheritanc
 
         # TODO: Too slow with __torch_function__ handling enabled
         # See https://github.com/pytorch/pytorch/issues/76410
-        if not torch.jit.is_scripting():
-            with torch._C.DisableTorchFunctionSubclass():
-                profiled_future = (
-                    torch.ops.profiler._call_end_callbacks_on_jit_fut._RecordFunction(
-                        record, fut
-                    )
+        with torch._C.DisableTorchFunctionSubclass():
+            profiled_future = (
+                torch.ops.profiler._call_end_callbacks_on_jit_fut._RecordFunction(
+                    record, fut
                 )
-        else:
-            profiled_future = torch.ops.profiler._call_end_callbacks_on_jit_fut(
-                record, fut
             )
         return profiled_future
 
 
-class emit_itt:
-    """Context manager that makes every autograd operation emit an ITT range.
-
-    It is useful when running the program under Intel(R) VTune Profiler::
-
-        vtune <--vtune-flags> <regular command here>
-
-    The Instrumentation and Tracing Technology (ITT) API enables your application to generate and
-    control the collection of trace data during its execution across different Intel tools.
-    This context manager is to annotate Intel(R) VTune Profiling trace. With help of this context manager,
-    you will be able to see labeled ranges in Intel(R) VTune Profiler GUI.
-
-    .. warning:
-        This context manager should not be called recursively, i.e. at most one
-        instance should be enabled at any given time.
-
-    Args:
-        enabled (bool, optional): Setting ``enabled=False`` makes this context manager a no-op.
-            Default: ``True``.
-        record_shapes (bool, optional): If ``record_shapes=True``, the itt range wrapping
-            each autograd op will append information about the sizes of Tensor arguments received
-            by that op, in the following format:
-            ``[[arg0.size(0), arg0.size(1), ...], [arg1.size(0), arg1.size(1), ...], ...]``
-            Non-tensor arguments will be represented by ``[]``.
-            Arguments will be listed in the order they are received by the backend op.
-            Please note that this order may not match the order in which those arguments were passed
-            on the Python side.  Also note that shape recording may increase the overhead of itt range creation.
-            Default: ``False``
-
-    Example:
-        >>> # xdoctest: +SKIP("Undefined variables")
-        >>> # xdoctest: +REQUIRES(env:TORCH_DOCTEST_AUTOGRAD_PROFILER)
-        >>> with torch.autograd.profiler.emit_itt():
-        ...     model(x)
-
-    """
-
-    def __init__(self, enabled=True, record_shapes=False):
-        self.enabled = enabled
-        self.entered = False
-        self.record_shapes = record_shapes
-
-    def __enter__(self):
-        if not self.enabled:
-            return
-        if self.entered:
-            raise RuntimeError("ITT annotation context manager is not reentrant")
-        self.entered = True
-        _run_on_profiler_start()
-        _enable_profiler(
-            ProfilerConfig(
-                ProfilerState.ITT,
-                self.record_shapes,
-                False,
-                False,
-                False,
-                False,
-                _ExperimentalConfig(),
-            ),
-            set(),
-        )
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        if not self.enabled:
-            return
-        _disable_profiler()
-        _run_on_profiler_stop()
-        return False
 
 
 class emit_nvtx:
@@ -1104,9 +997,7 @@ class emit_nvtx:
     Unfortunately, there's no way to force nvprof to flush the data it collected
     to disk, so for CUDA profiling one has to use this context manager to annotate
     nvprof traces and wait for the process to exit before inspecting them.
-    Then, either NVIDIA Visual Profiler (nvvp) can be used to visualize the timeline, or
-    :func:`torch.autograd.profiler.load_nvprof` can load the results for inspection
-    e.g. in Python REPL.
+    NVIDIA Visual Profiler (nvvp) can then be used to visualize the timeline.
 
     .. warning:
         This context manager should not be called recursively, i.e. at most one
@@ -1215,24 +1106,7 @@ class emit_nvtx:
         return False
 
 
-@deprecated(
-    "`torch.autograd.profiler.load_nvprof` is deprecated and will be removed "
-    "in PyTorch 2.17.",
-    category=FutureWarning,
-)
-def load_nvprof(path):
-    """Open an nvprof trace file and parse autograd annotations.
-
-    .. deprecated::
-        This function is deprecated and will be removed in PyTorch 2.17.
-
-    Args:
-        path (str): path to nvprof trace
-    """
-    return EventList(_parse_nvprof_trace(path))
-
-
-class _EnforceUnique:
+class EnforceUnique:
     """Raises an error if a key is seen more than once."""
 
     def __init__(self):
@@ -1245,101 +1119,6 @@ class _EnforceUnique:
         if key in self.seen:
             raise RuntimeError("duplicate key: " + str(key))
         self.seen.add(key)
-
-
-@deprecated(
-    "`torch.autograd.profiler.EnforceUnique` is deprecated and will be removed "
-    "in PyTorch 2.17.",
-    category=FutureWarning,
-)
-class EnforceUnique(_EnforceUnique):
-    """Raises an error if a key is seen more than once.
-
-    .. deprecated::
-        This class is deprecated and will be removed in PyTorch 2.17.
-    """
-
-
-@deprecated(
-    "`torch.autograd.profiler.parse_nvprof_trace` is deprecated and will be "
-    "removed in PyTorch 2.17.",
-    category=FutureWarning,
-)
-def parse_nvprof_trace(path):
-    """Parse autograd annotations from an nvprof trace file.
-
-    .. deprecated::
-        This function is deprecated and will be removed in PyTorch 2.17.
-    """
-    return _parse_nvprof_trace(path)
-
-
-def _parse_nvprof_trace(path):
-    import sqlite3
-
-    conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
-
-    # Parse strings table
-    strings = {}
-    for r in conn.execute("SELECT _id_ as id, value FROM StringTable"):
-        strings[r["id"]] = torch._C._demangle(r["value"])
-
-    # First, find all functions and create FunctionEvents for them
-    marker_query = """
-    SELECT
-        start.id AS marker_id, start.name, start.timestamp AS start_time, end.timestamp AS end_time
-    FROM
-        CUPTI_ACTIVITY_KIND_MARKER AS start INNER JOIN CUPTI_ACTIVITY_KIND_MARKER AS end
-        ON start.id = end.id
-    WHERE
-        start.name != 0 AND end.name = 0
-    """
-    functions = []
-    functions_map = {}
-    unique = _EnforceUnique()
-    for row in conn.execute(marker_query):
-        unique.see(row["marker_id"])
-        evt = FunctionEvent(
-            id=row["marker_id"],
-            node_id=0,  # missing a node_id when calling FunctionEvent. This is just to ensure
-            # that pytorch doesn't crash when creating a FunctionEvent() object
-            name=strings[row["name"]],
-            start_us=row["start_time"],
-            end_us=row["end_time"],
-            thread=0,
-        )  # TODO: find in sqlite database
-        functions.append(evt)
-        functions_map[evt.id] = evt
-
-    # Now, correlate all kernels with FunctionEvents
-    kernel_query = """
-    SELECT
-        start.id AS marker_id, start.name, start.timestamp, end.timestamp,
-        runtime._id_ AS runtime_id, runtime.cbid, runtime.start AS runtime_start, runtime.end AS runtime_end,
-        kernel.start AS kernel_start, kernel.end AS kernel_end, kernel.name AS kernel_name
-    FROM
-        CUPTI_ACTIVITY_KIND_MARKER AS start
-        INNER JOIN CUPTI_ACTIVITY_KIND_MARKER AS end
-            ON start.id = end.id
-        INNER JOIN CUPTI_ACTIVITY_KIND_RUNTIME as runtime
-            ON (start.timestamp < runtime.start AND runtime.end < end.timestamp)
-        INNER JOIN CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL AS kernel
-            ON kernel.correlationId = runtime.correlationId
-    """
-    unique = _EnforceUnique()
-    for row in conn.execute(kernel_query):
-        unique.see(row["marker_id"], row["runtime_id"])
-        # 211 is cudaKernelLaunch for cuda >= 9.2
-        if row["cbid"] != 211:
-            raise AssertionError(f"Expected cbid to be 211, but got {row['cbid']}")
-        evt = functions_map[row["marker_id"]]
-        evt.append_kernel(
-            row["kernel_name"], 0, row["kernel_end"] - row["kernel_start"]
-        )
-
-    functions.sort(key=lambda evt: evt.time_range.start)
-    return functions
 
 
 class KinetoStepTracker:

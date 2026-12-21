@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from functools import partial
-from typing import TYPE_CHECKING
-from typing_extensions import TypeVarTuple
+from typing import TYPE_CHECKING, TypeVarTuple, Unpack
 
 from .dispatch import dispatch
 from .unification_tools import assoc  # type: ignore[import]

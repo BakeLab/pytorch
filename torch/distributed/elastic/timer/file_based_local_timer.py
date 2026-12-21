@@ -10,12 +10,11 @@ import json
 import os
 import select
 import signal
-import sys
 import threading
 import time
 from collections.abc import Callable
 from typing import TypeVar
-from typing_extensions import ParamSpec
+from typing import ParamSpec
 
 from torch.distributed.elastic.timer.api import TimerClient, TimerRequest
 from torch.distributed.elastic.timer.debug_info_logging import (
@@ -126,7 +125,7 @@ class FileTimerClient(TimerClient):
     def __init__(
         self,
         file_path: str,
-        signal=(signal.SIGKILL if sys.platform != "win32" else signal.CTRL_C_EVENT),  # type: ignore[attr-defined]
+        signal=signal.SIGKILL,
     ) -> None:
         super().__init__()
         self._file_path = file_path

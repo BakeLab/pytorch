@@ -17,7 +17,8 @@ from typing import Any, get_args, NamedTuple, overload, ParamSpec, TypeAlias, Ty
 
 import torch
 import torch.utils._pytree as pytree
-from torch._C import ScriptObject  # type: ignore[attr-defined]
+from torch._C import ScriptObject as _CScriptObject  # type: ignore[attr-defined]
+from torch._custom_class_base import CustomClassBase as ScriptObject
 from torch._library.fake_class_registry import FakeScriptObject
 from torch._library.opaque_object import is_custom_class, is_opaque_symbolic_type
 
@@ -45,8 +46,11 @@ _proxyable_classes: dict[type, None] = {}
 
 _is_fx_tracing_tls = threading.local()
 
+# ScriptObject means a registered torchbind class; _CScriptObject is the bare
+# C++ object underneath it, which also carries unregistered things like a
+# record_function handle. Both have to be internable as constants.
 _ConstantAttributeType: TypeAlias = (
-    torch.Tensor | torch.ScriptObject | FakeScriptObject | pytree.TreeSpec
+    torch.Tensor | _CScriptObject | FakeScriptObject | pytree.TreeSpec
 )
 
 _constant_attribute_types = get_args(_ConstantAttributeType)
@@ -173,65 +177,26 @@ def _patch_function(fn: FunctionType, nargs: int) -> FunctionType:
     co = fn.__code__
     co_flags = co.co_flags & ~HAS_VARSTUFF
     co_args: tuple[Any, ...]
-    if hasattr(co, "co_qualname"):
-        # Python-3.11+ code signature
-        co_args = (
-            nargs,
-            0,
-            0,
-            co.co_nlocals,
-            co.co_stacksize,
-            co_flags,
-            co.co_code,
-            co.co_consts,
-            co.co_names,
-            co.co_varnames,
-            co.co_filename,
-            co.co_name,
-            co.co_qualname,  # type: ignore[attr-defined]
-            co.co_firstlineno,
-            co.co_linetable,
-            co.co_exceptiontable,  # type: ignore[attr-defined]
-            co.co_freevars,
-            co.co_cellvars,
-        )
-    elif hasattr(co, "co_posonlyargcount"):
-        co_args = (
-            nargs,
-            0,
-            0,
-            co.co_nlocals,
-            co.co_stacksize,
-            co_flags,
-            co.co_code,
-            co.co_consts,
-            co.co_names,
-            co.co_varnames,
-            co.co_filename,
-            co.co_name,
-            co.co_firstlineno,
-            co.co_lnotab,
-            co.co_freevars,
-            co.co_cellvars,
-        )
-    else:
-        co_args = (
-            nargs,
-            0,
-            co.co_nlocals,
-            co.co_stacksize,
-            co_flags,
-            co.co_code,
-            co.co_consts,
-            co.co_names,
-            co.co_varnames,
-            co.co_filename,
-            co.co_name,
-            co.co_firstlineno,
-            co.co_lnotab,
-            co.co_freevars,
-            co.co_cellvars,
-        )
+    co_args = (
+        nargs,
+        0,
+        0,
+        co.co_nlocals,
+        co.co_stacksize,
+        co_flags,
+        co.co_code,
+        co.co_consts,
+        co.co_names,
+        co.co_varnames,
+        co.co_filename,
+        co.co_name,
+        co.co_qualname,
+        co.co_firstlineno,
+        co.co_linetable,
+        co.co_exceptiontable,
+        co.co_freevars,
+        co.co_cellvars,
+    )
     new_code = CodeType(*co_args)  # type: ignore[arg-type]
     return FunctionType(
         new_code, fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__
@@ -483,7 +448,7 @@ class Tracer(TracerBase):
             if not qualname:
                 if isinstance(a, torch.Tensor):
                     base_name = "_tensor_constant"
-                elif isinstance(a, (FakeScriptObject, ScriptObject)):
+                elif isinstance(a, (FakeScriptObject, ScriptObject, _CScriptObject)):
                     base_name = "_torchbind_obj"
                 elif isinstance(a, pytree.TreeSpec):
                     base_name = "_tree_spec_constant"
@@ -540,7 +505,7 @@ class Tracer(TracerBase):
         """
         return (
             m.__module__.startswith("torch.nn")
-            or m.__module__.startswith("torch.ao.nn")
+
         ) and not isinstance(m, torch.nn.Sequential)
 
     @compatibility(is_backward_compatible=True)

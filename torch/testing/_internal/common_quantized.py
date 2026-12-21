@@ -8,18 +8,7 @@ import numpy as np
 import torch
 from torch import Tensor
 from torch.nn.functional import SwizzleType
-from contextlib import contextmanager
-from torch.testing._internal.common_utils import TEST_WITH_TSAN, IS_PPC, IS_MACOS, IS_WINDOWS, IS_ARM64
 
-supported_qengines = list(torch.backends.quantized.supported_engines)
-# Note: We currently do not run QNNPACK tests on WINDOWS and MACOS as it is flaky. Issue #29326
-# QNNPACK is not supported on PPC
-if 'qnnpack' in supported_qengines and any([IS_PPC, TEST_WITH_TSAN, IS_MACOS, IS_WINDOWS]):
-    supported_qengines.remove('qnnpack')
-# FBGEMM and x86 engines require x86 architecture with AVX2/AVX512 support
-# They are not supported on ARM64 architectures
-if IS_ARM64:
-    supported_qengines = [qe for qe in supported_qengines if qe not in ('fbgemm', 'x86')]
 
 def _conv_output_shape(input_size, kernel_size, padding, stride, dilation,
                        output_padding=0):
@@ -52,53 +41,6 @@ def _requantize(x, multiplier, zero_point, qmin=0, qmax=255, qtype=np.uint8):
     qx = (x * multiplier).round() + zero_point
     qx = np.clip(qx, qmin, qmax).astype(qtype)
     return qx
-
-def _calculate_dynamic_qparams(X, dtype, reduce_range=False, qscheme=torch.per_tensor_affine):
-    """Calculate the dynamic quantization parameters (scale, zero_point)
-    according to the min and max element of the tensor"""
-    if qscheme not in (torch.per_tensor_affine, torch.per_tensor_symmetric):
-        raise AssertionError(
-            f"Expected qscheme to be per_tensor_affine or per_tensor_symmetric, got {qscheme}"
-        )
-    if qscheme == torch.per_tensor_symmetric:
-        if dtype != torch.qint8:
-            raise AssertionError(
-                f"Expected dtype to be torch.qint8 for symmetric qscheme, got {dtype}"
-            )
-    if isinstance(X, torch.Tensor):
-        X = X.numpy()
-    if dtype == torch.qint8:
-        if reduce_range:
-            qmin, qmax = -64, 63
-        else:
-            qmin, qmax = -128, 127
-    else:  # dtype == torch.quint8
-        if reduce_range:
-            qmin, qmax = 0, 127
-        else:
-            qmin, qmax = 0, 255
-    min_val = X.min()
-    max_val = X.max()
-    is_symmetric = (qscheme == torch.per_tensor_symmetric)
-    if min_val == max_val:
-        scale = 1.0
-        zero_point = 0
-    else:
-        if is_symmetric:
-            max_val = max(max_val, -min_val)
-            min_val = -max_val
-            scale = (max_val - min_val) / (qmax - qmin)
-            scale = max(scale, np.finfo(np.float32).eps)
-            zero_point = 0
-        else:
-            max_val = max(max_val, 0.0)
-            min_val = min(min_val, 0.0)
-            scale = (max_val - min_val) / (qmax - qmin)
-            scale = max(scale, np.finfo(np.float32).eps)
-            zero_point = qmin - round(min_val / scale)
-            zero_point = max(qmin, zero_point)
-            zero_point = min(qmax, zero_point)
-    return [float(scale), int(zero_point)]
 
 def _calculate_dynamic_per_channel_qparams(X, dtype):
     """Calculate the dynamic quantization parameters (scale, zero_point)
@@ -165,50 +107,10 @@ def compute_error(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         x: The original tensor.
         y: The tensor to compare to the original tensor.
     """
-    Ps = torch.norm(x)
-    Pn = torch.norm(x - y)
+    Ps = torch.linalg.vector_norm(x)
+    Pn = torch.linalg.vector_norm(x - y)
     return 20 * torch.log10(Ps / Pn)
 
-
-@contextmanager
-def override_quantized_engine(qengine):
-    previous = torch.backends.quantized.engine
-    torch.backends.quantized.engine = qengine
-    try:
-        yield
-    finally:
-        torch.backends.quantized.engine = previous
-
-@contextmanager
-def override_cpu_allocator_for_qnnpack(qengine_is_qnnpack):
-    try:
-        if qengine_is_qnnpack:
-            torch._C._set_default_mobile_cpu_allocator()
-        yield
-    finally:
-        if qengine_is_qnnpack:
-            torch._C._unset_default_mobile_cpu_allocator()
-
-# TODO: Update all quantization tests to use this decorator.
-# Currently for some of the tests it seems to have inconsistent params
-# for fbgemm vs qnnpack.
-def override_qengines(qfunction):
-    @functools.wraps(qfunction)
-    def test_fn(*args, **kwargs):
-        for qengine in supported_qengines:
-            with override_quantized_engine(qengine):
-                # qfunction should not return anything.
-                qfunction(*args, **kwargs)
-    return test_fn
-
-def qengine_is_fbgemm():
-    return torch.backends.quantized.engine == 'fbgemm'
-def qengine_is_qnnpack():
-    return torch.backends.quantized.engine == 'qnnpack'
-def qengine_is_onednn():
-    return torch.backends.quantized.engine == 'onednn'
-def qengine_is_x86():
-    return torch.backends.quantized.engine == 'x86'
 
 # Helper function used to simulate per-channel fake-quant against any axis
 def _permute_to_axis_zero(X, axis):

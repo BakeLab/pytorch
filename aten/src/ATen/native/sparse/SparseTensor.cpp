@@ -8,17 +8,12 @@
 #include <ATen/SparseTensorImpl.h>
 #include <ATen/native/SparseTensorUtils.h>
 #include <ATen/native/sparse/SparseStubs.h>
-#include <ATen/native/IndexingUtils.h>
 #include <ATen/native/NonSymbolicBC.h>
 
 #include <ATen/native/Copy.h>
 #include <ATen/native/CPUBlas.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_coalesce.h>
 #include <ATen/ops/_coalesce_native.h>
 #include <ATen/ops/_coalesced_native.h>
@@ -66,7 +61,6 @@
 #include <ATen/ops/view_as_complex_native.h>
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/ones.h>
-#endif
 
 namespace at::native {
 
@@ -751,9 +745,9 @@ static std::tuple<Tensor, Tensor, OptTensor> sparse_mask_like_prepare_sparse_inp
     return res;
   };
 
-  auto [lhs, lhs_hash_opt, lhs_is_movable] = [&]() -> auto {
+  auto [lhs, lhs_hash_opt] = [&]() -> auto {
     if (t.is_coalesced()) {
-      return std::make_tuple(t, static_cast<OptTensor>(std::nullopt), false);
+      return std::make_tuple(t, static_cast<OptTensor>(std::nullopt));
     } else {
       const auto indices_hash = at::sparse::flatten_indices(t._indices(), t.sizes());
       const auto argsort_indices_hash = std::get<1>(indices_hash.sort(0));
@@ -764,16 +758,13 @@ static std::tuple<Tensor, Tensor, OptTensor> sparse_mask_like_prepare_sparse_inp
       // NOTE: res is not necessarily coalesced, but it is sorted.
       // We mark it as "coalesced" to skip sorting in the intersection kernel.
       auto res = wrapped_tensor(t, res_indices, res_values)._coalesced_(true);
-      return std::make_tuple(std::move(res), static_cast<OptTensor>(std::move(indices_hash_sorted)), true);
+      return std::make_tuple(std::move(res), static_cast<OptTensor>(indices_hash_sorted));
     }
   }();
 
   const auto rhs = mask.is_coalesced() ? wrapped_tensor(mask) : mask;
-  const auto rhs_is_movable = mask.is_coalesced() ? true : false;
 
-  return std::make_tuple(lhs_is_movable ? std::move(lhs) : lhs,
-                         rhs_is_movable ? std::move(rhs) : rhs,
-                         lhs_hash_opt);
+  return std::make_tuple(std::move(lhs), rhs, lhs_hash_opt);
 }
 
 SparseTensor sparse_mask(const Tensor& t, const SparseTensor& mask) {
@@ -870,13 +861,12 @@ Tensor empty_like_sparse_coo(
   }
 }
 
-bool is_pinned_sparse_coo(const Tensor& self, std::optional<Device> device) {
+bool is_pinned_sparse_coo(const Tensor& self) {
   // Assuming that _indices has the same pin memory state as _values
-  return self._values().is_pinned(device);
+  return self._values().is_pinned();
 }
 
-Tensor _pin_memory_sparse_coo(const Tensor& self, std::optional<Device> device) {
-  TORCH_INTERNAL_ASSERT_DEBUG_ONLY(!device.has_value() || device->is_cuda());
+Tensor _pin_memory_sparse_coo(const Tensor& self) {
   // pinning of sparse tensor is equivalent to cloning indices and
   // values that will not change the sparse tensor invariants. Hence,
   // we can skip checking the sparse tensor invariants for efficiency.
@@ -886,8 +876,8 @@ Tensor _pin_memory_sparse_coo(const Tensor& self, std::optional<Device> device) 
       self.sparse_dim(),
       self.dense_dim(),
       self.sizes(),
-      self._indices().pin_memory(device),
-      self._values().pin_memory(device),
+      self._indices().pin_memory(),
+      self._values().pin_memory(),
       options,
       self.is_coalesced());
 }

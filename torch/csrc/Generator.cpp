@@ -6,9 +6,7 @@
 #include <torch/csrc/utils/pyobject_preservation.h>
 #include <torch/csrc/utils/python_arg_parser.h>
 
-#include <ATen/ATen.h>
 #include <ATen/CPUGeneratorImpl.h>
-#include <ATen/detail/XPUHooksInterface.h>
 
 #include <structmember.h>
 #include <utility>

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import sysconfig
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any, TYPE_CHECKING
 
 # _common is resolved at build time via scikit-build-core's provider path,
@@ -28,12 +29,11 @@ __all__ = ["dynamic_metadata", "dynamic_wheel"]
 
 BASE_DEPENDENCIES = [
     "filelock",
-    "typing-extensions>=4.15.0",
     "setuptools>=77.0.3",
     "sympy>=1.13.3",
     "networkx>=2.5.1",
     "jinja2",
-    "fsspec>=0.8.5",
+    "tqdm",
 ]
 
 
@@ -54,13 +54,25 @@ def dynamic_metadata(
     # BUILD_PYTHON_ONLY: add libtorch wheel as a dependency
     if _is_truthy(os.environ.get("BUILD_PYTHON_ONLY")):
         libtorch_pkg = os.environ.get("LIBTORCH_PACKAGE_NAME", "torch_no_python")
-        version = get_torch_version()
-        deps.append(f"{libtorch_pkg}=={version}")
+        torch_version = get_torch_version()
+        deps.append(f"{libtorch_pkg}=={torch_version}")
 
     # PYTORCH_EXTRA_INSTALL_REQUIREMENTS: pipe-separated PEP 508 strings
     extra = os.environ.get("PYTORCH_EXTRA_INSTALL_REQUIREMENTS")
     if extra:
         deps.extend(r.strip() for r in extra.split("|") if r.strip())
+    elif _is_truthy(os.environ.get("USE_ROCM")):
+        # Pin the ROCm SDK wheels the build used, including the device wheel with
+        # the GPU code objects: PYTORCH_ROCM_SDK_VERSION when
+        # building against an unpacked SDK, else the installed rocm package.
+        rocm_version = os.environ.get("PYTORCH_ROCM_SDK_VERSION")
+        if not rocm_version:
+            try:
+                rocm_version = version("rocm")
+            except PackageNotFoundError:
+                rocm_version = None
+        if rocm_version:
+            deps.append(f"rocm[libraries,device]=={rocm_version}")
 
     # cupti-python has no free-threaded wheels; PEP 508 cannot express this ABI constraint.
     if sysconfig.get_config_var("Py_GIL_DISABLED"):

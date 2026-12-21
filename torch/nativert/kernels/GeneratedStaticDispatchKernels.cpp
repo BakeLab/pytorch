@@ -17,11 +17,6 @@
 #include <ATen/native/TensorAdvancedIndexing.h>
 #include <ATen/native/cpu/SerialStackImpl.h>
 #include <ATen/native/layer_norm.h>
-#include <ATen/native/quantized/cpu/fbgemm_utils.h>
-#include <ATen/native/quantized/cpu/qembeddingbag.h>
-#include <ATen/native/quantized/cpu/qembeddingbag_prepack.h>
-#include <ATen/quantized/QTensorImpl.h>
-#include <ATen/quantized/Quantizer.h>
 #include <c10/core/ScalarType.h>
 #include <c10/core/WrapDimMinimal.h>
 #include <c10/util/irange.h>
@@ -1354,21 +1349,6 @@ REGISTER_CPU_KERNEL("torch.ops.aten.fix.default", aten_fix_default, {
   at::native::fix_out(self, out);
 })
 
-REGISTER_CPU_KERNEL(
-    "torch.ops.aten.nuclear_norm.default",
-    aten_nuclear_norm_default,
-    {
-      const auto& self = KernelInput(0).toTensor();
-      const auto keepdim = KernelInput(1).toBool();
-      if (KernelOutput(0).isNone()) {
-        KernelOutput(0) = at::native::nuclear_norm(self, keepdim);
-        return;
-      }
-      auto& out = KernelOutput(0).toTensor();
-      fastResizeToZero(out);
-      at::native::nuclear_norm_out(self, keepdim, out);
-    })
-
 REGISTER_CPU_KERNEL("torch.ops.aten.subtract.Tensor", aten_subtract_Tensor, {
   const auto& self = KernelInput(0).toTensor();
   const auto& other = KernelInput(1).toTensor();
@@ -1462,21 +1442,6 @@ REGISTER_CPU_KERNEL("torch.ops.aten.scatter.value", aten_scatter_value, {
   auto& out = KernelOutput(0).toTensor();
   fastResizeToZero(out);
   at::cpu::scatter_out(out, self, dim, index, value);
-})
-
-REGISTER_CPU_KERNEL("torch.ops.aten.scatter.reduce", aten_scatter_reduce, {
-  const auto& self = KernelInput(0).toTensor();
-  const auto dim = KernelInput(1).toInt();
-  const auto& index = KernelInput(2).toTensor();
-  const auto& src = KernelInput(3).toTensor();
-  const auto reduce = KernelInput(4).toStringView();
-  if (KernelOutput(0).isNone()) {
-    KernelOutput(0) = at::cpu::scatter(self, dim, index, src, reduce);
-    return;
-  }
-  auto& out = KernelOutput(0).toTensor();
-  fastResizeToZero(out);
-  at::cpu::scatter_out(out, self, dim, index, src, reduce);
 })
 
 REGISTER_CPU_KERNEL(

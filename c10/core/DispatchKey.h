@@ -195,7 +195,7 @@ enum class DispatchKey : uint16_t {
   //     the user-defined PRNG class.
   //  2) use it as a dispatch key while registering custom kernels
   //     (templatized kernels specialized for user-defined PRNG class)
-  // intended for out of tree use; tested by aten/src/ATen/test/rng_test.cpp
+  // intended for out of tree use
   CustomRNGKeyId,
 
   // TODO: Make Mkldnn a functionality key, so we can give it Meta
@@ -299,16 +299,17 @@ enum class DispatchKey : uint16_t {
   // backend-specific autograd keys.
   // Backend-specific allow backends to override the default kernel registered
   // to Autograd key as needed.
-  // For example, XLA wants to define autograd for einsum directly.
-  // Registering a custom autograd implementation at the XLA key won't work
-  // because we process Autograd before XLA.  This key has higher priority and
+  // An out-of-tree backend can define autograd for an operation directly.
+  // Registering a custom autograd implementation at that backend key won't
+  // work because we process Autograd before backend-specific keys.
   // gets processed first.  You generally should NOT redispatch after handling
   // autograd here (since that would result in execution of the Autograd
-  // operator, which you're trying to skip).  In AutogradXLA implementations,
+  // operator, which you're trying to skip).  In backend-specific autograd
+  // implementations,
   // you are responsible for handling autograd yourself, or deferring to other
   // operators which support autograd.
 
-  // Currently we only have backend-specific autograd keys for CPU/CUDA/XLA and
+  // Currently we only have backend-specific autograd keys for CPU/CUDA and
   // reserved user-defined backends. All other in-tree backends share the
   // AutogradOther key. We can add specific autograd key for those backends
   // upon request.
@@ -563,13 +564,8 @@ constexpr uint8_t numPerBackendFunctionalityKeys() {
   return count;
 }
 
-#if defined(C10_MOBILE_TRIM_DISPATCH_KEYS)
-// See [Note: Trimmed Mobile Dispatch Keys]
-constexpr uint16_t num_runtime_entries = 8;
-#else
 constexpr uint16_t num_runtime_entries = num_functionality_keys +
     (numPerBackendFunctionalityKeys() * (num_backends - 1));
-#endif
 
 // See Note [No More Than 16 Backends]
 constexpr uint16_t full_backend_mask =
@@ -720,9 +716,6 @@ using c10::kAutograd;
 namespace std {
 template <>
 struct hash<c10::DispatchKey> {
-  typedef size_t result_type;
-  typedef c10::DispatchKey argument_type;
-
   size_t operator()(c10::DispatchKey x) const noexcept {
     return static_cast<size_t>(x);
   }

@@ -167,14 +167,14 @@ class CuteDslToolchain(Toolchain):
     RUNTIME_DISTS = ("nvidia-cutlass-dsl", "apache-tvm-ffi", "cuda-bindings")
     REQUIRED_BUILD_KEYS = ("fn", "fake_args", "tensor_args")
 
-    # Rendered into the generated file's anonymous namespace, so the module handle,
-    # the once_flag and launch_ itself all get internal linkage.
+    # Rendered into the generated file's anonymous namespace, so the module handle
+    # and launch_ itself both get internal linkage.
     LAUNCHER_TMPL = """\
 {prefix}_Kernel_Module_t {prefix}_module;
-c10::once_flag {prefix}_loaded;
 
 void launch_{prefix}({tparams}, c10::Stream stream) {{
-  c10::call_once({prefix}_loaded, [] {{ {prefix}_Kernel_Module_Load(&{prefix}_module); }});
+  static bool {prefix}_loaded [[maybe_unused]] =
+      ({prefix}_Kernel_Module_Load(&{prefix}_module), true);
 {fills}
   int32_t rc = cute_dsl_{prefix}_wrapper(&{prefix}_module, {call_args},
                                          c10::cuda::CUDAStream(stream).stream());
@@ -582,12 +582,12 @@ namespace {{
 // {prefix}: CUDA image ({cubin_len} bytes), loaded per device on first use.
 const unsigned char {prefix}_cubin[] = {{{cubin_bytes}}};
 CUfunction {prefix}_fn[C10_COMPILE_TIME_MAX_GPUS] = {{}};
-c10::once_flag {prefix}_once[C10_COMPILE_TIME_MAX_GPUS];
+std::once_flag {prefix}_once[C10_COMPILE_TIME_MAX_GPUS];
 
 CUfunction {prefix}_get(int device) {{
   TORCH_CHECK(
       device >= 0 && device < C10_COMPILE_TIME_MAX_GPUS, "device index ", device);
-  c10::call_once({prefix}_once[device], [&] {{
+  std::call_once({prefix}_once[device], [&] {{
     // Via ATen's NVRTC table: a CUDA build must run on a machine with no libcuda.
     const auto& nvrtc = at::globalContext().getNVRTC();
     CUmodule mod = nullptr;

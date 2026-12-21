@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import typing
 from collections.abc import Callable
-from typing import overload, Self, TYPE_CHECKING, TypeAlias
-from typing_extensions import ParamSpec, TypeVar
+from typing import overload, ParamSpec, Self, TYPE_CHECKING, TypeAlias, TypeVar
 
 import torch
 from torch import Tensor

@@ -8,10 +8,8 @@
 
 #include <torch/nativert/executor/DelegateExecutor.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
-#endif
+
+#include <ranges>
 
 namespace torch::nativert {
 namespace {
@@ -76,8 +74,8 @@ bool isKernelParamName(const KernelInputParams& params, std::string_view name) {
 std::optional<size_t> findInputIndex(
     const std::vector<NamedArgument>& inputs,
     std::string_view name) {
-  for (const auto i : c10::irange(inputs.size())) {
-    if (inputs[i].name == name) {
+  for (auto&& [i, input] : std::views::enumerate(inputs)) {
+    if (input.name == name) {
       return i;
     }
   }
@@ -136,8 +134,6 @@ void addKernelArg(
 
 } // namespace
 
-// in this case, we want to use the symbol from torch_cpu.dll
-#ifndef NATIVERT_MSVC_TEST
 C10_DEFINE_TYPED_REGISTRY(
     TritonKernelManagerRegistry,
     c10::DeviceType,
@@ -146,7 +142,6 @@ C10_DEFINE_TYPED_REGISTRY(
     std::string /* kernel_name */,
     std::string /* kernel_bin_path */,
     std::string /* kernel_launcher_bin_path */)
-#endif
 
 TritonKernel::TritonKernel(
     const Node* node,
@@ -232,12 +227,6 @@ TritonKernel::TritonKernel(
         tmp_dir + kernel_name + ".launcher.so");
     TORCH_CHECK(
         loader_ != nullptr, "couldn't find CPU loader -- is this a cpu build?");
-  } else if (reader->hasRecord(kernel_prefix + "/" + kernel_name + ".bin")) {
-    loader_ = TritonKernelManagerRegistry()->Create(
-        at::kMTIA, symbol_name, tmp_dir + kernel_name + ".bin", "");
-    TORCH_CHECK(
-        loader_ != nullptr,
-        "couldn't find MTIA loader -- is this a mtia build?");
   }
 
   TORCH_CHECK(
@@ -281,8 +270,8 @@ void TritonKernel::computeInternal(ExecutionFrame& executionFrame) const {
     std::vector<std::optional<size_t>> kernel_arg_input_indices(
         num_kernel_args);
 
-    for (const auto i : c10::irange(node_inputs.size())) {
-      const auto input_name = std::string_view(node_inputs[i].name);
+    for (auto&& [i, node_input] : std::views::enumerate(node_inputs)) {
+      const auto input_name = std::string_view(node_input.name);
       if (isLaunchMetadataInput(input_name)) {
         launch_params->grid_dims = gridDimsFromIValue(input(i, executionFrame));
       } else {
@@ -382,8 +371,8 @@ void TritonKernel::computeInternal(ExecutionFrame& executionFrame) const {
       num_runtime_kernel_args, num_attrs, kernel_input_params_);
 
   size_t kernel_arg_idx = 0;
-  for (const auto i : c10::irange(node_inputs.size())) {
-    const auto input_name = std::string_view(node_inputs[i].name);
+  for (auto&& [i, node_input] : std::views::enumerate(node_inputs)) {
+    const auto input_name = std::string_view(node_input.name);
     const auto& value = input(i, executionFrame);
     if (isLaunchMetadataInput(input_name)) {
       launch_params->grid_dims = gridDimsFromIValue(value);

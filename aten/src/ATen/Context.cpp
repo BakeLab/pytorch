@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cctype>
 #include <string>
 #include <string_view>
@@ -17,11 +16,11 @@
 #endif
 #ifndef AT_ROCM_CK_SDPA_ARCHS
 // Non-CMake ROCm builds (e.g. Buck) do not generate the header but still
-// build CK SDPA, so fall back to the archs it supported before the header
-// existed. An empty list here would make ckSDPASupported() return false and
+// build CK SDPA, so fall back to the architecture supported by this build.
+// An empty list here would make ckSDPASupported() return false and
 // silently reroute a CK preference to AOTriton, which internal builds stub
 // out with a runtime error.
-#define AT_ROCM_CK_SDPA_ARCHS "gfx942,gfx950"
+#define AT_ROCM_CK_SDPA_ARCHS "gfx1201"
 #endif
 
 #if defined(USE_ROCM) && defined(__has_include) && \
@@ -36,30 +35,10 @@
 
 #include <ATen/cpu/FlushDenormal.h>
 
-#ifdef USE_FBGEMM
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wextra-semi")
-#include <fbgemm/Fbgemm.h>
-C10_DIAGNOSTIC_POP()
-#endif // USE_FBGEMM
-#if defined(__aarch64__) && !defined(C10_MOBILE)
+#if defined(__aarch64__)
 #include <cpuinfo.h>
 #endif
 namespace at {
-
-namespace {
-
-std::atomic<bool> xnnpack_backend_available{false};
-
-} // namespace
-
-namespace native::xnnpack::internal {
-
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-TORCH_API void register_backend() {
-  xnnpack_backend_available.store(true, std::memory_order_relaxed);
-}
-
-} // namespace native::xnnpack::internal
 
 /*
   These const variables defined the fp32 precisions for different backend
@@ -180,14 +159,6 @@ void Context::setUserEnabledCuDNN(bool e) {
   enabled_cudnn = e;
 }
 
-bool Context::userEnabledMkldnn() const {
-  return enabled_mkldnn;
-}
-
-void Context::setUserEnabledMkldnn(bool e) {
-  enabled_mkldnn = e;
-}
-
 bool Context::deterministicCuDNN() const {
   return deterministic_cudnn;
 }
@@ -243,14 +214,6 @@ void Context::alertNotDeterministic(std::string_view const& caller) {
         "to help us prioritize adding deterministic support for this operation.");
     }
   }
-}
-
-bool Context::userEnabledNNPACK() const {
-  return enabled_nnpack;
-}
-
-void Context::setUserEnabledNNPACK(bool e) {
-  enabled_nnpack = e;
 }
 
 CuDNNDepthwiseKernel Context::cudnnDepthwiseKernel() const {
@@ -525,7 +488,7 @@ void Context::setFloat32MatmulPrecision(const std::string &s) {
   };
   if (match(s)) { return; }
   std::string sl;
-  std::transform(s.begin(), s.end(), sl.begin(),
+  std::ranges::transform(s, sl.begin(),
                  [](unsigned char c) -> unsigned char { return std::tolower(c); });
   if (match(sl)) { return; }
   TORCH_WARN(s, " is not one of 'highest', 'high', or 'medium'; the current"
@@ -549,8 +512,8 @@ void Context::setFloat32Precision(Float32Backend backend, Float32Op op, Float32P
         !cuda_hooks.hasROCM(),
         "bfx9 precision is only supported on NVIDIA CUDA");
     TORCH_CHECK(
-        cuda_hooks.hasCUDART() && cuda_hooks.versionCUDART() >= 12090,
-        "bfx9 precision requires PyTorch to be built with CUDA 12.9 or later");
+        cuda_hooks.hasCUDART(),
+        "bfx9 precision requires PyTorch to be built with CUDA");
   }
   // DEFAULT is the initial state of cuda conv/rnn. It is not a public value;
   // it is accepted here so that a saved rawFloat32Precision can be restored.
@@ -563,19 +526,7 @@ void Context::setFloat32Precision(Float32Backend backend, Float32Op op, Float32P
   it->second = p;
 }
 
-static void _warn_once_magma_deprecation() {
-  TORCH_WARN_ONCE(
-    "The usage of MAGMA backend for linear algebra operations is deprecated "
-    "and will be removed in future releases. cuSOLVER stays as the default backend."
-    "If you see any error messages with cuSOLVER but not MAGMA, please, "
-    "file an issue on GitHub."
-  );
-}
-
 at::LinalgBackend Context::linalgPreferredBackend() const {
-  if (linalg_preferred_backend == at::LinalgBackend::Magma) {
-    _warn_once_magma_deprecation();
-  }
   return linalg_preferred_backend;
 }
 
@@ -583,17 +534,12 @@ void Context::setLinalgPreferredBackend(at::LinalgBackend b) {
   linalg_preferred_backend = b;
   TORCH_CHECK((b != at::LinalgBackend::Cusolver) || hasCuSOLVER(),
       "Cannot set preferred backend to cuSOLVER if PyTorch has not been compiled with cuSOLVER.");
-  TORCH_CHECK((b != at::LinalgBackend::Magma) || hasMAGMA(),
-      "Cannot set preferred backend to MAGMA if PyTorch has not been compiled with MAGMA.");
   if (b != at::LinalgBackend::Default) {
     TORCH_WARN_ONCE(
       "torch.backends.cuda.preferred_linalg_library is an experimental feature. "
       "If you see any error or unexpected behavior when this flag is set "
       "please file an issue on GitHub."
     );
-  }
-  if (b == at::LinalgBackend::Magma) {
-    _warn_once_magma_deprecation();
   }
 }
 
@@ -718,12 +664,6 @@ bool Context::ckGemmSupported() {
 }
 
 void Context::setBlasPreferredBackend(at::BlasBackend b) {
-#ifdef _MSC_VER
-  TORCH_WARN_ONCE(
-    "torch.backends.cuda.preferred_blas_library is an experimental feature. "
-    "It is not supported on Windows."
-  );
-#else
   TORCH_CHECK((b != at::BlasBackend::Cublaslt) || hasCuBLASLt(),
       "Cannot set preferred backend to cuBLASLt if PyTorch has not been compiled with cuBLASLt.");
 #ifdef USE_ROCM
@@ -742,7 +682,6 @@ void Context::setBlasPreferredBackend(at::BlasBackend b) {
     );
   }
   blas_preferred_backend = b;
-#endif
 }
 
 at::ROCmFABackend Context::getROCmFAPreferredBackend() {
@@ -841,18 +780,6 @@ bool Context::hasMKL() {
 #endif
 }
 
-bool Context::hasMKLDNN() {
-#if AT_MKLDNN_ENABLED()
-  return true;
-#else
-  return false;
-#endif
-}
-
-bool Context::hasKleidiAI() {
-  return AT_KLEIDIAI_ENABLED();
-}
-
 bool Context::hasOpenMP() {
 #ifdef _OPENMP
   return true;
@@ -867,81 +794,6 @@ bool Context::hasLAPACK() {
 #else
   return false;
 #endif
-}
-
-bool Context::hasEigenSparse() {
-#if AT_USE_EIGEN_SPARSE()
-  return true;
-#else
-  return false;
-#endif
-}
-
-at::QEngine Context::qEngine() const {
-  static auto _quantized_engine = []() {
-    at::QEngine qengine = at::kNoQEngine;
-#if defined(C10_MOBILE) && defined(USE_PYTORCH_QNNPACK)
-    qengine = at::kQNNPACK;
-#endif
-
-#if AT_MKLDNN_ENABLED()
-    qengine = at::kONEDNN;
-#endif
-
-#ifdef USE_FBGEMM
-    if (fbgemm::fbgemmSupportedCPU()) {
-      /* X86 is enabled if and only if fbgemm is available.
-       * It combines goodness of fbgemm and onednn by dispatching.
-       * If onednn not available, always dispatch to fbgemm.
-       * Make it default qengine for X86 CPU platforms.
-      */
-      qengine = at::kX86;
-    }
-#endif
-    return qengine;
-  }();
-  auto qt_engine = quantized_engine.load();
-  return qt_engine == at::QEngine::NoQEngine ? _quantized_engine : qt_engine;
-}
-
-void Context::setQEngine(at::QEngine e) {
-  const auto& qengines = supportedQEngines();
-  if (std::find(qengines.begin(), qengines.end(), e) != qengines.end()) {
-    quantized_engine.store(e);
-    return;
-  }
-  TORCH_CHECK(false, "quantized engine ", toString(e), " is not supported");
-}
-
-const std::vector<at::QEngine>& Context::supportedQEngines() {
-  static auto supported_qengines = []() {
-    std::vector<at::QEngine> engines = {};
-    // Engines are listed in priority order: later one wins
-    // By default we prefer FBGEMM if we're running on server side
-    // QNNPACK on server side has some issue, so we disable it by default.
-#ifdef USE_PYTORCH_QNNPACK
-    engines.push_back(at::kQNNPACK);
-#endif
-
-#if AT_MKLDNN_ENABLED()
-    engines.push_back(at::kONEDNN);
-#endif
-
-#ifdef USE_FBGEMM
-    if (fbgemm::fbgemmSupportedCPU()) {
-      engines.push_back(at::kX86);
-      // The X86 qengine is available if and only if FBGEMM is available
-      engines.push_back(at::kFBGEMM);
-    }
-#endif
-
-    return engines;
-  }();
-  return supported_qengines;
-}
-
-bool Context::isXNNPACKAvailable() {
-  return xnnpack_backend_available.load(std::memory_order_acquire);
 }
 
 void Context::setCheckSparseTensorInvariants(std::optional<bool> e = std::nullopt) {
@@ -1044,28 +896,6 @@ void Context::setOverrideStaleCaptureStream(bool enabled) {
   override_stale_capture_stream_ = enabled;
 }
 
-bool Context::isDefaultMobileCPUAllocatorSet() {
-  return prev_allocator_ptr_ != nullptr;
-}
-
-void Context::setDefaultMobileCPUAllocator() {
-  TORCH_CHECK(prev_allocator_ptr_ == nullptr,
-      "Already within the scope of another non-default cpu allocator."
-      "Cannot set another allocator.");
-  // Setting the priority high to make sure no other allocator gets used instead of this.
-  prev_allocator_ptr_ = c10::GetCPUAllocator();
-  c10::SetCPUAllocator(c10::GetDefaultMobileCPUAllocator(), /*priority*/ 100);
-}
-
-void Context::unsetDefaultMobileCPUAllocator() {
-  TORCH_CHECK(prev_allocator_ptr_ != nullptr,
-      "setDefaultMobileCPUAllocator must have been called "
-      "before unsetDefaultMobileCPUAllocator.");
-  // Setting the priority high to make sure no other allocator gets used instead of this.
-  c10::SetCPUAllocator(prev_allocator_ptr_ , /*priority*/ 100);
-  prev_allocator_ptr_ = nullptr;
-}
-
 bool Context::allowFP16ReductionCPU() const {
   return allow_fp16_reduction_cpu;
 }
@@ -1091,7 +921,7 @@ void Context::setMaskUnconditionalNativeAot(bool b) {
 void Context::setAllowFP16ReductionCPU(bool b) {
   if ( b && !allow_fp16_reduction_cpu) {
     // Check that CPU supports fp16 reductions
-#if defined(__aarch64__) && !defined(C10_MOBILE)
+#if defined(__aarch64__)
     if (!cpuinfo_initialize() || !cpuinfo_has_arm_fp16_arith())
 #else
     // NOLINTNEXTLINE(facebook-hte-MissingBraces)

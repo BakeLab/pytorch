@@ -84,10 +84,6 @@ class AutocastTestLists:
 
         # The remaining lists organize ops that autocast treats explicitly.
         self.torch_fp16 = [
-            # deprecated _convolution
-            ("_convolution", conv_args_fp32[1] + bias_fp32 + ((1, 1), (0, 0), (1, 1), False,
-                                                              (0, 0), 1, False, True, True)),
-            # the current  _convolution
             ("_convolution", conv_args_fp32[1] + bias_fp32 + ((1, 1), (0, 0), (1, 1), False,
                                                               (0, 0), 1, False, True, True, True)),
             ("conv1d", conv_args_fp32[0]),
@@ -109,7 +105,6 @@ class AutocastTestLists:
             ("einsum", "bkhd,bqhd->bqkh", mat0_fp32 + mat1_fp32),
             ("mm", mat0_fp32 + mat1_fp32),
             ("mv", mat0_fp32 + pointwise0_fp32),
-            ("chain_matmul", mat0_fp32 + mat1_fp32 + mat2_fp32),
             ("addbmm", mat0_fp32 + (torch.randn((n, n, n), device=dev, dtype=torch.float32),
                                     torch.randn((n, n, n), device=dev, dtype=torch.float32))),
             ("baddbmm", (torch.randn((n, n, n), device=dev, dtype=torch.float32),
@@ -150,7 +145,6 @@ class AutocastTestLists:
             ("group_norm", mat0_fp16 + (1,)),
             ("norm", pointwise0_fp16),
             ("norm", pointwise0_fp16, {"dim": 0}),
-            # these need magma
             # ("norm", mat0_fp16, {"p": "nuc"}),
             # ("norm", mat0_fp16, {"p": "nuc", "dim": 0}),
             ("norm", pointwise0_fp16, {"p": 1}),

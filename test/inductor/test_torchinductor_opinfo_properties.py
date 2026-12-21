@@ -57,9 +57,6 @@ from torch.testing._internal.common_utils import (
     getRocmVersion,
     HardwareClassification,
     IS_FBCODE,
-    IS_WINDOWS,
-    isRocmArchAnyOf,
-    MI200_ARCH,
     parametrize,
     skipIfTorchDynamo,
     TEST_WITH_ASAN,
@@ -496,10 +493,8 @@ def sample_operates_on_batch_dim(op_name, sample_input):
 fp32, fp16, bf16, ALL = torch.float32, torch.float16, torch.bfloat16, None
 
 # A one-epsilon rtol can reject a two-ULP difference at the bottom of a binade.
-# These ROCm cases measured at most two ULP: log1p, tanh and cos on MI250X
-# (gfx90a) with ROCm 7.14; layer_norm, rms_norm, softmax and sin on gfx942 with
-# Triton 3.9 and ROCm 7.14.1 or 10.0. Keep their two-epsilon envelopes local
-# instead of weakening every comparison.
+# These ROCm cases measured at two ULP on MI250X with ROCm 7.14.
+# Keep their two-epsilon envelopes local instead of weakening every comparison.
 ROCM_NUMERICAL_TOLERANCE_OVERRIDES = {
     (
         "eager_equivalence",
@@ -823,7 +818,6 @@ def compile_fn(fn, backend):
         raise ValueError(f"Unknown backend: {backend}")
 
 
-@unittest.skipIf(IS_WINDOWS, "Skipped on Windows")
 @unittest.skipIf(TEST_WITH_ASAN, "Skipped under ASAN")
 @unittest.skipIf(not HAS_GPU, "Requires GPU")
 class TestOpInfoProperties(TestCase):
@@ -935,16 +929,6 @@ class TestOpInfoProperties(TestCase):
         across batch sizes, as split-k can produce different rounding based on
         how the work is partitioned.
         """
-        if (
-            op.name == "log1p"
-            and dtype == torch.float32
-            and backend == "inductor_default"
-            and isRocmArchAnyOf(MI200_ARCH)
-        ):
-            # The static- vs dynamic-shape log1p mismatch (#191552) shows up on
-            # every MI300/MI350 run but only on some MI200 runs, so a strict
-            # xfail would flake there.
-            self.skipTest("log1p mismatch is intermittent on MI200 (#191552)")
         torch._dynamo.reset()
         device_type = torch.device(device).type
 

@@ -3555,12 +3555,7 @@ _SCALAR_TYPE_NAME_OVERRIDES = {
     "complex64": "ComplexFloat",
     "complex128": "ComplexDouble",
     "bool": "Bool",
-    "qint8": "QInt8",
-    "quint8": "QUInt8",
-    "qint32": "QInt32",
     "bfloat16": "BFloat16",
-    "quint4x2": "QUInt4x2",
-    "quint2x4": "QUInt2x4",
     "bcomplex32": "BComplex32",
 }
 
@@ -3680,7 +3675,7 @@ def native_layer_norm(
         out = out * weight + bias
 
     out = _maybe_convert_to_dtype(out, input.dtype)  # type: ignore[assignment]
-    if input.device.type in ["cpu", "mtia"]:
+    if input.device.type == "cpu":
         mean = _maybe_convert_to_dtype(mean, input.dtype)  # type: ignore[assignment]
         rstd = _maybe_convert_to_dtype(rstd, input.dtype)  # type: ignore[assignment]
     return (out, mean, rstd)

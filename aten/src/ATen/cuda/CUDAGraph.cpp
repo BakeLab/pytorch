@@ -1,10 +1,13 @@
 #include <ATen/core/CachingHostAllocator.h>
+#include <ATen/cuda/CUDABlasLtHandle.h>
 #include <ATen/cuda/CUDAContextLight.h>
+#include <ATen/cuda/CUDABlasWorkspace.h>
 #include <ATen/cuda/CUDAGeneratorImpl.h>
 #include <ATen/cuda/CUDAGraph.h>
 #include <ATen/cuda/CUDAGraphsUtils.cuh>
 #include <ATen/cuda/Exceptions.h>
 #include <ATen/cuda/MemPool.h>
+#include <ATen/core/GraphImplInterface.h>
 #include <ATen/Functions.h>
 #include <c10/cuda/CUDAAllocatorConfig.h>
 #include <c10/cuda/CUDAFunctions.h>
@@ -17,6 +20,13 @@
 
 namespace at::cuda {
 
+#if defined(USE_ROCM)
+// Defined by CublasHandlePool.cpp; HIP graph capture must prepare and release
+// its per-capture rocBLAS workspaces around the capture lifetime.
+void prepareCaptureCublasHandles();
+void releaseCaptureCublasWorkspaces(CaptureId_t capture_id);
+#endif
+
 // To support stream capture across multiple threads, we use a global
 // hashmap mapping cuda stream capture IDs to CUDAGraph objects. This
 // was originally a thread_local std::stack<CUDAGraph*>, but that was
@@ -25,16 +35,6 @@ namespace at::cuda {
 static std::mutex _currently_capturing_graphs_mutex;
 static ska::flat_hash_map<CaptureId_t, CUDAGraph*> _currently_capturing_graphs;
 
-
-#if defined(USE_ROCM)
-// Returns true when at least one CUDAGraph capture is currently active in this
-// process. Uses the same mutex-protected capture map as capture lifecycle
-// bookkeeping.
-bool is_graph_capture_active() {
-  std::unique_lock<std::mutex> lock(_currently_capturing_graphs_mutex);
-  return !_currently_capturing_graphs.empty();
-}
-#endif // defined(USE_ROCM)
 
 CUDAGraph* get_graph_from_capture_id(CaptureId_t capture_id) {
   std::lock_guard<std::mutex> lock(_currently_capturing_graphs_mutex);
@@ -529,7 +529,7 @@ void CUDAGraph::reset() {
     C10_CUDA_CHECK_WARN(cudaGraphExecDestroy(graph_exec_));
     has_graph_exec_ = false;
   }
-#if !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
+#if !defined(USE_ROCM)
   while (!conditional_node_raw_streams_.empty()) {
     conditional_node_raw_streams_.pop();
   }
@@ -582,31 +582,33 @@ CUDAGraph* CUDAGraph::get_currently_capturing_graph() {
 
 void CUDAGraph::begin_capture_to_if_node(
     const at::Tensor& scalar_cuda_pred_tensor) {
-#if !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
+#if !defined(USE_ROCM)
   begin_capture_to_conditional_node(
       scalar_cuda_pred_tensor, cudaGraphCondTypeIf);
-#else // !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
-  AT_ERROR(
+#else // !defined(USE_ROCM)
+  TORCH_CHECK(
+      false,
       __func__,
-      " CUDA Graphs conditional nodes are not supported for cuda version < 12.4");
+      " CUDA Graphs conditional nodes are not supported on ROCm");
   return;
 #endif
 }
 
 void CUDAGraph::begin_capture_to_while_node(
     const at::Tensor& scalar_cuda_pred_tensor) {
-#if !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
+#if !defined(USE_ROCM)
   begin_capture_to_conditional_node(
       scalar_cuda_pred_tensor, cudaGraphCondTypeWhile);
-#else // !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
-  AT_ERROR(
+#else // !defined(USE_ROCM)
+  TORCH_CHECK(
+      false,
       __func__,
-      " CUDA Graphs conditional nodes are not supported for cuda version < 12.4");
+      " CUDA Graphs conditional nodes are not supported on ROCm");
   return;
 #endif
 }
 
-#if !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
+#if !defined(USE_ROCM)
 // Routes allocations of the innermost active capture (the root capture, or the
 // conditional body on top of conditional_graph_capture_ids_) to the graph's
 // pool. The caller has already ended the previous routing.
@@ -630,7 +632,6 @@ void CUDAGraph::route_pool_to_innermost_capture() {
   c10::cuda::CUDACachingAllocator::releasePool(capture_dev_, mempool_id_);
   at::getHostAllocator(at::kCUDA)->release_pool(mempool_id_);
 }
-
 void CUDAGraph::begin_capture_to_conditional_node(
     const at::Tensor& scalar_cuda_pred_tensor,
     cudaGraphConditionalNodeType conditional_type) {
@@ -656,7 +657,6 @@ void CUDAGraph::begin_capture_to_conditional_node(
   const cudaGraphNode_t* dependencies{};
   const cudaGraphEdgeData* dependency_edges{};
   size_t num_dependencies = 0;
-#if CUDA_VERSION >= 13000
   AT_CUDA_CHECK(cudaStreamGetCaptureInfo(
       getCurrentCUDAStream(),
       &status,
@@ -665,17 +665,6 @@ void CUDAGraph::begin_capture_to_conditional_node(
       &dependencies,
       &dependency_edges,
       &num_dependencies));
-#else
-  AT_CUDA_CHECK(cudaStreamGetCaptureInfo_v3(
-      getCurrentCUDAStream(),
-      &status,
-      nullptr,
-      &currently_capturing_graph,
-      &dependencies,
-      &dependency_edges,
-      &num_dependencies
-  ));
-#endif
   TORCH_CHECK(status == cudaStreamCaptureStatusActive);
 
   CUDAStream parent_dependency_stream = getCurrentCUDAStream();
@@ -690,7 +679,6 @@ void CUDAGraph::begin_capture_to_conditional_node(
   params.conditional.size = 1;
 
   cudaGraphNode_t cond_node{};
-#if CUDA_VERSION >= 13000
   AT_CUDA_CHECK(cudaGraphAddNode(
       &cond_node,
       currently_capturing_graph,
@@ -698,24 +686,10 @@ void CUDAGraph::begin_capture_to_conditional_node(
       dependency_edges,
       num_dependencies,
       &params));
-#else
-  AT_CUDA_CHECK(cudaGraphAddNode_v2(
-      &cond_node,
-      currently_capturing_graph,
-      dependencies,
-      dependency_edges,
-      num_dependencies,
-      &params));
-#endif
   cudaGraph_t conditional_node_child_graph = params.conditional.phGraph_out[0];
 
-#if CUDA_VERSION >= 13000
   AT_CUDA_CHECK(cudaStreamUpdateCaptureDependencies(
 getCurrentCUDAStream(), &cond_node, nullptr, 1, cudaStreamSetCaptureDependencies));
-#else
-  AT_CUDA_CHECK(cudaStreamUpdateCaptureDependencies_v2(
-getCurrentCUDAStream(), &cond_node, nullptr, 1, cudaStreamSetCaptureDependencies));
-#endif
 
   cudaStream_t raw_child_stream{};
   AT_CUDA_CHECK(cudaStreamCreateWithFlags(
@@ -758,10 +732,10 @@ getCurrentCUDAStream(), &cond_node, nullptr, 1, cudaStreamSetCaptureDependencies
         conditional_graph_capture_ids_.top(), this);
   }
 }
-#endif // !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
+#endif // !defined(USE_ROCM)
 
 void CUDAGraph::end_capture_to_conditional_node() {
-#if !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
+#if !defined(USE_ROCM)
   TORCH_INTERNAL_ASSERT(
       !conditional_graph_capture_ids_.empty(),
       "Missing capture ID for conditional node.");
@@ -813,41 +787,99 @@ void CUDAGraph::end_capture_to_conditional_node() {
       "RNG within data-dependent conditional nodes is not supported yet.";
   TORCH_CHECK(!rng_or_generators_changed, rng_with_conditional_nodes_error);
 
-#else // !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
-  AT_ERROR(
+#else // !defined(USE_ROCM)
+  TORCH_CHECK(
+      false,
       __func__,
-      " CUDA Graphs conditional nodes are not supported for cuda version < 12.4");
+      " CUDA Graphs conditional nodes are not supported on ROCm");
 #endif
 }
 
 void CUDAGraph::set_conditional_handle_for_current_node(
     const at::Tensor& scalar_cuda_pred_tensor) {
-#if !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
+#if !defined(USE_ROCM)
   TORCH_INTERNAL_ASSERT(
       !conditional_node_handles_.empty(),
       "No active CUDA graph conditional node.");
   set_conditional_handle(
       conditional_node_handles_.top(), scalar_cuda_pred_tensor);
-#else // !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
-  AT_ERROR(
+#else // !defined(USE_ROCM)
+  TORCH_CHECK(
+      false,
       __func__,
-      " CUDA Graphs conditional nodes are not supported for cuda version < 12.4");
+      " CUDA Graphs conditional nodes are not supported on ROCm");
 #endif
 }
 
 std::function<bool(cudaStream_t)> CUDAGraph::create_child_allocate_filter() {
-#if !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
+#if !defined(USE_ROCM)
   return [&current_capture_id = conditional_graph_capture_ids_.top()](cudaStream_t stream) {
       auto capture_id_opt = c10::cuda::captureIdMayInitCtx(stream);
       return capture_id_opt.has_value() && capture_id_opt.value() == current_capture_id;
   };
-#else // !defined(USE_ROCM) && (defined(CUDA_VERSION) && CUDA_VERSION >= 12040)
-  AT_ERROR(
+#else // !defined(USE_ROCM)
+  TORCH_CHECK(
+      false,
       __func__,
-      " CUDA Graphs conditional nodes are not supported for cuda version < 12.4");
+      " CUDA Graphs conditional nodes are not supported on ROCm");
   return std::function<bool(cudaStream_t)>();
 #endif
 }
 
+namespace {
+
+struct CUDAGraphImpl final : CUDAGraph, GraphImplInterface {
+  explicit CUDAGraphImpl(const GraphImplArgs& args)
+      : CUDAGraph(args.keep_graph) {}
+
+  void capture_begin(
+      MempoolId_t pool,
+      GraphCaptureMode capture_mode) override {
+    switch (capture_mode) {
+      case GraphCaptureMode::Default:
+      case GraphCaptureMode::Global:
+        CUDAGraph::capture_begin(pool, cudaStreamCaptureModeGlobal);
+        break;
+      case GraphCaptureMode::ThreadLocal:
+        CUDAGraph::capture_begin(pool, cudaStreamCaptureModeThreadLocal);
+        break;
+      case GraphCaptureMode::Relaxed:
+        CUDAGraph::capture_begin(pool, cudaStreamCaptureModeRelaxed);
+        break;
+    }
+  }
+
+  void capture_end() override {
+    CUDAGraph::capture_end();
+  }
+
+  void instantiate() override {
+    CUDAGraph::instantiate();
+  }
+
+  void replay() override {
+    CUDAGraph::replay();
+  }
+
+  void reset() override {
+    CUDAGraph::reset();
+  }
+
+  MempoolId_t pool() const override {
+    return const_cast<CUDAGraphImpl*>(this)->CUDAGraph::pool();
+  }
+
+  void enable_debug_mode() override {
+    CUDAGraph::enable_debug_mode();
+  }
+
+  void debug_dump(const std::string& path) override {
+    AT_CUDA_CHECK(cudaGraphDebugDotPrint(raw_cuda_graph(), path.c_str(), 0));
+  }
+};
+
+} // namespace
+
+REGISTER_GRAPH_IMPL(CUDA, CUDAGraphImpl)
 
 } // namespace at::cuda

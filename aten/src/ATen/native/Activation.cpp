@@ -4,31 +4,18 @@
 #include <ATen/CPUGeneratorImpl.h>
 #include <ATen/Context.h>
 #include <ATen/core/Tensor.h>
-#include <ATen/Config.h>
 #include <ATen/Dispatch.h>
 #include <ATen/TensorIterator.h>
 #include <ATen/TensorOperators.h>
 #include <ATen/OpMathType.h>
 #include <ATen/ScalarOps.h>
-#if defined(USE_XNNPACK)
-#include <ATen/native/xnnpack/Engine.h>
-#endif
 #include <ATen/core/DistributionsHelper.h>
 #include <ATen/native/Resize.h>
 #include <ATen/MemoryOverlap.h>
 
 #include <c10/util/irange.h>
 #include <c10/core/ScalarType.h>
-#if AT_MKLDNN_ENABLED()
-#include <ATen/native/mkldnn/MKLDNNCommon.h>
-#include <ATen/native/mkldnn/Utils.h>
-#include <ATen/native/mkldnn/detail/Eltwise.h>
-#endif
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/celu_native.h>
 #include <ATen/ops/clamp.h>
 #include <ATen/ops/clamp_min.h>
@@ -84,7 +71,6 @@
 #include <ATen/ops/threshold_native.h>
 
 #include <utility>
-#endif
 
 namespace at::meta {
 // computes `result = self <= threshold ? value : other`
@@ -379,64 +365,19 @@ TORCH_IMPL_FUNC(softshrink_backward_out) (
   shrink_backward_stub(device_type(), *this, lambd);
 }
 
-#if AT_MKLDNN_ENABLED()
-static bool use_mkldnn(const Tensor& input) {
-  if (!at::globalContext().userEnabledMkldnn()) {
-    return false;
-  }
-  if (!input.is_contiguous() || input.numel() <= 1) {
-    return false;
-  }
-  return (input.is_mkldnn()) || // input is mkldnn Tensor
-    (input.device().is_cpu() &&
-    (((input.scalar_type() == kBFloat16) && mkldnn_bf16_device_check()) ||
-    ((input.scalar_type() == kHalf) && mkldnn_fp16_device_check()) ||
-    (input.scalar_type() == kFloat))); // input is dense layout and bfloat16/float16/float32
-}
-#endif
 
 TORCH_IMPL_FUNC(gelu_out_cpu) (
   const Tensor& self, std::string_view approximate, const Tensor& result
 ) {
 auto approximate_type = get_gelutype_enum(approximate);
-#if AT_MKLDNN_ENABLED()
-  if (use_mkldnn(self) && (approximate_type == GeluType::None)) {
-    const mkldnn::MkldnnMemory& x = itensor_from_const_tensor(self);
-    mkldnn::MkldnnMemory y = itensor_from_tensor(result);
-    mkldnn::eltwise_forward(
-      x, y, dnnl::algorithm::eltwise_gelu_erf, dnnl::prop_kind::forward_training, /*alpha*/ 0.0);
-#ifdef __aarch64__
-  } else if (use_mkldnn(self) && (approximate_type == GeluType::Tanh)) {
-    const mkldnn::MkldnnMemory& x = itensor_from_const_tensor(self);
-    mkldnn::MkldnnMemory y = itensor_from_tensor(result);
-    mkldnn::eltwise_forward(
-      x, y, dnnl::algorithm::eltwise_gelu_tanh, dnnl::prop_kind::forward_training, /*alpha*/ 0.0);
-#endif  // ifdef __aarch64__
-  } else {
-    GeluKernel(kCPU, *this, approximate_type);
-  }
-#else
   GeluKernel(kCPU, *this, approximate_type);
-#endif
 }
 
 TORCH_IMPL_FUNC(gelu_backward_out_cpu) (
   const Tensor& grad, const Tensor& self, std::string_view approximate, const Tensor& grad_input
 ) {
 auto approximate_type = get_gelutype_enum(approximate);
-#if AT_MKLDNN_ENABLED()
-  if (use_mkldnn(self) && (approximate_type == GeluType::None)) {
-    const mkldnn::MkldnnMemory& x = itensor_from_const_tensor(self);
-    mkldnn::MkldnnMemory grady = itensor_from_const_tensor(grad);
-    mkldnn::MkldnnMemory gradx = itensor_from_tensor(grad_input);
-    mkldnn::eltwise_backward(x, grady, gradx,
-      dnnl::algorithm::eltwise_gelu_erf, /*alpha*/ 0.0);
-  } else {
-    GeluBackwardKernel(kCPU, *this, approximate_type);
-  }
-#else
   GeluBackwardKernel(kCPU, *this, approximate_type);
-#endif
 }
 
 Tensor hardtanh(const Tensor& self, const Scalar& min, const Scalar& max) {
@@ -479,11 +420,6 @@ Tensor hardtanh_backward(const Tensor& grad_output, const Tensor& self, const Sc
 }
 
 Tensor hardswish(const Tensor& self) {
-  #if defined(C10_MOBILE) && defined(USE_XNNPACK)
-  if (xnnpack::use_hardswish(self)) {
-    return xnnpack::hardswish(self);
-  }
-  #endif
   Tensor result;
   auto iter = TensorIterator::unary_op(result, self);
   hardswish_stub(iter.device_type(), iter);
@@ -497,12 +433,6 @@ Tensor& hardswish_out(const Tensor& self, Tensor& result) {
 }
 
 Tensor& hardswish_(Tensor& self) {
-  #if defined(C10_MOBILE) && defined(USE_XNNPACK)
-  if (xnnpack::use_hardswish(self)) {
-    xnnpack::hardswish_(self);
-    return self;
-  }
-  #endif
   auto iter = TensorIterator::unary_op(self, self);
   hardswish_stub(iter.device_type(), iter);
   return self;

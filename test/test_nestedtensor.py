@@ -19,7 +19,7 @@ import torch._dynamo
 import torch._dynamo.testing
 import torch.nn
 import torch.nn.functional as F
-from torch._inductor.codegen.common import BackendFeature, has_backend_feature
+from torch.nn.attention import sdpa_kernel, SDPBackend
 from torch.nested._internal.nested_tensor import (
     _rebuild_njt,
     buffer_from_jagged,
@@ -30,7 +30,6 @@ from torch.nested._internal.nested_tensor import (
 )
 from torch.testing._internal.common_cuda import (
     PLATFORM_SUPPORTS_FUSED_ATTENTION,
-    SM70OrLater,
     SM80OrLater,
     tf32_on_and_off,
 )
@@ -45,7 +44,6 @@ from torch.testing._internal.common_device_type import (
     ops,
     PYTORCH_CUDA_MEMCHECK,
     skipCPUIf,
-    skipCUDAIf,
     skipMeta,
     skipXPUIf,
 )
@@ -80,6 +78,7 @@ from torch.testing._internal.opinfo.core import (
 from torch.testing._internal.opinfo.definitions.nested import _sample_njts, njt_op_db
 from torch.utils._pytree import tree_flatten, tree_map_only
 from torch.utils.checkpoint import checkpoint
+from torch._inductor.codegen.common import BackendFeature, has_backend_feature
 
 
 # Tests are ported from pytorch/nestedtensor.
@@ -5067,7 +5066,7 @@ class TestNestedTensorSubclass(NestedTensorTestCase):
         # requires_grad = False does not currently work with dynamo tests and throws this error:
         #   AssertionError: SymInts must use SymNodeVariable.
         #   If the underlying value is static, we will create a ConstantVariable and specialize.
-        if torch._dynamo.is_compiling() and not requires_grad:
+        if torch.compiler.is_compiling() and not requires_grad:
             return
 
         tensor_lists = self._get_example_tensor_lists(
@@ -6849,7 +6848,6 @@ torch.cuda.synchronize()
         check_size(nt1_t, nt2_t, nt3_t, nt4_t)
 
     @skipIfTorchDynamo("compiles internally")
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     def test_specialize_dynamic_shape(self, device):
         values = torch.randn((18, 16), device=device)
         offsets = torch.tensor([0, 2, 3, 6, 15, 18], device=device)
@@ -6870,7 +6868,6 @@ torch.cuda.synchronize()
         )
 
     @skipIfTorchDynamo("compiles internally")
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     def test_specialize_dynamic_shape_recompile(self, device):
         def generate_inp(total_len):
             values = torch.randn((total_len, 16), device=device)
@@ -7151,15 +7148,11 @@ torch.cuda.synchronize()
         check_forward_backward()
 
         # Test dispatcher works by calling only mem-effn and math (as they are safe for all devices)
-        with torch.backends.cuda.sdp_kernel(
-            enable_flash=False, enable_mem_efficient=True, enable_math=True
-        ):
+        with sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]):
             check_forward_backward()
 
         # Test math fallback
-        with torch.backends.cuda.sdp_kernel(
-            enable_flash=False, enable_mem_efficient=False, enable_math=True
-        ):
+        with sdpa_kernel(SDPBackend.MATH):
             # Math fallback doesn't work with bfloat16 on CUDA because
             # "group_gemm_dispatch" not implemented for 'BFloat16'
             if not (str(device).startswith("cuda") and dtype == torch.bfloat16):
@@ -7177,7 +7170,6 @@ torch.cuda.synchronize()
                     check_forward_backward(skip_backward=True)
 
     @skipIfTorchDynamo("SDPA test compiles internally")
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     @xfailIfWindows
     @onlyAccelerator
     @dtypesIfXPU(torch.float16, torch.bfloat16, torch.float32)
@@ -7396,7 +7388,6 @@ torch.cuda.synchronize()
         not PLATFORM_SUPPORTS_FUSED_ATTENTION,
         "Platform doesn't support flash or mem-efficient attention",
     )
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     @onlyCUDA
     @skipIfTorchDynamo()
     def test_sdpa_autocast(self, device):
@@ -7478,7 +7469,6 @@ torch.cuda.synchronize()
         not PLATFORM_SUPPORTS_FUSED_ATTENTION,
         "Platform doesn't support flash or mem-efficient attention",
     )
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     @onlyCUDA
     @skipIfTorchDynamo()
     def test_sdpa_flop_counter(self, device):
@@ -7894,7 +7884,6 @@ torch.cuda.synchronize()
 
     @dtypes(torch.float32)
     @skipIfTorchDynamo("Test compiles internally")
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     def test_compile_preserves_metadata_cache(self, device, dtype):
         # shape (B, *, D)
         nt = random_nt_from_dims(
@@ -7920,7 +7909,6 @@ torch.cuda.synchronize()
 
     @dtypes(torch.float32)
     @skipIfTorchDynamo("Test compiles internally")
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     def test_compile_with_dynamic_max_seq_len(self, device, dtype):
         # shape (B, *, D)
         # max seq len: 18
@@ -7952,7 +7940,6 @@ torch.cuda.synchronize()
 
     @dtypes(torch.float32)
     @skipIfTorchDynamo("Test compiles internally")
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     def test_compile_with_dynamic_min_seq_len(self, device, dtype):
         # shape (B, *, D)
         # min seq len: 7
@@ -7984,7 +7971,6 @@ torch.cuda.synchronize()
 
     @dtypes(torch.float32)
     @skipIfTorchDynamo("Test compiles internally")
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     def test_compile_with_propagated_dynamic_max_seq_len(self, device, dtype):
         # shape (B, *, D)
         # max seq len: 18
@@ -8110,7 +8096,6 @@ torch.cuda.synchronize()
     # blows up due to test parametrization otherwise
     @torch._dynamo.utils.disable_cache_limit()
     @skipIfTorchDynamo("SDPA test compiles internally")
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     @dtypes(torch.float32, torch.double, torch.half)
     @parametrize("nt_dim", [2, 3, 4])
     @parametrize("requires_grad", [False, True])
@@ -8336,7 +8321,6 @@ torch.cuda.synchronize()
 
     @dtypes(torch.float32)
     @skipIfTorchDynamo("Test compiles internally")
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     def test_compile_padded_dense_conversion_preserves_metadata_cache(
         self, device, dtype
     ):
@@ -8424,7 +8408,6 @@ torch.cuda.synchronize()
         self.assertEqual(res.shape, (4, nt.shape[1], 6))
 
     @skipIfTorchDynamo("compiles internally")
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     @dtypes(torch.float32)
     @torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True)
     @torch._dynamo.config.patch(capture_scalar_outputs=True)
@@ -8459,7 +8442,6 @@ torch.cuda.synchronize()
             self.assertEqual(nt_component.shape, output_component.shape)
 
     @skipIfTorchDynamo("compiles internally")
-    @skipCUDAIf(not SM70OrLater, "GPU capability is < SM70")
     @dtypes(torch.float32)
     @parametrize("scalar_input", ["self", "other"])
     def test_where_scalar_broadcast_on_in_graph_constructed_njt(

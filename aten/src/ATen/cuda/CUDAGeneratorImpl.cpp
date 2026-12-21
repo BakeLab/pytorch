@@ -1,10 +1,9 @@
 #include <ATen/Functions.h>
-#include <ATen/Tensor.h>
 #include <ATen/cuda/CUDAGeneratorImpl.h>
 #include <ATen/cuda/CUDAGraph.h>
 #include <ATen/cuda/CUDAGraphsUtils.cuh>
 #include <c10/cuda/CUDAFunctions.h>
-#include <c10/util/CallOnce.h>
+#include <mutex>
 #include <deque>
 
 namespace at {
@@ -16,7 +15,7 @@ namespace {
 int64_t num_gpus;
 
 // Ensures default_gens_cuda is initialized once.
-std::deque<c10::once_flag> cuda_gens_init_flag;
+std::deque<std::once_flag> cuda_gens_init_flag;
 
 // Default, global CUDA generators, one per GPU.
 std::vector<Generator> default_gens_cuda;
@@ -53,7 +52,7 @@ const Generator& getDefaultCUDAGenerator(DeviceIndex device_index) {
   } else {
     TORCH_CHECK(idx >= 0 && idx < num_gpus);
   }
-  c10::call_once(cuda_gens_init_flag[idx], [&] {
+  std::call_once(cuda_gens_init_flag[idx], [&] {
     default_gens_cuda[idx] = make_generator<CUDAGeneratorImpl>(idx);
     default_gens_cuda[idx].seed();
   });
@@ -155,9 +154,7 @@ void CUDAGeneratorState::replay_prologue(
  * Note [Why enforce RNG offset % 4 == 0?]
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
  * Curand philox does allow offsets that aren't a multiple of 4.
- * But jit kernels don't use curand, they use a custom "Philox" class (see
- * torch/csrc/jit/tensorexpr/cuda_random.h or
- * torch/csrc/jit/codegen/cuda/runtime/random_numbers.cu).
+ * But generated kernels don't use curand, they use a custom "Philox" class.
  * The "Philox" constructor computes offset/4 (a uint64_t division) to locate its
  * internal start in its virtual bitstream viewed as 128-bit chunks, then, when called
  * in a thread, returns one 32-bit chunk at a time from that start in the bitstream.

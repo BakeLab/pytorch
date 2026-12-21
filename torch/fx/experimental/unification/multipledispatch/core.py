@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import inspect
-from typing import Any, TYPE_CHECKING, TypeVar
-from typing_extensions import TypeVarTuple
+from typing import Any, TYPE_CHECKING, TypeVar, TypeVarTuple, Unpack
 
 
 if TYPE_CHECKING:

@@ -9,6 +9,7 @@
 //
 
 #include <ATen/core/functional.h>
+#include <ATen/cuda/CUDABlasLtHandle.h>
 #include <ATen/cuda/CUDAContextLight.h>
 #include <ATen/cuda/tunable/Tunable.h>
 #include <c10/util/Exception.h>
@@ -18,7 +19,6 @@
 
 
 #ifndef USE_ROCM
-#include <cuda.h>
 #include <cublasLt.h>
 #include <cublas_v2.h>
 #endif
@@ -35,11 +35,7 @@
 
 // for validators
 #ifdef USE_ROCM
-#ifdef _WIN32
-#include <hip/hip_version.h>
-#else
 #include <rocm-core/rocm_version.h>
-#endif
 #define ROCBLAS_BETA_FEATURES_API
 #include <rocblas/rocblas.h>
 #include <hipblaslt/hipblaslt.h>
@@ -57,7 +53,7 @@ namespace {
 bool matches_wildcard_pattern(
     const std::string& pattern,
     const std::string& concrete) {
-  if (pattern.find('*') == std::string::npos) {
+  if (!pattern.contains('*')) {
     // Pattern has no wildcard token -> only exact match counts.
     return pattern == concrete;
   }
@@ -154,7 +150,7 @@ ResultEntry TuningResultsManager::LookupWildcardFallback(
   // First match wins in unspecified order; a rejected candidate falls back to
   // default ATen, not to the next pattern. See the decl in Tunable.h.
   for (const auto& [key, entry] : km) {
-    if (key.find('*') == std::string::npos) {
+    if (!key.contains('*')) {
       continue;
     }
     if (matches_wildcard_pattern(key, concrete_params_signature)) {
@@ -295,7 +291,7 @@ void TuningResultsManager::InitRealtimeAppendLocked(const std::string& filename,
 
   if(!file_exists || file_empty) {
     for(const auto& [key, val] : validators) {
-      (*realtime_out_) << "Validator," << key << ',' << val << std::endl;
+      (*realtime_out_) << "Validator," << key << ',' << val << '\n';
       realtime_out_->flush();
     }
     validators_written_ = true;
@@ -311,7 +307,7 @@ void TuningResultsManager::AppendResultLineLocked(const std::string& op_sig, con
     return;
   }
 
-  (*realtime_out_) << op_sig << ',' << param_sig << ',' << result << std::endl;
+  (*realtime_out_) << op_sig << ',' << param_sig << ',' << result << '\n';
   realtime_out_->flush(); //ensure immediate write to disk
 
   TUNABLE_LOG3("Realtime append: ", op_sig, "(", param_sig, ") -> ", result);
@@ -505,13 +501,13 @@ static bool CheckKeysMatching(
   auto get_keys = [](const auto& it) -> std::string { return it.first; };
   std::vector<std::string> required_keys = c10::fmap(gv_funcs, get_keys);
   std::vector<std::string> provided_keys = c10::fmap(to_check, get_keys);
-  std::sort(required_keys.begin(), required_keys.end());
-  std::sort(provided_keys.begin(), provided_keys.end());
+  std::ranges::sort(required_keys);
+  std::ranges::sort(provided_keys);
 
   std::unordered_set<std::string> intersection;
   intersection.reserve(std::min(required_keys.size(), provided_keys.size()));
-  std::set_intersection(required_keys.cbegin(), required_keys.cend(),
-                        provided_keys.cbegin(), provided_keys.cend(),
+  std::ranges::set_intersection(required_keys,
+                        provided_keys,
                         std::inserter(intersection, intersection.end()));
   bool matched = true;
   if (intersection.size() != required_keys.size()) {
@@ -875,7 +871,7 @@ int TuningContext::GetRotatingBufferSize() const {
 }
 
 TuningResultsManager& TuningContext::GetTuningResultsManager() {
-  c10::call_once(manager_init_once_, [this]() {
+  std::call_once(manager_init_once_, [this]() {
     manager_initialized_ = true;
     if (GetFilename().empty()) {
       // if SetFilename() was not already called, call it now with the default or env var

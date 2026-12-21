@@ -133,10 +133,6 @@ class TestFwdGradients(TestGradients):
             with self.assertRaisesRegex(NotImplementedError, err_msg, msg=hint_msg):
                 call_grad_test_helper()
 
-    @skipif(
-        platform.machine() == "s390x",
-        reason="Different precision of openblas functions: https://github.com/OpenMathLib/OpenBLAS/issues/4194",
-    )
     @skipOps(
         _fwd_grad_all
         | {

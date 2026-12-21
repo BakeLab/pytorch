@@ -8,14 +8,9 @@
 #include <c10/cuda/CUDAGraphsC10Utils.h>
 #include <c10/util/TypeCast.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_chunk_cat_native.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/split_with_sizes_copy_native.h>
-#endif
 
 namespace at::native {
 
@@ -52,7 +47,7 @@ static __host__ __device__ inline int64_t div_up(int64_t a, int64_t b) {
 template <typename T>
 __device__ inline void stream_load128(uint4& val, const T* addr) {
   uint64_t low, high;
-#if defined(USE_ROCM) || (defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 800))
+#if defined(USE_ROCM)
   low = reinterpret_cast<const uint64_t*>(addr)[0];
   high = reinterpret_cast<const uint64_t*>(addr)[1];
 #else
@@ -69,7 +64,7 @@ __device__ inline void stream_store128(T* addr, const uint4& val) {
   uint64_t low, high;
   low = reinterpret_cast<const uint64_t*>(&val)[0];
   high = reinterpret_cast<const uint64_t*>(&val)[1];
-#if defined(USE_ROCM) || (defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 800))
+#if defined(USE_ROCM)
   reinterpret_cast<uint64_t*>(addr)[0] = low;
   reinterpret_cast<uint64_t*>(addr)[1] = high;
 #else
@@ -244,7 +239,7 @@ static inline int64_t get_num_chunks(const at::Tensor& tensor, int64_t dim) {
 }
 
 // Pack multiple std::vector<int64_t> into a single cuda tensor.
-std::pair<at::Tensor, std::vector<int64_t*>> pack_vecs(
+static std::pair<at::Tensor, std::vector<int64_t*>> pack_vecs(
     std::vector<const std::vector<int64_t>*> vecs,
     const at::Device& device) {
   int64_t numel = 0;

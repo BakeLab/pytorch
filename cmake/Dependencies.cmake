@@ -15,9 +15,6 @@ set(CMAKE_INSTALL_RPATH "${_rpath_portable_origin}")
 # the rpath (per library?)
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 
- # UBSAN triggers when compiling protobuf, so we need to disable it.
-set(UBSAN_FLAG "-fsanitize=undefined")
-
 # ---[ CUDA
 if(USE_CUDA)
   # public/*.cmake uses CAFFE2_USE_*
@@ -32,7 +29,9 @@ if(USE_CUDA)
     # torch::cudart is dealt with separately, due to CUDA_ADD_LIBRARY
     # design reason (it adds CUDA_LIBRARIES itself).
     set(Caffe2_PUBLIC_CUDA_DEPENDENCY_LIBS )
-    list(APPEND Caffe2_CUDA_DEPENDENCY_LIBS caffe2::cufft caffe2::cublas)
+    # cufft is not listed here: aten/src/ATen/CMakeLists.txt adds it, with the
+    # CUDA-version handling the caffe2:: wrapper lacked.
+    list(APPEND Caffe2_CUDA_DEPENDENCY_LIBS caffe2::cublas)
     if(CAFFE2_USE_CUDNN)
       if(NOT CAFFE2_USE_NVRTC)
         message(FATAL_ERROR
@@ -48,6 +47,9 @@ if(USE_CUDA)
       caffe2_update_option(USE_NVRTC OFF)
     endif()
     if(CAFFE2_USE_CUSPARSELT)
+      if(CUSPARSELT_VERSION VERSION_LESS 0.8.0)
+        message(FATAL_ERROR "PyTorch needs cuSPARSELt-0.8.0 or above, but found ${CUSPARSELT_VERSION}. Builds are still possible with `USE_CUSPARSELT=0`")
+      endif()
       list(APPEND Caffe2_CUDA_DEPENDENCY_LIBS torch::cusparselt)
     else()
       caffe2_update_option(USE_CUSPARSELT OFF)
@@ -87,15 +89,13 @@ if(USE_XPU)
     "Suppress this warning with -DUSE_XPU=OFF.")
     caffe2_update_option(USE_XPU OFF)
   endif()
-  add_compile_definitions(${XPU_HOST_CXX_DEFINITIONS})
+  foreach(flag ${XPU_HOST_CXX_FLAGS})
+    add_definitions(${flag})
+  endforeach()
+  include(${CMAKE_CURRENT_LIST_DIR}/Modules/FindMKLDNN.cmake)
 endif()
 
-# ---[ Custom Protobuf
-if(CAFFE2_CMAKE_BUILDING_WITH_MAIN_REPO)
-  include(${CMAKE_CURRENT_LIST_DIR}/ProtoBuf.cmake)
-endif()
-
-if(USE_ASAN OR USE_LSAN OR USE_TSAN)
+if(USE_ASAN OR USE_UBSAN OR USE_LSAN OR USE_TSAN)
   find_package(Sanitizer REQUIRED)
   if(USE_ASAN)
     if(TARGET Sanitizer::address)
@@ -115,14 +115,10 @@ if(USE_ASAN OR USE_LSAN OR USE_TSAN)
       message(WARNING "ASAN not found. Suppress this warning with -DUSE_ASAN=OFF.")
       caffe2_update_option(USE_ASAN OFF)
     endif()
-    # UBSan (-fsanitize=undefined) combined with ASAN on ROCm Clang
-    # causes ASAN global metadata to reference unaligned original
-    # globals instead of aligned __sanitized_padded_global copies,
-    # triggering an unconditional alignment check abort in the ASAN
-    # runtime. Skip UBSan under USE_ROCM until that interaction is fixed.
-    if(TARGET Sanitizer::undefined AND NOT USE_ROCM)
-      list(APPEND Caffe2_DEPENDENCY_LIBS Sanitizer::undefined)
-    endif()
+  endif()
+  if(USE_UBSAN AND NOT TARGET Sanitizer::undefined)
+    message(WARNING "UBSan not found. Suppress this warning with -DUSE_UBSAN=OFF.")
+    caffe2_update_option(USE_UBSAN OFF)
   endif()
   if(USE_LSAN)
     if(TARGET Sanitizer::leak)
@@ -134,8 +130,8 @@ if(USE_ASAN OR USE_LSAN OR USE_TSAN)
   endif()
   if(USE_TSAN)
     if(TARGET Sanitizer::thread)
-      # Use global flags so that all targets (including executables like
-      # torch_shm_manager that don't link torch_cpu) get TSan instrumentation.
+      # Use global flags so that targets not linked through torch_cpu also get
+      # TSan instrumentation.
       add_compile_options(-fsanitize=thread)
       add_link_options(-fsanitize=thread)
     else()
@@ -156,43 +152,20 @@ endif()
 
 # ---[ BLAS
 
-set(AT_MKLDNN_ACL_ENABLED 0)
-set(AT_MKLDNN_ENABLED 0)
 set(AT_MKL_ENABLED 0)
-set(AT_KLEIDIAI_ENABLED 0)
-set(AT_USE_EIGEN_SPARSE 0)
 # setting default preferred BLAS options if not already present.
-set(BLAS "MKL" CACHE STRING "Selected BLAS library")
-set_property(CACHE BLAS PROPERTY STRINGS "ATLAS;BLIS;Eigen;FLAME;Generic;MKL;OpenBLAS;vecLib;APL")
+set(BLAS "OpenBLAS" CACHE STRING "Selected BLAS library")
+set_property(CACHE BLAS PROPERTY STRINGS "Generic;MKL;OpenBLAS;vecLib")
 message(STATUS "Trying to find preferred BLAS backend of choice: " ${BLAS})
 set(BLAS_CHECK_F2C 0)
 
-if(BLAS STREQUAL "Eigen")
-  # Eigen is header-only and we do not have any dependent libraries
-  set(CAFFE2_USE_EIGEN_FOR_BLAS ON)
-elseif(BLAS STREQUAL "ATLAS")
-  find_package(Atlas REQUIRED)
-  include_directories(SYSTEM ${Atlas_INCLUDE_DIR})
-  list(APPEND Caffe2_DEPENDENCY_LIBS ${Atlas_LIBRARIES})
-  set(BLAS_INFO "atlas")
-  set(BLAS_FOUND 1)
-  set(BLAS_LIBRARIES ${Atlas_LIBRARIES})
-  set(BLAS_CHECK_F2C 1)
-elseif(BLAS STREQUAL "OpenBLAS")
+if(BLAS STREQUAL "OpenBLAS")
   find_package(OpenBLAS REQUIRED)
   include_directories(SYSTEM ${OpenBLAS_INCLUDE_DIR})
   list(APPEND Caffe2_DEPENDENCY_LIBS ${OpenBLAS_LIB})
   set(BLAS_INFO "open")
   set(BLAS_FOUND 1)
   set(BLAS_LIBRARIES ${OpenBLAS_LIB})
-  set(BLAS_CHECK_F2C 1)
-elseif(BLAS STREQUAL "BLIS")
-  find_package(BLIS REQUIRED)
-  include_directories(SYSTEM ${BLIS_INCLUDE_DIR})
-  list(APPEND Caffe2_DEPENDENCY_LIBS ${BLIS_LIB})
-  set(BLAS_INFO "blis")
-  set(BLAS_FOUND 1)
-  set(BLAS_LIBRARIES ${BLIS_LIB})
   set(BLAS_CHECK_F2C 1)
 elseif(BLAS STREQUAL "MKL")
   if(BLAS_SET_BY_USER)
@@ -213,17 +186,10 @@ elseif(BLAS STREQUAL "MKL")
     set(BLAS_FOUND 1)
     set(BLAS_LIBRARIES ${MKL_LIBRARIES})
   else()
-    message(WARNING "MKL could not be found. Defaulting to Eigen")
-    set(CAFFE2_USE_EIGEN_FOR_BLAS ON)
+    message(WARNING "MKL could not be found. Building without a CPU BLAS; "
+                    "set BLAS=OpenBLAS or BLAS=Generic to use one.")
     set(CAFFE2_USE_MKL OFF)
   endif()
-elseif(BLAS STREQUAL "NVPL")
-  find_package(NVPL_BLAS REQUIRED)
-  list(APPEND Caffe2_DEPENDENCY_LIBS nvpl::blas_lp64_omp)
-  set(BLAS_INFO "nvpl")
-  set(BLAS_FOUND 1)
-  set(BLAS_USE_CBLAS_DOT TRUE)
-  set(BLAS_CHECK_F2C 1)
 elseif(BLAS STREQUAL "vecLib")
   find_package(vecLib REQUIRED)
   include_directories(SYSTEM ${vecLib_INCLUDE_DIR})
@@ -231,21 +197,6 @@ elseif(BLAS STREQUAL "vecLib")
   set(BLAS_INFO "veclib")
   set(BLAS_FOUND 1)
   set(BLAS_LIBRARIES ${vecLib_LINKER_LIBS})
-elseif(BLAS STREQUAL "FlexiBLAS")
-  find_package(FlexiBLAS REQUIRED)
-  include_directories(SYSTEM ${FlexiBLAS_INCLUDE_DIR})
-  list(APPEND Caffe2_DEPENDENCY_LIBS ${FlexiBLAS_LIB})
-  set(BLAS_INFO "flexi")
-  set(BLAS_FOUND 1)
-  set(BLAS_LIBRARIES ${FlexiBLAS_LIB})
-  set(BLAS_CHECK_F2C 1)
-elseif(BLAS STREQUAL "APL")
-  find_package(APL REQUIRED)
-  include_directories(SYSTEM ${APL_INCLUDE_DIR})
-  set(BLAS_INFO "apl")
-  set(BLAS_FOUND 1)
-  set(BLAS_LIBRARIES ${APL_LIBRARIES})
-  set(BLAS_CHECK_F2C 1)
 elseif(BLAS STREQUAL "Generic")
   # On Debian family, the CBLAS ABIs have been merged into libblas.so
   if("$ENV{GENERIC_BLAS_LIBRARIES}" STREQUAL "")
@@ -269,21 +220,18 @@ if(BLAS_LIBRARIES AND BLAS_CHECK_F2C)
   include(cmake/BLAS_ABI.cmake)
 endif()
 
-if(USE_EIGEN_SPARSE AND BLAS_INFO STREQUAL "mkl")
-  message(WARNING "Disabling USE_EIGEN_SPARSE because MKL is enabled")
-  set(USE_EIGEN_SPARSE OFF)
-endif()
-
-if(USE_EIGEN_SPARSE)
-  set(AT_USE_EIGEN_SPARSE 1)
-endif()
-
 set(AT_MKL_SEQUENTIAL 0)
 set(USE_BLAS 1)
-if(NOT (ATLAS_FOUND OR BLIS_FOUND OR GENERIC_BLAS_FOUND OR MKL_FOUND OR OpenBLAS_FOUND OR VECLIB_FOUND OR FlexiBLAS_FOUND OR NVPL_BLAS_FOUND OR APL_FOUND))
+if(NOT (GENERIC_BLAS_FOUND OR MKL_FOUND OR OpenBLAS_FOUND OR VECLIB_FOUND))
   message(WARNING "Preferred BLAS (" ${BLAS} ") cannot be found, now searching for a general BLAS library")
+  # CMake's own FindBLAS, which reports neither a vendor name nor the f2c
+  # calling convention, so both are settled here instead.
   find_package(BLAS)
-  if(NOT BLAS_FOUND)
+  if(BLAS_FOUND)
+    list(APPEND Caffe2_DEPENDENCY_LIBS ${BLAS_LIBRARIES})
+    set(BLAS_INFO "generic")
+    include(cmake/BLAS_ABI.cmake)
+  else()
     set(USE_BLAS 0)
   endif()
 endif()
@@ -293,6 +241,26 @@ if(MKL_FOUND)
     set(AT_MKL_SEQUENTIAL 1)
   endif()
   set(AT_MKL_ENABLED 1)
+endif()
+
+# Does this BLAS provide the bf16 and fp16 GEMM entry points? OpenBLAS only
+# builds them when configured with BUILD_BFLOAT16/BUILD_HALF, so probe rather
+# than assume. CPUBlas.cpp calls them directly when they exist, in place of
+# ATen's own kernels.
+if(USE_BLAS AND BLAS_LIBRARIES)
+  include(CheckFunctionExists)
+  include(CMakePushCheckState)
+  cmake_push_check_state(RESET)
+  set(CMAKE_REQUIRED_LIBRARIES ${BLAS_LIBRARIES})
+  check_function_exists("sbgemm_" BLAS_HAS_SBGEMM)
+  check_function_exists("shgemm_" BLAS_HAS_SHGEMM)
+  cmake_pop_check_state()
+  if(BLAS_HAS_SBGEMM)
+    add_compile_options(-DBLAS_HAS_SBGEMM)
+  endif()
+  if(BLAS_HAS_SHGEMM)
+    add_compile_options(-DBLAS_HAS_SHGEMM)
+  endif()
 endif()
 
 # --- [ PocketFFT
@@ -310,290 +278,41 @@ if(NOT AT_MKL_ENABLED)
 endif()
 
 # ---[ Dependencies
-# NNPACK and family (QNNPACK, PYTORCH_QNNPACK, and XNNPACK) can download and
-# compile their dependencies in isolation as part of their build.  These dependencies
-# are then linked statically with PyTorch.  To avoid the possibility of a version
-# mismatch between these shared dependencies, explicitly declare our intent to these
-# libraries that we are interested in using the exact same source dependencies for all.
-
-if(USE_PYTORCH_QNNPACK OR USE_XNNPACK)
-  set(DISABLE_NNPACK_AND_FAMILY OFF)
-
-  # Sanity checks - Can we actually build NNPACK and family given the configuration provided?
-  # Disable them and warn the user if not.
-
-  if(IOS)
-    list(LENGTH IOS_ARCH IOS_ARCH_COUNT)
-    if(IOS_ARCH_COUNT GREATER 1)
-      message(WARNING
-        "Multi-architecture (${IOS_ARCH}) builds are not supported in {Q/X}NNPACK. "
-        "Specify a single architecture in IOS_ARCH and re-configure, or "
-        "turn this warning off by USE_{Q/X}NNPACK=OFF.")
-      set(DISABLE_NNPACK_AND_FAMILY ON)
-    endif()
-    if(NOT IOS_ARCH MATCHES "^(i386|x86_64|armv7.*|arm64.*)$")
-      message(WARNING
-        "Target architecture \"${IOS_ARCH}\" is not supported in {Q/X}NNPACK. "
-        "Supported architectures are x86, x86-64, ARM, and ARM64. "
-        "Turn this warning off by USE_{Q/X}NNPACK=OFF.")
-      set(DISABLE_NNPACK_AND_FAMILY ON)
-    endif()
-  else()
-    if(NOT IOS AND NOT (CMAKE_SYSTEM_NAME MATCHES "^(Android|Linux|Darwin|Windows)$"))
-      message(WARNING
-        "Target platform \"${CMAKE_SYSTEM_NAME}\" is not supported in {Q/X}NNPACK. "
-        "Supported platforms are Android, iOS, Linux, and macOS. "
-        "Turn this warning off by USE_{Q/X}NNPACK=OFF.")
-      set(DISABLE_NNPACK_AND_FAMILY ON)
-    endif()
-    if(NOT IOS AND NOT (CMAKE_SYSTEM_PROCESSOR MATCHES "^(i686|AMD64|x86_64|armv[0-9].*|arm64|aarch64)$"))
-      message(WARNING
-        "Target architecture \"${CMAKE_SYSTEM_PROCESSOR}\" is not supported in {Q/X}NNPACK. "
-        "Supported architectures are x86, x86-64, ARM, and ARM64. "
-        "Turn this warning off by USE_{Q/X}NNPACK=OFF.")
-      set(DISABLE_NNPACK_AND_FAMILY ON)
-    endif()
-  endif()
-
-  if(DISABLE_NNPACK_AND_FAMILY)
-    caffe2_update_option(USE_PYTORCH_QNNPACK OFF)
-    caffe2_update_option(USE_XNNPACK OFF)
-  else()
-    # Disable unsupported NNPack combinations with MSVC
-    if(MSVC)
-      caffe2_update_option(USE_PYTORCH_QNNPACK OFF)
-    endif()
-
-    set(CAFFE2_THIRD_PARTY_ROOT "${PROJECT_SOURCE_DIR}/third_party")
-
-    if(NOT DEFINED CPUINFO_SOURCE_DIR)
-      set(CPUINFO_SOURCE_DIR "${CAFFE2_THIRD_PARTY_ROOT}/cpuinfo" CACHE STRING "cpuinfo source directory")
-    endif()
-    if(NOT DEFINED FP16_SOURCE_DIR)
-      set(FP16_SOURCE_DIR "${CAFFE2_THIRD_PARTY_ROOT}/FP16" CACHE STRING "FP16 source directory")
-    endif()
-    if(NOT DEFINED FXDIV_SOURCE_DIR)
-      set(FXDIV_SOURCE_DIR "${CAFFE2_THIRD_PARTY_ROOT}/FXdiv" CACHE STRING "FXdiv source directory")
-    endif()
-    if(NOT DEFINED PSIMD_SOURCE_DIR)
-      set(PSIMD_SOURCE_DIR "${CAFFE2_THIRD_PARTY_ROOT}/psimd" CACHE STRING "PSimd source directory")
-    endif()
-    if(NOT DEFINED PTHREADPOOL_SOURCE_DIR)
-      set(PTHREADPOOL_SOURCE_DIR "${CAFFE2_THIRD_PARTY_ROOT}/pthreadpool" CACHE STRING "pthreadpool source directory")
-    endif()
-  endif()
-else()
-  set(DISABLE_NNPACK_AND_FAMILY ON)
-endif()
-
 set(CONFU_DEPENDENCIES_SOURCE_DIR ${PROJECT_BINARY_DIR}/confu-srcs
   CACHE PATH "Confu-style dependencies source directory")
 set(CONFU_DEPENDENCIES_BINARY_DIR ${PROJECT_BINARY_DIR}/confu-deps
   CACHE PATH "Confu-style dependencies binary directory")
 
-# ---[ pthreadpool
-# Only add a dependency on pthreadpool if we are building any of the
-# libraries in the {Q/X}NNPACK family.
-if(NOT DISABLE_NNPACK_AND_FAMILY)
-  set(USE_PTHREADPOOL ON CACHE BOOL "" FORCE)
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DUSE_PTHREADPOOL")
-
-  if(NOT TARGET pthreadpool)
-    if(USE_SYSTEM_PTHREADPOOL)
-      add_library(pthreadpool SHARED IMPORTED)
-      find_library(PTHREADPOOL_LIBRARY pthreadpool)
-      set_property(TARGET pthreadpool PROPERTY IMPORTED_LOCATION "${PTHREADPOOL_LIBRARY}")
-      if(NOT PTHREADPOOL_LIBRARY)
-        message(FATAL_ERROR "Cannot find pthreadpool")
-      endif()
-      message("-- Found pthreadpool: ${PTHREADPOOL_LIBRARY}")
-    else()
-      if(NOT DEFINED PTHREADPOOL_SOURCE_DIR)
-        set(CAFFE2_THIRD_PARTY_ROOT "${PROJECT_SOURCE_DIR}/third_party")
-        set(PTHREADPOOL_SOURCE_DIR "${CAFFE2_THIRD_PARTY_ROOT}/pthreadpool" CACHE STRING "pthreadpool source directory")
-      endif()
-
-      set(PTHREADPOOL_BUILD_TESTS OFF CACHE BOOL "")
-      set(PTHREADPOOL_BUILD_BENCHMARKS OFF CACHE BOOL "")
-      set(PTHREADPOOL_LIBRARY_TYPE "static" CACHE STRING "")
-      set(PTHREADPOOL_ALLOW_DEPRECATED_API ON CACHE BOOL "")
-      add_subdirectory(
-        "${PTHREADPOOL_SOURCE_DIR}"
-        "${CONFU_DEPENDENCIES_BINARY_DIR}/pthreadpool")
-      set_property(TARGET pthreadpool PROPERTY POSITION_INDEPENDENT_CODE ON)
-    endif()
-
-    list(APPEND Caffe2_DEPENDENCY_LIBS pthreadpool)
+# ---[ Caffe2 uses cpuinfo library in the thread pool
+if(NOT TARGET cpuinfo AND USE_SYSTEM_CPUINFO)
+  add_library(cpuinfo SHARED IMPORTED)
+  find_library(CPUINFO_LIBRARY cpuinfo)
+  if(NOT CPUINFO_LIBRARY)
+    message(FATAL_ERROR "Cannot find cpuinfo")
   endif()
-else()
-  set(USE_PTHREADPOOL OFF CACHE BOOL "" FORCE)
-endif()
-
-if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(s390x|ppc64le)$")
-  # ---[ Caffe2 uses cpuinfo library in the thread pool
-  # ---[ But it doesn't support s390x/powerpc and thus not used on s390x/powerpc
-  if(NOT TARGET cpuinfo AND USE_SYSTEM_CPUINFO)
-    add_library(cpuinfo SHARED IMPORTED)
-    find_library(CPUINFO_LIBRARY cpuinfo)
-    if(NOT CPUINFO_LIBRARY)
-      message(FATAL_ERROR "Cannot find cpuinfo")
-    endif()
-    message("Found cpuinfo: ${CPUINFO_LIBRARY}")
-    set_target_properties(cpuinfo PROPERTIES IMPORTED_LOCATION "${CPUINFO_LIBRARY}")
-  elseif(NOT TARGET cpuinfo)
-    if(NOT DEFINED CPUINFO_SOURCE_DIR)
-      set(CPUINFO_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../third_party/cpuinfo" CACHE STRING "cpuinfo source directory")
-    endif()
-
-    set(CPUINFO_BUILD_TOOLS OFF CACHE BOOL "")
-    set(CPUINFO_BUILD_UNIT_TESTS OFF CACHE BOOL "")
-    set(CPUINFO_BUILD_MOCK_TESTS OFF CACHE BOOL "")
-    set(CPUINFO_BUILD_BENCHMARKS OFF CACHE BOOL "")
-    set(CPUINFO_LIBRARY_TYPE "static" CACHE STRING "")
-    set(CPUINFO_LOG_LEVEL "error" CACHE STRING "")
-    if(MSVC)
-      if(CAFFE2_USE_MSVC_STATIC_RUNTIME)
-        set(CPUINFO_RUNTIME_TYPE "static" CACHE STRING "")
-      else()
-        set(CPUINFO_RUNTIME_TYPE "shared" CACHE STRING "")
-      endif()
-    endif()
-    add_subdirectory(
-      "${CPUINFO_SOURCE_DIR}"
-      "${CONFU_DEPENDENCIES_BINARY_DIR}/cpuinfo")
-    # We build static version of cpuinfo but link
-    # them into a shared library for Caffe2, so they need PIC.
-    set_property(TARGET cpuinfo PROPERTY POSITION_INDEPENDENT_CODE ON)
+  message("Found cpuinfo: ${CPUINFO_LIBRARY}")
+  set_target_properties(cpuinfo PROPERTIES IMPORTED_LOCATION "${CPUINFO_LIBRARY}")
+elseif(NOT TARGET cpuinfo)
+  if(NOT DEFINED CPUINFO_SOURCE_DIR)
+    set(CPUINFO_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../third_party/cpuinfo" CACHE STRING "cpuinfo source directory")
   endif()
+
+  set(CPUINFO_BUILD_TOOLS OFF CACHE BOOL "")
+  set(CPUINFO_BUILD_UNIT_TESTS OFF CACHE BOOL "")
+  set(CPUINFO_BUILD_MOCK_TESTS OFF CACHE BOOL "")
+  set(CPUINFO_BUILD_BENCHMARKS OFF CACHE BOOL "")
+  set(CPUINFO_LIBRARY_TYPE "static" CACHE STRING "")
+  set(CPUINFO_LOG_LEVEL "error" CACHE STRING "")
+  add_subdirectory(
+    "${CPUINFO_SOURCE_DIR}"
+    "${CONFU_DEPENDENCIES_BINARY_DIR}/cpuinfo")
+  # We build static version of cpuinfo but link
+  # them into a shared library for Caffe2, so they need PIC.
+  set_property(TARGET cpuinfo PROPERTY POSITION_INDEPENDENT_CODE ON)
 endif()
 
 
-# ---[ PYTORCH_QNNPACK
-set(CAFFE2_THIRD_PARTY_ROOT "${PROJECT_SOURCE_DIR}/third_party")
-if(USE_PYTORCH_QNNPACK)
-    if(NOT DEFINED PYTORCH_QNNPACK_SOURCE_DIR)
-      set(PYTORCH_QNNPACK_SOURCE_DIR "${PROJECT_SOURCE_DIR}/aten/src/ATen/native/quantized/cpu/qnnpack" CACHE STRING "QNNPACK source directory")
-    endif()
 
-    if(NOT TARGET pytorch_qnnpack)
-      set(PYTORCH_QNNPACK_BUILD_TESTS OFF CACHE BOOL "")
-      set(PYTORCH_QNNPACK_BUILD_BENCHMARKS OFF CACHE BOOL "")
-      set(PYTORCH_QNNPACK_LIBRARY_TYPE "static" CACHE STRING "")
-      add_subdirectory(
-        "${PYTORCH_QNNPACK_SOURCE_DIR}"
-        "${CONFU_DEPENDENCIES_BINARY_DIR}/pytorch_qnnpack")
-      # We build static versions of QNNPACK and pthreadpool but link
-      # them into a shared library for Caffe2, so they need PIC.
-      set_property(TARGET pytorch_qnnpack PROPERTY POSITION_INDEPENDENT_CODE ON)
-      set_property(TARGET cpuinfo PROPERTY POSITION_INDEPENDENT_CODE ON)
-      # QNNPACK depends on gemmlowp headers
-      target_include_directories(pytorch_qnnpack PRIVATE "${CAFFE2_THIRD_PARTY_ROOT}/gemmlowp")
-    endif()
-
-    list(APPEND Caffe2_DEPENDENCY_LIBS pytorch_qnnpack)
-endif()
-
-# ---[ XNNPACK
-if(USE_XNNPACK AND NOT USE_SYSTEM_XNNPACK)
-  if(NOT DEFINED XNNPACK_SOURCE_DIR)
-    set(XNNPACK_SOURCE_DIR "${CAFFE2_THIRD_PARTY_ROOT}/XNNPACK" CACHE STRING "XNNPACK source directory")
-  endif()
-
-  if(NOT DEFINED XNNPACK_INCLUDE_DIR)
-    set(XNNPACK_INCLUDE_DIR "${XNNPACK_SOURCE_DIR}/include" CACHE STRING "XNNPACK include directory")
-  endif()
-
-  if(NOT TARGET XNNPACK OR NOT TARGET microkernels-prod)
-    set(XNNPACK_LIBRARY_TYPE "static" CACHE STRING "")
-    set(XNNPACK_BUILD_BENCHMARKS OFF CACHE BOOL "")
-    set(XNNPACK_BUILD_TESTS OFF CACHE BOOL "")
-
-    # Disable ARM BF16 and FP16 vector for now; unused and causes build failures because
-    # these new ISA features may not be supported on older compilers
-    set(XNNPACK_ENABLE_ARM_BF16 OFF CACHE BOOL "")
-
-    # Disable AVXVNNI for now, older clang versions seem not to support it
-    # (clang 12 is where avx-vnni support is added)
-    set(XNNPACK_ENABLE_AVXVNNI OFF CACHE BOOL "")
-
-    # Disable I8MM For CI since clang 9 does not support neon i8mm.
-    set(XNNPACK_ENABLE_ARM_I8MM OFF CACHE BOOL "")
-
-    # Disable avxvnni int8
-    set(XNNPACK_ENABLE_AVXVNNIINT8 OFF CACHE BOOL "")
-
-    # Older MSVC versions don't support AVX512FP. TODO Minimum version support?
-    IF(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
-      set(XNNPACK_ENABLE_AVX512FP16  OFF CACHE BOOL "")
-    ENDIF()
-
-    # Setting this global PIC flag for all XNNPACK targets.
-    # This is needed for Object libraries within XNNPACK which must
-    # be PIC to successfully link this static libXNNPACK with pytorch
-    set(__caffe2_CMAKE_POSITION_INDEPENDENT_CODE_FLAG ${CMAKE_POSITION_INDEPENDENT_CODE})
-    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-
-    if(WIN32)
-      # Disable libm dependency explicitly to avoid symbol conflict for XNNPACK as
-      # Windows runtime has provided the math functions - #134989
-      set(XNNPACK_BUILD_WITH_LIBM OFF CACHE BOOL "")
-    endif()
-
-    add_subdirectory(
-      "${XNNPACK_SOURCE_DIR}"
-      "${CONFU_DEPENDENCIES_BINARY_DIR}/XNNPACK")
-
-    if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL "14")
-      foreach(xnn_tgt IN ITEMS XNNPACK microkernels-prod microkernels-all)
-          target_compile_options(${xnn_tgt} PRIVATE -Wno-error=incompatible-pointer-types)
-      endforeach()
-    endif()
-
-    # Revert to whatever it was before
-    set(CMAKE_POSITION_INDEPENDENT_CODE ${__caffe2_CMAKE_POSITION_INDEPENDENT_CODE_FLAG})
-  endif()
-
-  include_directories(SYSTEM ${XNNPACK_INCLUDE_DIR})
-  list(APPEND Caffe2_DEPENDENCY_LIBS XNNPACK microkernels-prod)
-elseif(NOT TARGET XNNPACK AND USE_SYSTEM_XNNPACK)
-  add_library(XNNPACK SHARED IMPORTED)
-  add_library(microkernels-prod SHARED IMPORTED)
-  find_library(XNNPACK_LIBRARY XNNPACK)
-  find_library(microkernels-prod_LIBRARY microkernels-prod)
-  set_property(TARGET XNNPACK PROPERTY IMPORTED_LOCATION "${XNNPACK_LIBRARY}")
-  set_property(TARGET microkernels-prod PROPERTY IMPORTED_LOCATION "${microkernels-prod_LIBRARY}")
-  if(NOT XNNPACK_LIBRARY OR NOT microkernels-prod_LIBRARY)
-    message(FATAL_ERROR "Cannot find XNNPACK")
-  endif()
-  message("-- Found XNNPACK: ${XNNPACK_LIBRARY}")
-  list(APPEND Caffe2_DEPENDENCY_LIBS XNNPACK microkernels-prod)
-endif()
-
-# ---[ gflags
-if(USE_GFLAGS)
-  include(${CMAKE_CURRENT_LIST_DIR}/public/gflags.cmake)
-  if(NOT TARGET gflags)
-    message(WARNING
-        "gflags is not found. Caffe2 will build without gflags support but "
-        "it is strongly recommended that you install gflags. Suppress this "
-        "warning with -DUSE_GFLAGS=OFF")
-    caffe2_update_option(USE_GFLAGS OFF)
-  endif()
-endif()
-
-# ---[ Google-glog
-if(USE_GLOG)
-  include(${CMAKE_CURRENT_LIST_DIR}/public/glog.cmake)
-  if(TARGET glog::glog)
-    set(CAFFE2_USE_GOOGLE_GLOG 1)
-  else()
-    message(WARNING
-        "glog is not found. Caffe2 will build without glog support but it is "
-        "strongly recommended that you install glog. Suppress this warning "
-        "with -DUSE_GLOG=OFF")
-    caffe2_update_option(USE_GLOG OFF)
-  endif()
-endif()
 
 
 # ---[ Googletest and benchmark
@@ -610,8 +329,6 @@ if(BUILD_TEST)
   set(BUILD_GMOCK ON CACHE BOOL "Build gmock." FORCE)
 
   add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../third_party/googletest)
-  include_directories(BEFORE SYSTEM ${CMAKE_CURRENT_LIST_DIR}/../third_party/googletest/googletest/include)
-  include_directories(BEFORE SYSTEM ${CMAKE_CURRENT_LIST_DIR}/../third_party/googletest/googlemock/include)
 
   # We will not need to test benchmark lib itself.
   set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "Disable benchmark testing as we don't need it.")
@@ -619,10 +336,10 @@ if(BUILD_TEST)
   set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "Disable benchmark install to avoid overwriting vendor install.")
   if(NOT USE_SYSTEM_BENCHMARK)
     add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../third_party/benchmark)
-    # Clang 23+ classifies __COUNTER__ in preprocessor conditions as a C2y
+    # Clang 22+ classifies __COUNTER__ in preprocessor conditions as a C2y
     # extension. benchmark enables -Werror so this becomes fatal. Suppress
     # only that warning on affected compilers without touching the submodule.
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "23.0")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "22.0")
       if(TARGET benchmark)
         target_compile_options(benchmark PRIVATE -Wno-c2y-extensions)
       endif()
@@ -654,6 +371,10 @@ if(USE_FBGEMM)
     set(FBGEMM_BUILD_TESTS OFF CACHE BOOL "")
     set(FBGEMM_BUILD_BENCHMARKS OFF CACHE BOOL "")
     set(FBGEMM_LIBRARY_TYPE "static" CACHE STRING "")
+
+    apply_third_party_patches(
+        "${CAFFE2_THIRD_PARTY_ROOT}/fbgemm_patches" "${FBGEMM_SOURCE_DIR}" FBGEMM)
+
     add_subdirectory("${FBGEMM_SOURCE_DIR}")
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -714,48 +435,6 @@ if(USE_NUMA)
   endif()
 endif()
 
-if(USE_ITT)
-  find_package(ITT)
-  if(ITT_FOUND)
-    include_directories(SYSTEM ${ITT_INCLUDE_DIR})
-    list(APPEND Caffe2_DEPENDENCY_LIBS ${ITT_LIBRARIES})
-    list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${ITT_LIBRARIES})
-  else()
-    message(WARNING "Not compiling with ITT. Suppress this warning with -DUSE_ITT=OFF")
-    caffe2_update_option(USE_ITT OFF)
-  endif()
-endif()
-
-# ---[ Caffe2 depends on FP16 library for half-precision conversions
-if(NOT TARGET fp16 AND NOT USE_SYSTEM_FP16)
-  set(CAFFE2_THIRD_PARTY_ROOT "${PROJECT_SOURCE_DIR}/third_party")
-  # PSIMD is required by FP16
-  if(NOT DEFINED PSIMD_SOURCE_DIR)
-    set(PSIMD_SOURCE_DIR "${CAFFE2_THIRD_PARTY_ROOT}/psimd" CACHE STRING "PSimd source directory")
-  endif()
-  if(NOT DEFINED FP16_SOURCE_DIR)
-    set(FP16_SOURCE_DIR "${CAFFE2_THIRD_PARTY_ROOT}/FP16" CACHE STRING "FP16 source directory")
-  endif()
-
-  set(FP16_BUILD_TESTS OFF CACHE BOOL "")
-  set(FP16_BUILD_BENCHMARKS OFF CACHE BOOL "")
-  if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.0.0")
-    message(WARNING "FP16 is only cmake-2.8 compatible")
-    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-    add_subdirectory(
-      "${FP16_SOURCE_DIR}"
-      "${CONFU_DEPENDENCIES_BINARY_DIR}/FP16")
-    unset(CMAKE_POLICY_VERSION_MINIMUM)
-  else()
-    add_subdirectory(
-      "${FP16_SOURCE_DIR}"
-      "${CONFU_DEPENDENCIES_BINARY_DIR}/FP16")
-  endif()
-elseif(NOT TARGET fp16 AND USE_SYSTEM_FP16)
-  add_library(fp16 STATIC "/usr/include/fp16.h")
-  set_target_properties(fp16 PROPERTIES LINKER_LANGUAGE C)
-endif()
-list(APPEND Caffe2_DEPENDENCY_LIBS fp16)
 
 # ---[ Python Interpreter
 # If not given a Python installation, then use the current active Python
@@ -763,52 +442,13 @@ if(NOT Python_EXECUTABLE)
   execute_process(
     COMMAND "which" "python3" RESULT_VARIABLE _exitcode OUTPUT_VARIABLE _py_exe)
   if(${_exitcode} EQUAL 0)
-    if(NOT MSVC)
-      string(STRIP ${_py_exe} Python_EXECUTABLE)
-    endif()
+    string(STRIP ${_py_exe} Python_EXECUTABLE)
     message(STATUS "Setting Python to ${Python_EXECUTABLE}")
   endif()
 endif()
 
 
-# ---[ EIGEN
-# Due to license considerations, we will only use the MPL2 parts of Eigen.
-set(EIGEN_MPL2_ONLY 1)
-if(USE_SYSTEM_EIGEN_INSTALL)
-  find_package(Eigen3)
-  if(Eigen3_FOUND)
-    get_target_property(EIGEN3_INCLUDE_DIR Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
-    message(STATUS "Found system Eigen ${Eigen3_VERSION} at ${EIGEN3_INCLUDE_DIR}")
-  else()
-    message(STATUS "Did not find system Eigen. Using third party subdirectory.")
-    execute_process(COMMAND ${Python_EXECUTABLE} ../tools/optional_submodules.py checkout_eigen
-                    WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR})
-
-    set(EIGEN3_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../third_party/eigen)
-    caffe2_update_option(USE_SYSTEM_EIGEN_INSTALL OFF)
-  endif()
-else()
-  message(STATUS "Using third party subdirectory Eigen.")
-  set(EIGEN3_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../third_party/eigen)
-endif()
-include_directories(SYSTEM ${EIGEN3_INCLUDE_DIR})
-
-
 if(BUILD_PYTHON)
-  # On Windows venvs, the Python import library (pythonXX.lib) lives in the
-  # base installation's libs/ directory, not in the venv.  Help FindPython
-  # locate it by adding sys.base_prefix/libs to the library search path.
-  if(WIN32 AND Python_EXECUTABLE)
-    execute_process(
-      COMMAND "${Python_EXECUTABLE}" -c "import sys; print(sys.base_prefix)"
-      OUTPUT_VARIABLE _py_base_prefix
-      OUTPUT_STRIP_TRAILING_WHITESPACE
-      ERROR_QUIET
-    )
-    if(_py_base_prefix AND IS_DIRECTORY "${_py_base_prefix}/libs")
-      list(APPEND CMAKE_LIBRARY_PATH "${_py_base_prefix}/libs")
-    endif()
-  endif()
 
   set(PYTHON_COMPONENTS Development.Module)
   if(USE_NUMPY)
@@ -894,38 +534,15 @@ add_library(pybind::pybind11 INTERFACE IMPORTED)
 target_include_directories(pybind::pybind11 SYSTEM INTERFACE ${pybind11_INCLUDE_DIRS})
 target_link_libraries(pybind::pybind11 INTERFACE Python::Module)
 
-# ---[ MPI
-if(USE_MPI)
-  find_package(MPI)
-  if(MPI_CXX_FOUND)
-    message(STATUS "MPI support found")
-    message(STATUS "MPI compile flags: " ${MPI_CXX_COMPILE_FLAGS})
-    message(STATUS "MPI include path: " ${MPI_CXX_INCLUDE_PATH})
-    message(STATUS "MPI LINK flags path: " ${MPI_CXX_LINK_FLAGS})
-    message(STATUS "MPI libraries: " ${MPI_CXX_LIBRARIES})
-    find_program(OMPI_INFO
-      NAMES ompi_info
-      HINTS ${MPI_CXX_LIBRARIES}/../bin)
-    if(OMPI_INFO)
-      execute_process(COMMAND ${OMPI_INFO}
-                      OUTPUT_VARIABLE _output)
-      if(_output MATCHES "smcuda")
-        message(STATUS "Found OpenMPI with CUDA support built.")
-      else()
-        message(WARNING "OpenMPI found, but it is not built with CUDA support.")
-        set(CAFFE2_FORCE_FALLBACK_CUDA_MPI 1)
-      endif()
-    endif()
-  else()
-    message(WARNING "Not compiling with MPI. Suppress this warning with -DUSE_MPI=OFF")
-    caffe2_update_option(USE_MPI OFF)
-  endif()
-endif()
-
 # ---[ OpenMP
 if(USE_OPENMP AND NOT TARGET caffe2::openmp)
-  include(${CMAKE_CURRENT_LIST_DIR}/Modules/FindOpenMP.cmake)
-  if(OPENMP_FOUND)
+  # The macOS wheel build stages a libomp under OMP_PREFIX; that is where
+  # find_package expects to be pointed.
+  if(NOT OpenMP_ROOT AND NOT "$ENV{OMP_PREFIX}" STREQUAL "")
+    set(OpenMP_ROOT "$ENV{OMP_PREFIX}")
+  endif()
+  find_package(OpenMP COMPONENTS CXX)
+  if(OpenMP_FOUND)
     message(STATUS "Adding OpenMP CXX_FLAGS: " ${OpenMP_CXX_FLAGS})
     if(APPLE AND USE_MPS)
       string(APPEND CMAKE_OBJCXX_FLAGS " ${OpenMP_CXX_FLAGS}")
@@ -936,62 +553,47 @@ if(USE_OPENMP AND NOT TARGET caffe2::openmp)
     add_library(caffe2::openmp INTERFACE IMPORTED)
     target_link_libraries(caffe2::openmp INTERFACE OpenMP::OpenMP_CXX)
     list(APPEND Caffe2_DEPENDENCY_LIBS caffe2::openmp)
-    if(MSVC AND OpenMP_CXX_LIBRARIES MATCHES ".*libiomp5md\\.lib.*")
-      target_compile_definitions(caffe2::openmp INTERFACE _OPENMP_NOFORCE_MANIFEST)
-      target_link_options(caffe2::openmp INTERFACE "/NODEFAULTLIB:vcomp")
-    endif()
   else()
     message(WARNING "Not compiling with OpenMP. Suppress this warning with -DUSE_OPENMP=OFF")
     caffe2_update_option(USE_OPENMP OFF)
   endif()
+
+  # No guard here against a BLAS that carries GNU's OpenMP. The vendored
+  # FindOpenMP used to decline libomp when OpenBLAS had brought libgomp in
+  # (gh-147725), reading an ldd of the BLAS library, and dropping that module
+  # dropped the guard with it. It is not missed: ldd reports what the loader
+  # maps, not what it binds, and libomp implements the GOMP ABI down to the
+  # GOMP_1.0..5.0 version nodes. Both libraries are direct dependencies of
+  # libtorch_cpu.so while libgomp arrives one level down through OpenBLAS, so
+  # the breadth-first scope reaches libomp first and OpenBLAS's GOMP_parallel
+  # and GOMP_task bind there, versioned references and all -- confirmed with
+  # LD_DEBUG=bindings. libgomp stays mapped and idle. What would actually
+  # break this is libtorch_cpu.so no longer linking an OpenMP runtime of its
+  # own, which is a different thing to check and cannot be checked here.
 endif()
 
 
-
-# ---[ Android specific ones
-if(ANDROID)
-  list(APPEND Caffe2_DEPENDENCY_LIBS log)
-endif()
-
-# ---[ LLVM
-if(USE_LLVM)
-  message(STATUS "Looking for LLVM in ${USE_LLVM}")
-  find_package(LLVM PATHS ${USE_LLVM} NO_DEFAULT_PATH)
-
-  if(LLVM_FOUND)
-    message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
-    message(STATUS "Using LLVMConfig.cmake in: ${LLVM_DIR}")
-
-    include_directories(${LLVM_INCLUDE_DIRS})
-    add_compile_definitions(TORCH_ENABLE_LLVM)
-  endif(LLVM_FOUND)
-endif(USE_LLVM)
 
 # ---[ cuDNN
 if(USE_CUDNN)
-  if(CUDNN_VERSION VERSION_LESS 8.5)
-    message(FATAL_ERROR "PyTorch needs CuDNN-8.5 or above, but found ${CUDNN_VERSION}. Builds are still possible with `USE_CUDNN=0`")
+  if(CUDNN_VERSION VERSION_LESS 9.25)
+    message(FATAL_ERROR "PyTorch needs CuDNN-9.25 or above, but found ${CUDNN_VERSION}. Builds are still possible with `USE_CUDNN=0`")
   endif()
   set(CUDNN_FRONTEND_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../third_party/cudnn_frontend/include)
   target_include_directories(torch::cudnn INTERFACE ${CUDNN_FRONTEND_INCLUDE_DIR})
 endif()
 
 # ---[ nvtx
-if(USE_SYSTEM_NVTX)
-  find_path(nvtx3_dir NAMES nvtx3 PATHS ${CUDA_INCLUDE_DIRS})
-else()
-  find_path(nvtx3_dir NAMES nvtx3 PATHS "${PROJECT_SOURCE_DIR}/third_party/NVTX/c/include" NO_DEFAULT_PATH)
-endif()
+find_path(nvtx3_dir NAMES nvtx3 PATHS "${PROJECT_SOURCE_DIR}/third_party/NVTX/c/include" NO_DEFAULT_PATH)
 find_package_handle_standard_args(nvtx3 DEFAULT_MSG nvtx3_dir)
-if(nvtx3_FOUND)
-  add_library(torch::nvtx3 INTERFACE IMPORTED)
-  target_include_directories(torch::nvtx3 INTERFACE "${nvtx3_dir}")
-  target_compile_definitions(torch::nvtx3 INTERFACE TORCH_CUDA_USE_NVTX3)
-else()
-  message(WARNING "Cannot find NVTX3, find old NVTX instead")
-  add_library(torch::nvtoolsext INTERFACE IMPORTED)
-  set_property(TARGET torch::nvtoolsext PROPERTY INTERFACE_LINK_LIBRARIES CUDA::nvToolsExt)
+if(NOT nvtx3_FOUND)
+  # The old CUDA::nvToolsExt fallback is gone: libnvToolsExt was removed from
+  # the toolkit in CUDA 12, and NVTX3 is header-only and vendored.
+  message(FATAL_ERROR "Cannot find NVTX3; run git submodule update --init "
+                      "third_party/NVTX")
 endif()
+add_library(torch::nvtx3 INTERFACE IMPORTED)
+target_include_directories(torch::nvtx3 INTERFACE "${nvtx3_dir}")
 
 
 # ---[ HIP
@@ -1008,48 +610,21 @@ if(USE_ROCM)
 
     # HIP_CXX_FLAGS: applied to targets via target_compile_options (definitions, warnings).
     # These are used for both HIP device code and C++ code that needs HIP defines.
-    # MSVC runtime library flags for HIP are handled via CMAKE_HIP_COMPILE_OPTIONS_MSVC_RUNTIME_LIBRARY_*
-    # mappings in LoadHIP.cmake (Windows) or -fPIC (Linux).
-    if(NOT WIN32)
-      string(APPEND CMAKE_HIP_FLAGS " -fPIC")
-    endif()
+    string(APPEND CMAKE_HIP_FLAGS " -fPIC")
+    list(APPEND HIP_CXX_FLAGS ${PYTORCH_HIP_LIBSTDCXX_COMPAT_FLAGS})
     list(APPEND HIP_CXX_FLAGS -D__HIP_PLATFORM_AMD__=1)
     list(APPEND HIP_CXX_FLAGS -DCUDA_HAS_FP16=1)
     list(APPEND HIP_CXX_FLAGS -DUSE_ROCM)
     list(APPEND HIP_CXX_FLAGS -D__HIP_NO_HALF_OPERATORS__=1)
     list(APPEND HIP_CXX_FLAGS -D__HIP_NO_HALF_CONVERSIONS__=1)
     list(APPEND HIP_CXX_FLAGS -DTORCH_HIP_VERSION=${TORCH_HIP_VERSION})
+    list(APPEND HIP_CXX_FLAGS -DROCM_VERSION=${ROCM_VERSION_DEV_INT})
     list(APPEND HIP_CXX_FLAGS -Wno-shift-count-negative)
     list(APPEND HIP_CXX_FLAGS -Wno-shift-count-overflow)
     list(APPEND HIP_CXX_FLAGS -DCAFFE2_USE_MIOPEN)
     list(APPEND HIP_CXX_FLAGS -DTHRUST_DEVICE_SYSTEM=THRUST_DEVICE_SYSTEM_HIP)
     list(APPEND HIP_CXX_FLAGS -DHIPBLAS_V2)
     list(APPEND HIP_CXX_FLAGS -DHIP_ENABLE_WARP_SYNC_BUILTINS)
-    if(HIPBLASLT_OUTER_VEC)
-      list(APPEND HIP_CXX_FLAGS -DHIPBLASLT_OUTER_VEC)
-    endif()
-    if(HIPBLASLT_VEC_EXT)
-      list(APPEND HIP_CXX_FLAGS -DHIPBLASLT_VEC_EXT)
-    endif()
-    # composable_kernel supports CK GEMM only on an allowlist of gfx archs
-    # (torch_filter_ck_gemm_arches in cmake/public/utils.cmake; mirrors the
-    # allowlist in at::Context::ckGemmSupported()). aten/src/ATen/CMakeLists.txt
-    # restricts the ck_gemm target's HIP_ARCHITECTURES to that subset. When none
-    # of the requested archs are supported that list is empty and CMake fails at
-    # generate time with 'HIP_ARCHITECTURES is empty for target "ck_gemm"', so
-    # turn CK GEMM off entirely here -- before -DUSE_ROCM_CK_GEMM is added below,
-    # since the non-CK TUs guarded by that define (HIPBlas.cpp, HIPHooks.cpp,
-    # GroupedBlas.cpp) would otherwise reference symbols the unbuilt ck_gemm
-    # target never provides. Mirrors the USE_ROCM_CK_SDPA / USE_MSLK auto-disable
-    # pattern in aten/src/ATen/CMakeLists.txt.
-    if(USE_ROCM_CK_GEMM)
-      torch_filter_ck_gemm_arches(_ck_gemm_supported_arches)
-      if(_ck_gemm_supported_arches STREQUAL "")
-        message(STATUS "USE_ROCM_CK_GEMM disabled: PYTORCH_ROCM_ARCH (${PYTORCH_ROCM_ARCH}) has no arch supported by composable_kernel")
-        caffe2_update_option(USE_ROCM_CK_GEMM OFF)
-      endif()
-      unset(_ck_gemm_supported_arches)
-    endif()
     if(USE_ROCM_CK_GEMM)
       list(APPEND HIP_CXX_FLAGS -DUSE_ROCM_CK_GEMM)
     endif()
@@ -1062,7 +637,7 @@ if(USE_ROCM)
     endif()
     # CMAKE_HIP_FLAGS: flags passed to the HIP compiler for device code.
     # Architecture is handled by CMAKE_HIP_ARCHITECTURES (set in LoadHIP.cmake).
-    string(APPEND CMAKE_HIP_FLAGS " --offload-compress -std=c++20")
+    string(APPEND CMAKE_HIP_FLAGS " --offload-compress")
     # Pass device library path for theRock nightly builds
     if(DEFINED ENV{HIP_DEVICE_LIB_PATH})
       file(TO_CMAKE_PATH "$ENV{HIP_DEVICE_LIB_PATH}" _hip_device_lib_path)
@@ -1071,16 +646,6 @@ if(USE_ROCM)
       file(TO_CMAKE_PATH "${ROCM_PATH}/lib/llvm/amdgcn/bitcode" _rocm_device_lib_path)
       string(APPEND CMAKE_HIP_FLAGS " --rocm-device-lib-path=${_rocm_device_lib_path}")
     endif()
-    if(WIN32)
-      add_compile_definitions(ROCM_ON_WINDOWS)
-      list(APPEND HIP_CXX_FLAGS -fms-extensions)
-      # Suppress warnings about dllexport.
-      list(APPEND HIP_CXX_FLAGS -Wno-ignored-attributes)
-    endif()
-    add_compile_definitions(ROCM_VERSION=${ROCM_VERSION_DEV_INT})
-    add_compile_definitions(TORCH_HIP_VERSION=${TORCH_HIP_VERSION})
-    message("TORCH_HIP_VERSION=${TORCH_HIP_VERSION} is added as a compiler defines")
-
     if(CMAKE_BUILD_TYPE MATCHES Debug)
        list(APPEND HIP_CXX_FLAGS -g2)
        list(APPEND HIP_CXX_FLAGS -O0)
@@ -1107,7 +672,9 @@ if(USE_ROCM)
        $<INSTALL_INTERFACE:include> ${Caffe2_HIP_INCLUDE})
 
     set(Caffe2_PUBLIC_HIP_DEPENDENCY_LIBS
-      hip::host MIOpen hiprtc::hiprtc)
+      hip::host libhipcxx::libhipcxx)
+    list(APPEND Caffe2_HIP_DEPENDENCY_LIBS
+      MIOpen roc::rocblas roc::hipblaslt)
 
     # intra_node_comm.cpp is the only consumer, and -Wl,--no-as-needed would
     # stamp the DT_NEEDED on even when it is not built.
@@ -1117,23 +684,18 @@ if(USE_ROCM)
 
     # Math libraries
     list(APPEND Caffe2_PUBLIC_HIP_DEPENDENCY_LIBS
-      roc::hipblas roc::rocblas hip::hipfft hip::hiprand roc::hipsparse roc::hipsolver roc::hipblaslt roc::rocsolver)
+      roc::hipblas hip::hipfft roc::hipsparse roc::hipsolver roc::rocsolver)
     # hipsparselt is an optional component that will eventually be enabled by default.
-    if(hipsparselt_FOUND)
+    if(hipsparselt_FOUND AND USE_HIPSPARSELT)
       list(APPEND Caffe2_PUBLIC_HIP_DEPENDENCY_LIBS
         roc::hipsparselt
       )
     endif()
     set(CAFFE2_USE_HIPSPARSELT OFF)
-    if(hipsparselt_FOUND AND USE_HIPSPARSELT AND ROCM_VERSION_DEV VERSION_GREATER_EQUAL "7.12.0")
+    if(hipsparselt_FOUND AND USE_HIPSPARSELT)
       set(CAFFE2_USE_HIPSPARSELT ON)
     elseif(USE_HIPSPARSELT)
       caffe2_update_option(USE_HIPSPARSELT OFF)
-    endif()
-
-    # hipfile only ships with ROCm 7.14 and above, disable the option if not found
-    if(USE_CUFILE AND NOT hipfile_FOUND)
-      caffe2_update_option(USE_CUFILE OFF)
     endif()
 
     # ---[ Kernel asserts
@@ -1220,109 +782,60 @@ if(USE_XCCL)
   endif()
 endif()
 
-# ---[ UCC
-if(USE_UCC)
-  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    message(WARNING "UCC is currently only supported under Linux.")
-    caffe2_update_option(USE_UCC OFF)
-  else()
-    include(${CMAKE_CURRENT_LIST_DIR}/External/ucc.cmake)
-  endif()
-endif()
+# nlohmann-json and concurrentqueue are header-only. nlohmann is also needed by
+# the GPU libraries: c10d's flight recorder is compiled into each of them.
+list(APPEND Caffe2_DEPENDENCY_LIBS nlohmann)
+list(APPEND Caffe2_DEPENDENCY_LIBS moodycamel)
+list(APPEND Caffe2_CUDA_DEPENDENCY_LIBS nlohmann)
+list(APPEND Caffe2_HIP_DEPENDENCY_LIBS nlohmann)
+list(APPEND Caffe2_XPU_DEPENDENCY_LIBS nlohmann)
 
-# ---[ CUB
-if(USE_CUDA AND CUDA_VERSION VERSION_LESS 13.0)
-  find_package(CUB)
-  if(NOT CUB_FOUND)
-    message(FATAL_ERROR "Cannot find CUB.")
+# TCPStore has no non-libuv backend. Binary builds use a pinned static libuv so
+# the wheel does not depend on a system libuv DSO.
+if(USE_DISTRIBUTED)
+  if(USE_BUNDLED_LIBUV)
+    include(FetchContent)
+    set(LIBUV_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(LIBUV_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(LIBUV_BUILD_BENCH OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+      libuv
+      URL https://dist.libuv.org/dist/v1.49.2/libuv-v1.49.2.tar.gz
+      URL_HASH SHA256=8c10706bd2cf129045c42b94799a92df9aaa75d05f07e99cf083507239bae5a8
+      DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
+    set(_pytorch_build_shared_libs ${BUILD_SHARED_LIBS})
+    set(BUILD_SHARED_LIBS OFF)
+    FetchContent_MakeAvailable(libuv)
+    set(BUILD_SHARED_LIBS ${_pytorch_build_shared_libs})
+    unset(_pytorch_build_shared_libs)
+    set_target_properties(
+      uv_a PROPERTIES
+      POSITION_INDEPENDENT_CODE ON
+      C_VISIBILITY_PRESET hidden)
+    target_compile_definitions(uv_a PRIVATE "UV_EXTERN=")
+    target_link_options(
+      uv_a INTERFACE
+      "$<$<PLATFORM_ID:Linux>:LINKER:--exclude-libs,libuv.a>")
+    target_include_directories(
+      uv_a SYSTEM INTERFACE $<BUILD_INTERFACE:${libuv_SOURCE_DIR}/include>)
+    list(APPEND Caffe2_DEPENDENCY_LIBS uv_a)
+  else()
+    find_path(libuv_INCLUDE_DIR NAMES uv.h HINTS $ENV{libuv_ROOT}/include)
+    find_library(libuv_LIBRARY NAMES uv libuv HINTS $ENV{libuv_ROOT}/lib)
+    if(NOT libuv_INCLUDE_DIR OR NOT libuv_LIBRARY)
+      message(FATAL_ERROR "libuv not found; TCPStore has no other backend. "
+                          "Install libuv, enable USE_BUNDLED_LIBUV, or build "
+                          "with USE_DISTRIBUTED=0.")
+    endif()
+    include_directories(SYSTEM ${libuv_INCLUDE_DIR})
+    list(APPEND Caffe2_DEPENDENCY_LIBS ${libuv_LIBRARY})
   endif()
-  include_directories(SYSTEM ${CUB_INCLUDE_DIRS})
+  add_compile_definitions(TORCH_USE_LIBUV)
 endif()
 
 if(USE_CUDA AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   # NVCC inserts whitespace into literal operators, triggering a spurious Clang warning.
   string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-deprecated-literal-operator")
-endif()
-
-if(USE_DISTRIBUTED AND USE_TENSORPIPE)
-  if(MSVC)
-    message(WARNING "Tensorpipe cannot be used on Windows.")
-  else()
-    if(USE_CUDA)
-      set(TP_USE_CUDA ON CACHE BOOL "" FORCE)
-      set(TP_ENABLE_CUDA_IPC ON CACHE BOOL "" FORCE)
-    endif()
-    set(TP_BUILD_LIBUV ON CACHE BOOL "" FORCE)
-    set(TP_STATIC_OR_SHARED STATIC CACHE STRING "" FORCE)
-
-    # Tensorpipe uses cuda_add_library
-    torch_update_find_cuda_flags()
-    add_subdirectory(${PROJECT_SOURCE_DIR}/third_party/tensorpipe)
-    # Suppress warning to unblock libnop compilation by clang-17
-    # See https://github.com/pytorch/pytorch/issues/151316
-    target_compile_options_if_supported(tensorpipe -Wno-missing-template-arg-list-after-template-kw)
-    # tensorpipe_cuda pulls in the same libnop headers via the host compiler and
-    # is only built under USE_CUDA, so it needs the same suppression.
-    if(USE_CUDA)
-      target_compile_options_if_supported(tensorpipe_cuda -Wno-missing-template-arg-list-after-template-kw)
-    endif()
-
-    list(APPEND Caffe2_DEPENDENCY_LIBS tensorpipe)
-    list(APPEND Caffe2_DEPENDENCY_LIBS nlohmann)
-    list(APPEND Caffe2_DEPENDENCY_LIBS moodycamel)
-    if(USE_CUDA)
-      list(APPEND Caffe2_CUDA_DEPENDENCY_LIBS tensorpipe_cuda)
-    elseif(USE_ROCM)
-      message(WARNING "TensorPipe doesn't yet support ROCm")
-      # Not yet...
-      # list(APPEND Caffe2_HIP_DEPENDENCY_LIBS tensorpipe_hip)
-    endif()
-  endif()
-endif()
-
-# libuv for the TCPStore server. Windows uses libuv_ROOT, the same libuv Gloo
-# uses; elsewhere use the TensorPipe submodule copy.
-if(USE_DISTRIBUTED)
-  if(WIN32)
-    find_library(
-      libuv_LIBRARY
-      NAMES uv libuv
-      HINTS ${libuv_ROOT} ENV libuv_ROOT
-      PATH_SUFFIXES lib/release lib/debug lib
-      REQUIRED
-      NO_DEFAULT_PATH)
-    find_path(
-      libuv_INCLUDE_DIR
-      NAMES uv.h
-      HINTS ${libuv_ROOT} ENV libuv_ROOT
-      PATH_SUFFIXES include
-      REQUIRED
-      NO_DEFAULT_PATH)
-    include_directories(SYSTEM ${libuv_INCLUDE_DIR})
-    list(APPEND Caffe2_DEPENDENCY_LIBS ${libuv_LIBRARY})
-  else()
-    set(_libuv_dir ${PROJECT_SOURCE_DIR}/third_party/tensorpipe/third_party/libuv)
-    # TensorPipe builds libuv as tensorpipe_uv and links it into tensorpipe.
-    if(TARGET tensorpipe_uv)
-      set(_libuv_target tensorpipe_uv)
-    else()
-      if(NOT EXISTS "${_libuv_dir}/CMakeLists.txt")
-        message(FATAL_ERROR "third_party/tensorpipe/third_party/libuv is missing. Please run: git submodule update --init --recursive")
-      endif()
-      add_subdirectory(${_libuv_dir} ${PROJECT_BINARY_DIR}/third_party/libuv EXCLUDE_FROM_ALL)
-      set_target_properties(uv_a PROPERTIES POSITION_INDEPENDENT_CODE ON)
-      list(APPEND Caffe2_DEPENDENCY_LIBS uv_a)
-      set(_libuv_target uv_a)
-    endif()
-    # Workaround for relocation truncated to fit: R_AARCH64_CALL26 against symbol __aarch64_swp4_relax'
-    # When compiling for ARMv8.0, build uv with embedded atomics, which are slightly slower
-    # But are used only once during shutdown
-    if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
-      target_compile_options_if_supported(${_libuv_target} -mno-outline-atomics)
-    endif()
-    include_directories(BEFORE SYSTEM ${_libuv_dir}/include)
-  endif()
-  add_compile_definitions(TORCH_USE_LIBUV)
 endif()
 
 if(USE_GLOO)
@@ -1340,7 +853,10 @@ if(USE_GLOO)
 
     # Build BFloat16 cuda kernels
     set(GLOO_USE_TORCH_DTYPES 1)
-    set(GLOO_TORCH_DIR ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+    set(GLOO_TORCH_DIR
+      ${PROJECT_SOURCE_DIR}
+      ${PROJECT_SOURCE_DIR}/aten/src
+      ${CMAKE_BINARY_DIR})
 
     # Temporarily override variables to avoid building Gloo tests/benchmarks
     set(__BUILD_TEST ${BUILD_TEST})
@@ -1354,25 +870,31 @@ if(USE_GLOO)
       set(GLOO_USE_CUDA_TOOLKIT ON CACHE BOOL "" FORCE)
 
       # Disable NCCL/RCCL since we don't use Gloo+NCCL, make sure to re-enable it!
+      # gloo's own CUDA support goes with them: its only entry point here was an
+      # allreduce that needs transport::Device::hasGPUDirect(), which only the
+      # ibverbs transport ever returns true for and only with nv_peer_mem
+      # loaded. CUDA collectives go through NCCL, and gloo stages CUDA tensors
+      # through host memory.
       set(USE_NCCL_SAVED ${USE_NCCL})
       set(USE_RCCL_SAVED ${USE_RCCL})
+      set(USE_CUDA_SAVED ${USE_CUDA})
       set(USE_NCCL OFF)
       set(USE_RCCL OFF)
+      set(USE_CUDA OFF)
+      apply_third_party_patches(
+          "${CAFFE2_THIRD_PARTY_ROOT}/gloo_patches"
+          "${CMAKE_CURRENT_LIST_DIR}/../third_party/gloo" gloo)
       add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../third_party/gloo)
       set(USE_NCCL ${USE_NCCL_SAVED})
       set(USE_RCCL ${USE_RCCL_SAVED})
+      set(USE_CUDA ${USE_CUDA_SAVED})
 
-      # Here is a little bit hacky. We have to put PROJECT_BINARY_DIR in front
-      # of PROJECT_SOURCE_DIR with/without conda system. The reason is that
-      # gloo generates a new config.h in the binary directory.
-      include_directories(BEFORE SYSTEM ${CMAKE_CURRENT_LIST_DIR}/../third_party/gloo)
-      include_directories(BEFORE SYSTEM ${PROJECT_BINARY_DIR}/third_party/gloo)
     else()
       find_package(Gloo)
       if(NOT Gloo_FOUND)
         message(FATAL_ERROR "Cannot find gloo")
       endif()
-      message("Found gloo: ${Gloo_NATIVE_LIBRARY}, cuda lib: ${Gloo_CUDA_LIBRARY}, hip lib: ${Gloo_HIP_LIBRARY}")
+      message("Found gloo: ${Gloo_NATIVE_LIBRARY}, hip lib: ${Gloo_HIP_LIBRARY}")
       message("Found gloo include directories: ${Gloo_INCLUDE_DIRS}")
 
       # Validate that the system-installed gloo was built with the GPU flavor
@@ -1382,16 +904,7 @@ if(USE_GLOO)
       set(_gloo_config_h "${Gloo_INCLUDE_DIRS}/gloo/config.h")
       if(EXISTS "${_gloo_config_h}")
         file(READ "${_gloo_config_h}" _gloo_config_contents)
-        if(USE_CUDA)
-          string(REGEX MATCH "#define GLOO_USE_CUDA ([01])" _match "${_gloo_config_contents}")
-          if(NOT "${CMAKE_MATCH_1}" STREQUAL "1")
-            message(FATAL_ERROR
-              "USE_SYSTEM_GLOO: the gloo found at ${Gloo_INCLUDE_DIRS} was not "
-              "built with CUDA support (GLOO_USE_CUDA=${CMAKE_MATCH_1} in "
-              "${_gloo_config_h}). Rebuild gloo with -DUSE_CUDA=ON or point "
-              "CMAKE_PREFIX_PATH at a CUDA-enabled gloo installation.")
-          endif()
-        elseif(USE_ROCM)
+        if(USE_ROCM)
           string(REGEX MATCH "#define GLOO_USE_ROCM ([01])" _match "${_gloo_config_contents}")
           if(NOT "${CMAKE_MATCH_1}" STREQUAL "1")
             message(FATAL_ERROR
@@ -1410,10 +923,7 @@ if(USE_GLOO)
 
       add_library(gloo SHARED IMPORTED)
       set_target_properties(gloo PROPERTIES IMPORTED_LOCATION ${Gloo_NATIVE_LIBRARY})
-      if(USE_CUDA)
-        add_library(gloo_cuda SHARED IMPORTED)
-        set_target_properties(gloo_cuda PROPERTIES IMPORTED_LOCATION ${Gloo_CUDA_LIBRARY})
-      elseif(USE_ROCM)
+      if(USE_ROCM)
         add_library(gloo_hip SHARED IMPORTED)
         set_target_properties(gloo_hip PROPERTIES IMPORTED_LOCATION ${Gloo_HIP_LIBRARY})
       endif()
@@ -1426,71 +936,16 @@ if(USE_GLOO)
     # Add explicit dependency since NCCL is built from third_party.
     # Without dependency, make -jN with N>1 can fail if the NCCL build
     # hasn't finished when CUDA targets are linked.
-    if(NOT USE_SYSTEM_NCCL AND USE_NCCL AND NOT USE_ROCM)
-      add_dependencies(gloo_cuda nccl_external)
-    endif()
-    # Pick the right dependency depending on USE_CUDA
+    # ProcessGroupGlooCuda.cpp is compiled into the GPU libraries, so they need
+    # gloo's headers too. There is no gloo_cuda target: gloo is configured with
+    # USE_CUDA OFF above, since CUDA collectives go through NCCL.
     list(APPEND Caffe2_DEPENDENCY_LIBS gloo)
-    if(USE_CUDA)
-      list(APPEND Caffe2_CUDA_DEPENDENCY_LIBS gloo_cuda)
-    elseif(USE_ROCM)
+    list(APPEND Caffe2_CUDA_DEPENDENCY_LIBS gloo)
+    if(USE_ROCM)
       list(APPEND Caffe2_HIP_DEPENDENCY_LIBS gloo_hip)
     endif()
     add_compile_definitions(CAFFE2_USE_GLOO)
   endif()
-endif()
-
-# ---[ Onnx
-if(CAFFE2_CMAKE_BUILDING_WITH_MAIN_REPO)
-  if(EXISTS "${CAFFE2_CUSTOM_PROTOC_EXECUTABLE}")
-    set(ONNX_CUSTOM_PROTOC_EXECUTABLE ${CAFFE2_CUSTOM_PROTOC_EXECUTABLE})
-  endif()
-  set(TEMP_BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS})
-  set(BUILD_SHARED_LIBS OFF)
-  set(ONNX_USE_MSVC_STATIC_RUNTIME ${CAFFE2_USE_MSVC_STATIC_RUNTIME})
-  # If linking local protobuf, make sure ONNX has the same protobuf
-  # patches as Caffe2 and Caffe proto. This forces some functions to
-  # not be inline and instead route back to the statically-linked protobuf.
-  if(CAFFE2_LINK_LOCAL_PROTOBUF)
-    set(ONNX_PROTO_POST_BUILD_SCRIPT ${PROJECT_SOURCE_DIR}/cmake/ProtoBufPatch.cmake)
-  endif()
-  if(ONNX_ML)
-    add_compile_definitions(ONNX_ML=1)
-  endif()
-  add_compile_definitions(ONNXIFI_ENABLE_EXT=1)
-  set(Python3_EXECUTABLE "${Python_EXECUTABLE}")
-  if(NOT USE_SYSTEM_ONNX)
-    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../third_party/onnx EXCLUDE_FROM_ALL)
-  endif()
-
-  add_compile_definitions(ONNX_NAMESPACE=${ONNX_NAMESPACE})
-  if(NOT USE_SYSTEM_ONNX)
-    # In mobile build we care about code size, and so we need drop
-    # everything (e.g. checker) in onnx but the pb definition.
-    if(ANDROID OR IOS)
-      caffe2_interface_library(onnx_proto onnx_library)
-    else()
-      caffe2_interface_library(onnx onnx_library)
-    endif()
-    list(APPEND Caffe2_DEPENDENCY_WHOLE_LINK_LIBS onnx_library)
-  else()
-    add_library(onnx SHARED IMPORTED)
-    find_library(ONNX_LIBRARY onnx)
-    if(NOT ONNX_LIBRARY)
-      message(FATAL_ERROR "Cannot find onnx")
-    endif()
-    set_property(TARGET onnx PROPERTY IMPORTED_LOCATION ${ONNX_LIBRARY})
-    add_library(onnx_proto SHARED IMPORTED)
-    find_library(ONNX_PROTO_LIBRARY onnx_proto)
-    if(NOT ONNX_PROTO_LIBRARY)
-      message(FATAL_ERROR "Cannot find onnx")
-    endif()
-    set_property(TARGET onnx_proto PROPERTY IMPORTED_LOCATION ${ONNX_PROTO_LIBRARY})
-    message("-- Found onnx: ${ONNX_LIBRARY} ${ONNX_PROTO_LIBRARY}")
-    list(APPEND Caffe2_DEPENDENCY_LIBS onnx_proto onnx)
-  endif()
-  # Recover the build shared libs option.
-  set(BUILD_SHARED_LIBS ${TEMP_BUILD_SHARED_LIBS})
 endif()
 
 # --[ ATen checks
@@ -1503,7 +958,6 @@ set(CMAKE_POSITION_INDEPENDENT_CODE TRUE)
 # Top-level build config
 ############################################
 # Flags
-# When using MSVC
 # Detect CUDA architecture and get best NVCC flags
 # finding cuda must be first because other things depend on the result
 #
@@ -1513,32 +967,21 @@ set(CMAKE_POSITION_INDEPENDENT_CODE TRUE)
 # this, but since FindCUDA upstream is subsumed by first-class support
 # for CUDA language, it seemed not worth fixing.
 
-if(MSVC)
-  # we want to respect the standard, and we are bored of those **** .
-  add_compile_definitions(_CRT_SECURE_NO_DEPRECATE=1)
-  string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler=/wd4819,/wd4503,/wd4190,/wd4244,/wd4251,/wd4275,/wd4522")
-else()
-  if(WERROR)
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND ${CMAKE_CXX_COMPILER_VERSION} VERSION_GREATER_EQUAL 13)
-      string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-dangling-reference ")
+if(WERROR)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-dangling-reference ")
+    string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-interference-size ")
+  endif()
+  if(CMAKE_CUDA_HOST_COMPILER_ID STREQUAL "Clang")
+    string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-extra-semi ")
+    string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-error=pass-failed ")
+    string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-error=unused-function ")
+  endif()
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    if(NOT (CMAKE_CUDA_HOST_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"))
+      string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Werror ")
     endif()
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND ${CMAKE_CXX_COMPILER_VERSION} VERSION_GREATER_EQUAL 12)
-      # Match the C++ host-compiler setting without changing public type layouts.
-      string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-interference-size ")
-    endif()
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-      string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-extra-semi ")
-      string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-error=pass-failed ")
-      # third_party/cutlass is included as a plain (non-SYSTEM) include dir
-      # for torch_cuda (caffe2/CMakeLists.txt), so -Wunused-function fires on
-      # cutlass header-only helpers (e.g. cutlassGetStatusString, cute's
-      # prefetch) that a given translation unit's CUDA-version-gated
-      # instantiation path happens not to reference.
-      string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-error=unused-function ")
-    endif()
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND ${CMAKE_CXX_COMPILER_VERSION} VERSION_GREATER_EQUAL 13))
-      string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Werror -Xcompiler -Wno-error=sign-compare ")
-    endif()
+    string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler -Wno-error=sign-compare ")
   endif()
 endif()
 
@@ -1576,52 +1019,29 @@ string(REGEX REPLACE "[-/]DNDEBUG" "" CMAKE_CXX_FLAGS_DEBUG "" ${CMAKE_CXX_FLAGS
 
 set(CUDA_ATTACH_VS_BUILD_RULE_TO_CUDA_FILE OFF)
 
-if(USE_CUDA OR USE_ROCM)
-  if(USE_MAGMA)
-    find_package(MAGMA)
-    if(MAGMA_FOUND)
-      message(STATUS "Compiling with MAGMA support")
-      message(STATUS "MAGMA INCLUDE DIRECTORIES: ${MAGMA_INCLUDE_DIR}")
-      message(STATUS "MAGMA LIBRARIES: ${MAGMA_LIBRARIES}")
-      message(STATUS "MAGMA V2 check: ${MAGMA_V2}")
-    else()
-      message(STATUS "MAGMA not found. Compiling without MAGMA support")
-      caffe2_update_option(USE_MAGMA OFF)
-    endif()
-  endif()
-elseif(USE_MAGMA)
-  message(WARNING
-    "Not compiling with MAGMA. Suppress this warning with "
-    "-DUSE_MAGMA=OFF.")
-  caffe2_update_option(USE_MAGMA OFF)
-endif()
+include(CheckFunctionExists)
 
+# CMake's own FindLAPACK searches for a LAPACK independently of the BLAS we
+# picked above, so point it at the same vendor first: mixing two
+# implementations is what the LAPACK search has to avoid. It reports no vendor
+# name either, so LAPACK_INFO is settled here as it is for BLAS.
+if(BLAS_INFO STREQUAL "open")
+  set(BLA_VENDOR "OpenBLAS")
+elseif(BLAS_INFO STREQUAL "mkl")
+  # Must match the threading layer find_package(MKL) selected, or the search
+  # brings in a second one and the binary links both.
+  if("${MKL_THREADING}" STREQUAL "SEQ")
+    set(BLA_VENDOR "Intel10_64lp_seq")
+  else()
+    set(BLA_VENDOR "Intel10_64lp")
+  endif()
+elseif(BLAS_INFO STREQUAL "veclib")
+  set(BLA_VENDOR "Apple")
+endif()
 find_package(LAPACK)
-if(LAPACK_FOUND)
-  set(USE_LAPACK 1)
-  list(APPEND Caffe2_PRIVATE_DEPENDENCY_LIBS ${LAPACK_LIBRARIES})
-endif()
-
-if(NOT USE_ROCM)
-  message("disabling ROCM because NOT USE_ROCM is set")
-  message(STATUS "MIOpen not found. Compiling without MIOpen support")
-  set(AT_ROCM_ENABLED 0)
-else()
-  include_directories(BEFORE ${MIOPEN_INCLUDE_DIRS})
-  set(AT_ROCM_ENABLED 1)
-endif()
-
-if(USE_MKLDNN)
-  if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(WARNING
-      "x64 operating system is required for MKLDNN. "
-      "Not compiling with MKLDNN. "
-      "Turn this warning off by USE_MKLDNN=OFF.")
-    set(USE_MKLDNN OFF)
-  endif()
-  if(USE_MKLDNN_ACL)
-    set(AT_MKLDNN_ACL_ENABLED 1)
-  endif()
+if(NOT LAPACK_FOUND AND BLA_VENDOR)
+  unset(BLA_VENDOR)
+  find_package(LAPACK)
 endif()
 if(USE_MKLDNN)
   include(${CMAKE_CURRENT_LIST_DIR}/public/mkldnn.cmake)
@@ -1690,6 +1110,103 @@ add_compile_definitions(MINIZ_DISABLE_ZIP_READER_CRC32_CHECKS)
 
 find_package(ZVECTOR) # s390x simd support
 
+if(LAPACK_FOUND)
+  set(USE_LAPACK 1)
+  if(BLA_VENDOR)
+    set(LAPACK_INFO ${BLAS_INFO})
+  else()
+    set(LAPACK_INFO "generic")
+  endif()
+  # Some OpenBLAS builds carry LAPACK but resolve cgesdd only with gfortran. The
+  # two probes cache under different names on purpose: with one name the second
+  # configure reads the with-gfortran result, skips the test, and never appends
+  # the library, so the link fails on an incremental build only.
+  if(LAPACK_INFO STREQUAL "open")
+    set(CMAKE_REQUIRED_LIBRARIES ${LAPACK_LIBRARIES})
+    check_function_exists("cgesdd_" LAPACK_CGESDD_WORKS)
+    if(NOT LAPACK_CGESDD_WORKS)
+      find_library(GFORTRAN_LIBRARY NAMES gfortran libgfortran.a
+                   PATHS ${CMAKE_C_IMPLICIT_LINK_DIRECTORIES})
+      list(APPEND CMAKE_REQUIRED_LIBRARIES "${GFORTRAN_LIBRARY}")
+      check_function_exists("cgesdd_" LAPACK_CGESDD_WORKS_WITH_GFORTRAN)
+      if(LAPACK_CGESDD_WORKS_WITH_GFORTRAN)
+        list(APPEND LAPACK_LIBRARIES "${GFORTRAN_LIBRARY}")
+      else()
+        message(WARNING "OpenBLAS was built with LAPACK, but cgesdd cannot be used")
+      endif()
+    endif()
+    unset(CMAKE_REQUIRED_LIBRARIES)
+  endif()
+  list(APPEND Caffe2_PRIVATE_DEPENDENCY_LIBS ${LAPACK_LIBRARIES})
+endif()
+
+if(NOT USE_ROCM)
+  message("disabling ROCM because NOT USE_ROCM is set")
+  message(STATUS "MIOpen not found. Compiling without MIOpen support")
+  set(AT_ROCM_ENABLED 0)
+else()
+  include_directories(BEFORE ${MIOPEN_INCLUDE_DIRS})
+  set(AT_ROCM_ENABLED 1)
+endif()
+
+# ASan combined with UBSan on ROCm Clang can produce misaligned ASan global
+# metadata and abort at startup. UBSan-only builds are supported. This check has
+# to sit after USE_ROCM settles: on Linux it defaults ON and is only turned off
+# above.
+if(USE_UBSAN)
+  if(USE_ASAN AND USE_ROCM)
+    message(WARNING "Disabling UBSan because ASan and UBSan cannot be combined with ROCm.")
+    caffe2_update_option(USE_UBSAN OFF)
+  elseif(TARGET Sanitizer::undefined)
+    list(APPEND Caffe2_DEPENDENCY_LIBS Sanitizer::undefined)
+    # Every executable that consumes an instrumented shared library must also
+    # link the UBSan runtime, even if its own sources are not instrumented.
+    link_libraries(Sanitizer::undefined_runtime)
+  endif()
+endif()
+
+
+
+if(UNIX AND NOT APPLE)
+   include(CheckLibraryExists)
+   # https://github.com/libgit2/libgit2/issues/2128#issuecomment-35649830
+   CHECK_LIBRARY_EXISTS(rt clock_gettime "time.h" NEED_LIBRT)
+   if(NEED_LIBRT)
+     list(APPEND Caffe2_DEPENDENCY_LIBS rt)
+     set(CMAKE_REQUIRED_LIBRARIES ${CMAKE_REQUIRED_LIBRARIES} rt)
+   endif(NEED_LIBRT)
+endif(UNIX AND NOT APPLE)
+
+if(UNIX)
+  set(CMAKE_EXTRA_INCLUDE_FILES "sys/mman.h")
+  CHECK_FUNCTION_EXISTS(mmap HAVE_MMAP)
+  if(HAVE_MMAP)
+    add_definitions(-DHAVE_MMAP=1)
+  endif(HAVE_MMAP)
+  # done for lseek: https://www.gnu.org/software/libc/manual/html_node/File-Position-Primitive.html
+  add_definitions(-D_FILE_OFFSET_BITS=64)
+  CHECK_FUNCTION_EXISTS(shm_open HAVE_SHM_OPEN)
+  if(HAVE_SHM_OPEN)
+    add_definitions(-DHAVE_SHM_OPEN=1)
+  endif(HAVE_SHM_OPEN)
+  CHECK_FUNCTION_EXISTS(shm_unlink HAVE_SHM_UNLINK)
+  if(HAVE_SHM_UNLINK)
+    add_definitions(-DHAVE_SHM_UNLINK=1)
+  endif(HAVE_SHM_UNLINK)
+  CHECK_FUNCTION_EXISTS(malloc_usable_size HAVE_MALLOC_USABLE_SIZE)
+  if(HAVE_MALLOC_USABLE_SIZE)
+    add_definitions(-DHAVE_MALLOC_USABLE_SIZE=1)
+  endif(HAVE_MALLOC_USABLE_SIZE)
+  set(CMAKE_EXTRA_INCLUDE_FILES "fcntl.h")
+  CHECK_FUNCTION_EXISTS(posix_fallocate HAVE_POSIX_FALLOCATE)
+  if(HAVE_POSIX_FALLOCATE)
+    add_definitions(-DHAVE_POSIX_FALLOCATE=1)
+  endif(HAVE_POSIX_FALLOCATE)
+endif(UNIX)
+
+add_definitions(-DUSE_EXTERNAL_MZCRC)
+add_definitions(-DMINIZ_DISABLE_ZIP_READER_CRC32_CHECKS)
+
 #
 # End ATen checks
 #
@@ -1714,17 +1231,27 @@ set_target_properties(fmt-header-only PROPERTIES INTERFACE_COMPILE_FEATURES "")
 
 # Keep fmt's header-only type layout stable across mixed C++ modes by forcing
 # one no_unique_address spelling for all translation units.
-if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  set(_fmt_no_unique_address "[[msvc::no_unique_address]]")
-else()
-  set(_fmt_no_unique_address "[[no_unique_address]]")
-endif()
+set(_fmt_no_unique_address "[[no_unique_address]]")
 target_compile_definitions(fmt PUBLIC "FMT_NO_UNIQUE_ADDRESS=${_fmt_no_unique_address}")
 target_compile_definitions(fmt-header-only INTERFACE "FMT_NO_UNIQUE_ADDRESS=${_fmt_no_unique_address}")
 unset(_fmt_no_unique_address)
 
 list(APPEND Caffe2_DEPENDENCY_LIBS fmt::fmt-header-only)
 set(BUILD_SHARED_LIBS ${TEMP_BUILD_SHARED_LIBS} CACHE BOOL "Build shared libs" FORCE)
+
+# ---[ oneTBB
+if(USE_TBB)
+  include(${CMAKE_CURRENT_LIST_DIR}/External/tbb.cmake)
+  if(TARGET TBB::tbb)
+    list(APPEND Caffe2_DEPENDENCY_LIBS TBB::tbb)
+  elseif(TARGET tbb)
+    list(APPEND Caffe2_DEPENDENCY_LIBS tbb)
+  else()
+    message(WARNING "USE_TBB is on but no usable oneTBB was found; "
+                    "the C++17 parallel algorithms will not link.")
+    set(USE_TBB OFF)
+  endif()
+endif()
 
 # ---[ Kineto
 if(USE_KINETO)
@@ -1762,7 +1289,6 @@ if(USE_KINETO)
     add_subdirectory("${CAFFE2_THIRD_PARTY_ROOT}/nlohmann"
                      "${CMAKE_BINARY_DIR}/third_party/nlohmann")
   endif()
-
   message(STATUS "Configuring Kineto dependency:")
   message(STATUS "  KINETO_SOURCE_DIR = ${KINETO_SOURCE_DIR}")
   message(STATUS "  KINETO_BUILD_TESTS = ${KINETO_BUILD_TESTS}")
@@ -1794,6 +1320,13 @@ if(USE_KINETO)
     unset(_kineto_saved_discovery_mode)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${_kineto_saved_runtime_output_dir}")
     unset(_kineto_saved_runtime_output_dir)
+    if(KINETO_BACKEND STREQUAL "rocm" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      foreach(_kineto_target kineto_base kineto_api)
+        target_compile_options(
+          ${_kineto_target} PRIVATE
+          ${PYTORCH_HIP_LIBSTDCXX_COMPAT_FLAGS})
+      endforeach()
+    endif()
     set_property(TARGET kineto PROPERTY POSITION_INDEPENDENT_CODE ON)
   endif()
   list(APPEND Caffe2_DEPENDENCY_LIBS kineto)
@@ -1804,7 +1337,7 @@ if(USE_KINETO)
   if(KINETO_BACKEND STREQUAL "cuda")
     string(APPEND CMAKE_CXX_FLAGS " -DHAS_CUPTI")
   elseif(KINETO_BACKEND STREQUAL "rocm")
-    string(APPEND CMAKE_CXX_FLAGS " -DHAS_ROCTRACER")
+    string(APPEND CMAKE_CXX_FLAGS " -DHAS_ROCPROFILER")
   elseif(KINETO_BACKEND STREQUAL "xpu")
     string(APPEND CMAKE_CXX_FLAGS " -DHAS_XPUPTI")
   endif()
@@ -1815,17 +1348,13 @@ if(USE_KINETO)
   endif()
 endif()
 
-# Include google/FlatBuffers
-include(${CMAKE_CURRENT_LIST_DIR}/FlatBuffers.cmake)
-
-# Include cpp-httplib
-add_library(httplib INTERFACE IMPORTED)
-target_include_directories(httplib SYSTEM INTERFACE ${PROJECT_SOURCE_DIR}/third_party/cpp-httplib)
 
 # Include nlohmann-json
 add_library(nlohmann INTERFACE IMPORTED)
-include_directories(nlohmann SYSTEM INTERFACE ${PROJECT_SOURCE_DIR}/third_party/nlohmann/include)
+target_include_directories(nlohmann SYSTEM INTERFACE
+    ${PROJECT_SOURCE_DIR}/third_party/nlohmann/include)
 
 # Include moodycamel
 add_library(moodycamel INTERFACE IMPORTED)
-include_directories(moodycamel SYSTEM INTERFACE ${PROJECT_SOURCE_DIR}/third_party/concurrentqueue)
+target_include_directories(moodycamel SYSTEM INTERFACE
+    ${PROJECT_SOURCE_DIR}/third_party/concurrentqueue)

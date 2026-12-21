@@ -5,17 +5,12 @@
 #include <c10/util/ThreadLocal.h>
 #include <torch/csrc/autograd/engine.h>
 
-#include <ATen/ATen.h>
 
 #include <string>
 #include <utility>
 #include <vector>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/zeros.h>
-#endif
 
 namespace torch::autograd {
 

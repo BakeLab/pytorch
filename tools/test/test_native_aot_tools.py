@@ -1259,7 +1259,9 @@ class TestLauncherGeneration(unittest.TestCase):
             "mOut_s.dynamic_shapes[1] = static_cast<int32_t>(mOut.size(1));", src
         )
         # Lazy module load + wrapper call with all tensor structs.
-        self.assertIn("c10::call_once(fakeop_f32_n1024_k8_loaded", src)
+        self.assertIn(
+            "static bool fakeop_f32_n1024_k8_loaded [[maybe_unused]] =", src
+        )
         self.assertIn(
             "cute_dsl_fakeop_f32_n1024_k8_wrapper(&fakeop_f32_n1024_k8_module, &mX_s, &mOut_s,",
             src,
@@ -2524,7 +2526,7 @@ class TestCubinLauncher(unittest.TestCase):
 
     def test_the_cubin_is_embedded_and_loaded_once_per_device(self):
         self.assertIn("const unsigned char fakemm_f32_cubin[]", self.SRC)
-        self.assertIn("c10::call_once(fakemm_f32_once[device]", self.SRC)
+        self.assertIn("std::call_once(fakemm_f32_once[device]", self.SRC)
         self.assertIn(
             'nvrtc.cuModuleGetFunction(&fakemm_f32_fn[device], mod, "_fakemm_kernel")',
             self.SRC,

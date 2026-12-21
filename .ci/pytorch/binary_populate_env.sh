@@ -38,12 +38,6 @@ if [[ -z "$DOCKER_IMAGE" ]]; then
   fi
 fi
 
-USE_GOLD_LINKER="OFF"
-# GOLD linker can not be used if CUPTI is statically linked into PyTorch, see https://github.com/pytorch/pytorch/issues/57744
-if [[ ${DESIRED_CUDA} == "cpu" ]]; then
-  USE_GOLD_LINKER="ON"
-fi
-
 
 # Default to nightly, since that's where this normally uploads to
 PIP_UPLOAD_FOLDER='nightly/'
@@ -62,100 +56,26 @@ if tagged_version >/dev/null; then
   # Turns tag v1.6.0-rc1 -> v1.6.0
   BASE_BUILD_VERSION="$(tagged_version | sed -e 's/^v//' -e 's/-.*$//')"
 fi
+BUILD_COMMIT="$(git -C "${PYTORCH_ROOT}" rev-parse --short=8 HEAD)"
 if [[ "$(uname)" == 'Darwin' ]]; then
-  export PYTORCH_BUILD_VERSION="${BASE_BUILD_VERSION}"
+  PACKAGE_BUILD_VARIANT="mps.apple.silicon"
+elif [[ "${GPU_ARCH_TYPE:-}" == "xpu" ]]; then
+  PACKAGE_BUILD_VARIANT="xpu.bmg"
+elif [[ "${GPU_ARCH_TYPE:-}" == "rocm" ]]; then
+  PACKAGE_BUILD_VARIANT="rocm.${GPU_ARCH_VERSION}.gfx1201"
+elif [[ "${GPU_ARCH_TYPE:-}" == "cuda" ]]; then
+  PACKAGE_BUILD_VARIANT="cuda.${GPU_ARCH_VERSION}"
 else
-  export PYTORCH_BUILD_VERSION="${BASE_BUILD_VERSION}+$DESIRED_CUDA"
+  PACKAGE_BUILD_VARIANT="${DESIRED_CUDA}"
 fi
-# Keep stable HUD names while recording the exact preview pin in wheel metadata.
-if [[ "$DESIRED_CUDA" == "rocmpreview" ]]; then
-  ROCM_PREVIEW_PIN=$(tr -d '[:space:]' < "${PYTORCH_ROOT}/.ci/docker/ci_commit_pins/rocm-preview.txt")
-  export PYTORCH_BUILD_VERSION="${BASE_BUILD_VERSION}+rocm${ROCM_PREVIEW_PIN}"
-  # The generated matrix leaves the preview rocm requirement unpinned.
-  if [[ -n "${PYTORCH_EXTRA_INSTALL_REQUIREMENTS:-}" ]]; then
-    export PYTORCH_EXTRA_INSTALL_REQUIREMENTS=$(sed -E \
-      "s/(^|\| *)(rocm\[[^]]*\])( *(\||$))/\1\2==${ROCM_PREVIEW_PIN}\3/" <<< "${PYTORCH_EXTRA_INSTALL_REQUIREMENTS}")
-    if [[ "${PYTORCH_EXTRA_INSTALL_REQUIREMENTS}" != *"]==${ROCM_PREVIEW_PIN}"* ]]; then
-      echo "ERROR: could not pin rocm==${ROCM_PREVIEW_PIN} in: ${PYTORCH_EXTRA_INSTALL_REQUIREMENTS}" >&2
-      exit 1
-    fi
-  fi
-fi
+export PYTORCH_BUILD_VERSION="${BASE_BUILD_VERSION}+${PACKAGE_BUILD_VARIANT}.g${BUILD_COMMIT}"
 
 export PYTORCH_BUILD_NUMBER=1
 
-# Set triton version as part of PYTORCH_EXTRA_INSTALL_REQUIREMENTS
-TRITON_VERSION=$(cat $PYTORCH_ROOT/.ci/docker/triton_version.txt)
-TRITON_CONSTRAINT="platform_system == 'Linux' and python_version < '3.16'"
-
-# Opt-in only: torchTLX needs FBTriton, but the default stays upstream triton /
-# triton-rocm. One FBTriton wheel carries both the nvidia and amd backends, so
-# cuda and rocm share the "fbtriton" name.
-#
-# Dev builds pin upstream to <ver>+git<shorthash> because CI builds that wheel
-# itself from ci_commit_pins/triton.txt, so the pin and the wheel version match
-# by construction. FBTriton publishes its own wheels and has never used a +git
-# local version (its dev releases are <ver>.devYYYYMMDD), so requesting one
-# would be unsatisfiable -- use the plain version for FBTriton instead.
-TRITON_CUDA_PKG="triton"
-TRITON_ROCM_PKG="triton-rocm"
-TRITON_PIN_TO_SHORTHASH=1
-if [[ -n "${FBTRITON:-}" && "${FBTRITON}" != "0" ]]; then
-    TRITON_CUDA_PKG="fbtriton"
-    TRITON_ROCM_PKG="fbtriton"
-    TRITON_PIN_TO_SHORTHASH=0
-fi
-
-if [[ "$PACKAGE_TYPE" =~ .*wheel.* && ! "$PYTORCH_BUILD_VERSION" =~ .*xpu.* && ! "$PYTORCH_BUILD_VERSION" =~ .*rocm.* ]]; then
-  TRITON_REQUIREMENT="${TRITON_CUDA_PKG}~=${TRITON_VERSION}; ${TRITON_CONSTRAINT}"
-  if [[ "${TRITON_PIN_TO_SHORTHASH}" == "1" && -n "$PYTORCH_BUILD_VERSION" && "$PYTORCH_BUILD_VERSION" =~ .*dev.* ]]; then
-      TRITON_SHORTHASH=$(cut -c1-8 $PYTORCH_ROOT/.ci/docker/ci_commit_pins/triton.txt)
-      TRITON_REQUIREMENT="${TRITON_CUDA_PKG}==${TRITON_VERSION}+git${TRITON_SHORTHASH}; ${TRITON_CONSTRAINT}"
-  fi
-  if [[ -n "${PYTORCH_EXTRA_INSTALL_REQUIREMENTS:-}" ]]; then
-    export PYTORCH_EXTRA_INSTALL_REQUIREMENTS="${PYTORCH_EXTRA_INSTALL_REQUIREMENTS} | ${TRITON_REQUIREMENT}"
-  elif [[ "$DESIRED_CUDA" == cu* ]]; then
-    export PYTORCH_EXTRA_INSTALL_REQUIREMENTS="${TRITON_REQUIREMENT}"
-  fi
-fi
-
-# Set triton via PYTORCH_EXTRA_INSTALL_REQUIREMENTS for triton rocm package
-if [[ "$PACKAGE_TYPE" =~ .*wheel.* && -n "$PYTORCH_BUILD_VERSION" && "$PYTORCH_BUILD_VERSION" =~ .*rocm.* && $(uname) == "Linux" ]]; then
-    TRITON_REQUIREMENT="${TRITON_ROCM_PKG}~=${TRITON_VERSION}; ${TRITON_CONSTRAINT}"
-    if [[ "${TRITON_PIN_TO_SHORTHASH}" == "1" && -n "$PYTORCH_BUILD_VERSION" && "$PYTORCH_BUILD_VERSION" =~ .*dev.* ]]; then
-        TRITON_SHORTHASH=$(cut -c1-8 $PYTORCH_ROOT/.ci/docker/ci_commit_pins/triton.txt)
-        TRITON_REQUIREMENT="${TRITON_ROCM_PKG}==${TRITON_VERSION}+git${TRITON_SHORTHASH}; ${TRITON_CONSTRAINT}"
-    fi
-    if [[ -z "${PYTORCH_EXTRA_INSTALL_REQUIREMENTS:-}" ]]; then
-        export PYTORCH_EXTRA_INSTALL_REQUIREMENTS="${TRITON_REQUIREMENT}"
-    else
-        export PYTORCH_EXTRA_INSTALL_REQUIREMENTS="${PYTORCH_EXTRA_INSTALL_REQUIREMENTS} | ${TRITON_REQUIREMENT}"
-    fi
-fi
-
-# Set triton via PYTORCH_EXTRA_INSTALL_REQUIREMENTS for triton xpu package
-if [[ "$PACKAGE_TYPE" =~ .*wheel.* && -n "$PYTORCH_BUILD_VERSION" && "$PYTORCH_BUILD_VERSION" =~ .*xpu.* ]]; then
-    TRITON_VERSION=$(cat $PYTORCH_ROOT/.ci/docker/triton_xpu_version.txt)
-    # Matches the CUDA/ROCm triton requirements above. Applies to both Linux and
-    # Windows xpu.
-    XPU_TRITON_CONSTRAINT="python_version < '3.16'"
-    TRITON_REQUIREMENT="triton-xpu~=${TRITON_VERSION}; ${XPU_TRITON_CONSTRAINT}"
-    if [[ -n "$PYTORCH_BUILD_VERSION" && "$PYTORCH_BUILD_VERSION" =~ .*dev.* ]]; then
-        TRITON_SHORTHASH=$(cut -c1-8 $PYTORCH_ROOT/.ci/docker/ci_commit_pins/triton-xpu.txt)
-        TRITON_REQUIREMENT="triton-xpu==${TRITON_VERSION}+git${TRITON_SHORTHASH}; ${XPU_TRITON_CONSTRAINT}"
-    fi
-    if [[ -z "${PYTORCH_EXTRA_INSTALL_REQUIREMENTS:-}" ]]; then
-        export PYTORCH_EXTRA_INSTALL_REQUIREMENTS="${TRITON_REQUIREMENT}"
-    else
-        export PYTORCH_EXTRA_INSTALL_REQUIREMENTS="${PYTORCH_EXTRA_INSTALL_REQUIREMENTS} | ${TRITON_REQUIREMENT}"
-    fi
-fi
+# Trim builds install the organization's Triton wheel explicitly in the
+# pipeline. Do not inject an upstream Triton requirement into torch metadata.
 
 USE_GLOO_WITH_OPENSSL="OFF"
-if [[ "$GPU_ARCH_TYPE" =~ .*aarch64.* ]]; then
-  USE_GOLD_LINKER="OFF"
-fi
-
 cat >"$envfile" <<EOL
 # =================== The following code will be executed inside Docker container ===================
 export TZ=UTC
@@ -187,11 +107,11 @@ export PYTORCH_EXTRA_INSTALL_REQUIREMENTS="${PYTORCH_EXTRA_INSTALL_REQUIREMENTS:
 export TORCH_PACKAGE_NAME='torch'
 
 export USE_FBGEMM=1
+export USE_BUNDLED_LIBUV=1
 export PIP_UPLOAD_FOLDER="$PIP_UPLOAD_FOLDER"
 export DOCKER_IMAGE="$DOCKER_IMAGE"
 
 
-export USE_GOLD_LINKER="${USE_GOLD_LINKER}"
 export USE_GLOO_WITH_OPENSSL="${USE_GLOO_WITH_OPENSSL}"
 # =================== The above code will be executed inside Docker container ===================
 EOL

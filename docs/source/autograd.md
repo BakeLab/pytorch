@@ -282,8 +282,6 @@ Base custom {class}`Function` used to build PyTorch utilities
     gradcheck
     gradgradcheck
     GradcheckError
-    get_analytical_jacobian
-    get_numerical_jacobian
     get_numerical_jacobian_wrt_specific_input
 ```
 
@@ -300,8 +298,6 @@ operators inside your model - both on the CPU and GPU. There are three modes
 implemented at the moment - CPU-only using {class}`~torch.autograd.profiler.profile`.
 nvprof based (registers both CPU and GPU activity) using
 {class}`~torch.autograd.profiler.emit_nvtx`.
-and vtune profiler based using
-{class}`~torch.autograd.profiler.emit_itt`.
 
 ```{eval-rst}
 .. autoclass:: torch.autograd.profiler.profile
@@ -316,7 +312,6 @@ and vtune profiler based using
     profiler.profile.key_averages
     profiler.profile.self_cpu_time_total
     profiler.profile.total_average
-    profiler.parse_nvprof_trace
     profiler.EnforceUnique
     profiler.KinetoStepTracker
     profiler.record_function
@@ -332,19 +327,6 @@ and vtune profiler based using
 
 ```{eval-rst}
 .. autoclass:: torch.autograd.profiler.emit_nvtx
-```
-
-```{eval-rst}
-.. autoclass:: torch.autograd.profiler.emit_itt
-
-```
-
-```{eval-rst}
-.. autosummary::
-    :toctree: generated
-    :nosignatures:
-
-    profiler.load_nvprof
 ```
 
 ## Debugging and anomaly detection
@@ -492,10 +474,6 @@ to avoid a reference cycle when the saved tensor is a graph output; see
 
 ```{eval-rst}
 .. py:module:: torch.autograd.profiler
-```
-
-```{eval-rst}
-.. py:module:: torch.autograd.profiler_legacy
 ```
 
 ```{eval-rst}

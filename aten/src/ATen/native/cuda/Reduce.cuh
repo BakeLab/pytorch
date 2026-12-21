@@ -39,7 +39,7 @@ static inline int last_pow2(int n) {
 // returns reduced fraction numerator & denominator
 C10_HOST_DEVICE static void reduce_fraction(size_t &numerator, size_t &denominator) {
   // get GCD of num and denom using Euclid's algorithm.
-  // Can replace this with std::gcd if we ever support c++17.
+  // std::gcd is not callable from device code, hence the hand-rolled loop.
   size_t a = denominator;
   size_t b = numerator;
   while (b != 0) {
@@ -843,25 +843,6 @@ struct ReduceOp {
           }
         }
       } else {
-#if defined(USE_ROCM) && ROCM_VERSION <= 71300
-        index_t input_offset = threadIdx.y;
-        index_t step = blockDim.y;
-        #define PRFCH 4
-        for (; input_offset < config.ctas_per_output; input_offset += step*PRFCH) {
-         arg_vec_t next[PRFCH];
-         #pragma unroll
-         for (int u = 0; (u < PRFCH) && (input_offset + u*step < config.ctas_per_output); u++) {
-          index_t idx = config.staging_memory_offset(input_offset + u*step);
-          next[u] = reduce_buffer[idx];
-         }
-         for (int u = 0; (u < PRFCH) && (input_offset + u*step < config.ctas_per_output); u++) {
-          #pragma unroll
-          for (int i = 0; i < output_vec_size; i++) {
-            value[i] = ops.combine(value[i], next[u][i]);
-          }
-         }
-        }
-#else
 #if defined(USE_ROCM)
         int input_offset = threadIdx.y;
         int step = blockDim.y;
@@ -878,7 +859,6 @@ struct ReduceOp {
             value[i] = ops.combine(value[i], next[i]);
           }
         }
-#endif
       }
       value = block_y_reduce<output_vec_size>(value, shared_memory);
       if (config.should_block_x_reduce()) {

@@ -16,8 +16,8 @@ import functools
 import hashlib
 import importlib
 import inspect
-import io
 import itertools
+import io
 import json
 import logging
 import os
@@ -28,7 +28,7 @@ import sys
 import types
 from collections.abc import Callable, Generator, Iterator
 from contextlib import nullcontext
-from typing import Any, IO, Never, NewType, TYPE_CHECKING, Union
+from typing import Any, IO, Never, NewType, TYPE_CHECKING
 
 import torch
 from torch._dynamo.exc import PackageError
@@ -55,10 +55,21 @@ if TYPE_CHECKING:
 _CODE_CACHE = WeakIdKeyDictionary()
 
 
+def _globals_module(namespace: dict[str, object]) -> types.ModuleType | None:
+    """Return the owning module when *namespace* is its globals dictionary."""
+    name = namespace.get("__name__")
+    if not isinstance(name, str):
+        return None
+    module = sys.modules.get(name)
+    if isinstance(module, types.ModuleType) and vars(module) is namespace:
+        return module
+    return None
+
+
 def _code_cache(fn: Callable[..., Any]) -> Callable[..., Any]:
     def _(
-        cls: type[Any], code: Union["SerializedCode", types.CodeType]
-    ) -> Union["SerializedCode", types.CodeType]:
+        cls: type[Any], code: "SerializedCode" | types.CodeType
+    ) -> "SerializedCode" | types.CodeType:
         if code in _CODE_CACHE:
             return _CODE_CACHE[code]
         res = fn(cls, code)
@@ -280,8 +291,6 @@ class FunctionPicklerBase(pickle.Pickler):
         # there rebakes, so restore what the reducer captured.
         fn.__doc__ = doc
         fn.__annotations__ = annotations
-        # On Python < 3.12 there is no __type_params__ slot, so both a live
-        # function's __type_params__ and the write below land in __dict__.
         # Assign __dict__ first so the reducer's (possibly pruned) type_params
         # wins over whatever the carried __dict__ holds under that key.
         fn.__dict__ = attributes
@@ -358,14 +367,12 @@ class FunctionPicklerBase(pickle.Pickler):
         # proxy in an f-string, `()[0]`), which the guards.py caller explains --
         # and both are left raising here: whether the set can be dropped is the
         # caller's question, and each caller logs the drop it takes.
-        if sys.version_info >= (3, 14):
-            import annotationlib
+        import annotationlib
 
-            fmt = annotationlib.Format
-            return annotationlib.get_annotations(
-                obj, format=fmt.VALUE if evaluate else fmt.FORWARDREF
-            )
-        return obj.__annotations__
+        fmt = annotationlib.Format
+        return annotationlib.get_annotations(
+            obj, format=fmt.VALUE if evaluate else fmt.FORWARDREF
+        )
 
     def _reduce_cell(self, cell: types.CellType) -> tuple[Any, ...]:
         try:

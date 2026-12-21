@@ -1,29 +1,18 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/mkl/Sparse.h>
-#include <ATen/native/mkl/SparseBlasImpl.h>
 #include <ATen/native/sparse/SparseBlasImpl.h>
 #include <ATen/SparseCsrTensorUtils.h>
 
 // Required for checking whether Triton kernels are available
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <c10/util/Exception.h>
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#include <ATen/Operators.h>
-#else
 #include <ATen/ops/_convert_indices_from_csr_to_coo.h>
 #include <ATen/ops/empty_like.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 #if !AT_USE_MKL_SPARSE()
 #include <ATen/Dispatch.h>
 #include <ATen/Parallel.h>
-#endif
-
-#if AT_USE_EIGEN_SPARSE()
-#include <ATen/native/sparse/eigen/SparseBlasImpl.h>
 #endif
 
 namespace at::native::sparse::impl {
@@ -443,8 +432,6 @@ void add_out_sparse_csr(
     const Tensor& result) {
 #if AT_USE_MKL_SPARSE()
   sparse::impl::mkl::add_out_sparse_csr(mat1, mat2, alpha, result);
-#elif AT_USE_EIGEN_SPARSE()
-  sparse::impl::eigen::add_out_sparse(mat1, mat2, alpha, result);
 #else
   TORCH_CHECK(
     false,

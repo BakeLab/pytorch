@@ -6,7 +6,7 @@ import warnings
 import weakref
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
-from typing import Any, overload, TypeAlias, Union
+from typing import Any, overload, TypeAlias
 
 import torch
 from torch import _C, _ops, Tensor
@@ -73,7 +73,7 @@ def custom_op(
     device_types: device_types_t = None,
     schema: str | None = None,
     tags: tags_t = None,
-) -> Union[Callable[[Callable[..., object]], "CustomOpDef"], "CustomOpDef"]:
+) -> Callable[[Callable[..., object]], "CustomOpDef"] | "CustomOpDef":
     """Wraps a function into custom operator.
 
     Reasons why you may want to create a custom op include:
@@ -468,7 +468,7 @@ class CustomOpDef:
     ) -> Callable:
         """Register an implementation for a device type for this operator.
 
-        Some valid device_types are: "cpu", "cuda", "xla", "mps", "ipu", "xpu".
+        Some valid device_types are: "cpu", "cuda", "xla", "mps", "xpu".
         This API may be used as a decorator.
 
         Args:
@@ -576,9 +576,7 @@ class CustomOpDef:
             >>> x = torch.randn(2, 2)
             >>> weight = torch.randn(2, 2)
             >>> bias = torch.randn(2)
-            >>> # xdoctest: +SKIP("Requires Python <= 3.11")
             >>> out = torch.compile(linear, fullgraph=True)(x, weight, bias)
-            >>> # xdoctest: +SKIP("Requires Python <= 3.11")
             >>> assert torch.allclose(out, torch.nn.functional.linear(x, weight, bias))
             >>>
             >>> # Example 2: an operator with data-dependent output shape
@@ -601,9 +599,7 @@ class CustomOpDef:
             >>>     return result
             >>>
             >>> x = torch.tensor([0, 1, 2, 0, 0, 1])
-            >>> # xdoctest: +SKIP("Requires Python <= 3.11")
             >>> out = torch.compile(nonzero, fullgraph=True)(x)
-            >>> # xdoctest: +SKIP("Requires Python <= 3.11")
             >>> assert torch.allclose(out, x.nonzero())
 
         """

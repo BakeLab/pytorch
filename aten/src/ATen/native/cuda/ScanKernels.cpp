@@ -1,20 +1,14 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/TensorUtils.h>
 
 #include <ATen/native/cuda/ScanKernels.h>
 #include <ATen/native/ReduceOps.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_cummax_helper_native.h>
 #include <ATen/ops/_cummin_helper_native.h>
 #include <ATen/ops/_logcumsumexp_native.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_like.h>
-#endif
 
 namespace at::native {
 
@@ -88,7 +82,7 @@ Tensor _logcumsumexp_cuda(const Tensor& self, int64_t dim) {
   return _logcumsumexp_out_cuda(self, dim, result);
 }
 
-void cumsum_cuda_kernel(const Tensor& result, const Tensor& self, int64_t dim) {
+static void cumsum_cuda_kernel(const Tensor& result, const Tensor& self, int64_t dim) {
   auto result_ = contiguous_out_arg(result);
   launch_cumsum_cuda_kernel(*result_, self, dim);
   if (!result.is_same(*result_)) {
@@ -96,7 +90,7 @@ void cumsum_cuda_kernel(const Tensor& result, const Tensor& self, int64_t dim) {
   }
 }
 
-void cumprod_cuda_kernel(const Tensor& result, const Tensor& self, int64_t dim) {
+static void cumprod_cuda_kernel(const Tensor& result, const Tensor& self, int64_t dim) {
   auto result_ = contiguous_out_arg(result);
   launch_cumprod_cuda_kernel(*result_, self, dim);
   if (!result.is_same(*result_)) {

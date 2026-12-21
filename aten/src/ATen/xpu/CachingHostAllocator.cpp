@@ -1,4 +1,5 @@
-#include <ATen/xpu/CachingHostAllocator.h>
+#include <ATen/core/CachingHostAllocator.h>
+#include <ATen/xpu/XPUEvent.h>
 #include <c10/xpu/XPUGraphsC10Utils.h>
 
 namespace at::xpu {
@@ -58,7 +59,7 @@ DECLARE_HOST_ALLOCATOR(
     raw_local_deleter,
     caching_host_allocator)
 
-REGISTER_HOST_ALLOCATOR(at::kXPU, &caching_host_allocator);
+REGISTER_HOST_ALLOCATOR(at::kXPU, &caching_host_allocator)
 
 } // anonymous namespace
 } // namespace at::xpu

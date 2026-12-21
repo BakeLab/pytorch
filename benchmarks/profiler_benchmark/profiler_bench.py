@@ -24,7 +24,6 @@ if __name__ == "__main__":
     parser.add_argument(
         "--profiling-tensor-size", "--profiling_tensor_size", default=1, type=int
     )
-    parser.add_argument("--workload", default="loop", choices=["loop"])
     parser.add_argument("--internal-iter", "--internal_iter", default=256, type=int)
     parser.add_argument(
         "--timer-min-run-time", "--timer_min_run_time", default=10, type=int
@@ -38,7 +37,7 @@ if __name__ == "__main__":
         sys.exit()
 
     print(
-        f"Payload: {args.workload}, {args.internal_iter} iterations; timer min. runtime = {args.timer_min_run_time}\n"
+        f"Payload: loop, {args.internal_iter} iterations; timer min. runtime = {args.timer_min_run_time}\n"
     )
     INTERNAL_ITER = args.internal_iter
 
@@ -59,8 +58,6 @@ if __name__ == "__main__":
         if args.with_cuda:
             input_x = input_x.cuda()
 
-        workload = loop_workload
-
         if profiling_enabled:
 
             def payload():
@@ -71,13 +68,13 @@ if __name__ == "__main__":
                     use_kineto=args.use_kineto,
                     use_cpu=not args.cuda_only,
                 ):
-                    x = workload(input_x)
+                    x = loop_workload(input_x)
                 return x
 
         else:
 
             def payload():
-                return workload(input_x)
+                return loop_workload(input_x)
 
         t = Timer(
             "payload()",

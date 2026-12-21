@@ -30,7 +30,6 @@ from torch.export.pt2_archive._package import (
     load_pt2,
     load_weights_to_pt2_contents,
 )
-from torch.testing._internal.common_cuda import requires_triton_ptxas_compat
 from torch.testing._internal.common_utils import (
     add_skip_condition,
     HardwareClassification,
@@ -580,7 +579,6 @@ print(json.dumps([before, loaded, sorted(os.listdir(root))]))
         "Only meant to test cpp package",
     )
     @unittest.skipIf(IS_FBCODE, "cmake won't work in fbcode")
-    @requires_triton_ptxas_compat
     def test_compile_after_package(self):
         self.check_package_cpp_only()
 
@@ -636,7 +634,6 @@ print(json.dumps([before, loaded, sorted(os.listdir(root))]))
         lambda device, package_cpp_only: device != GPU_TYPE,
         f"Only meant to test {GPU_TYPE}",
     )
-    @requires_triton_ptxas_compat
     @unittest.skipIf(IS_FBCODE, "cmake won't work in fbcode")
     def test_compile_after_package_multi_arch(self):
         if self.device != GPU_TYPE:
@@ -684,7 +681,6 @@ print(json.dumps([before, loaded, sorted(os.listdir(root))]))
         "Only meant to test cpp package",
     )
     @unittest.skipIf(IS_FBCODE, "cmake won't work in fbcode")
-    @requires_triton_ptxas_compat
     @torch._inductor.config.patch("test_configs.use_libtorch", True)
     def test_compile_after_package_static(self):
         # compile_standalone will set package_cpp_only=True
@@ -747,7 +743,6 @@ print(json.dumps([before, loaded, sorted(os.listdir(root))]))
         "Only meant to test cpp package",
     )
     @unittest.skipIf(IS_FBCODE, "cmake won't work in fbcode")
-    @requires_triton_ptxas_compat
     @torch._inductor.config.patch("test_configs.use_libtorch", True)
     def test_compile_standalone_cos(self):
         # compile_standalone will set package_cpp_only=True
@@ -784,7 +779,6 @@ print(json.dumps([before, loaded, sorted(os.listdir(root))]))
         "Only meant to test cpp package",
     )
     @unittest.skipIf(IS_FBCODE, "cmake won't work in fbcode")
-    @requires_triton_ptxas_compat
     @torch._inductor.config.patch("test_configs.use_libtorch", True)
     def test_compile_with_exporter(self):
         self.check_package_cpp_only()
@@ -837,7 +831,6 @@ print(json.dumps([before, loaded, sorted(os.listdir(root))]))
         lambda device, package_cpp_only: not package_cpp_only,
         "Only meant to test cpp package",
     )
-    @requires_triton_ptxas_compat
     @unittest.skipIf(IS_FBCODE, "cmake won't work in fbcode")
     @torch._inductor.config.patch("test_configs.use_libtorch", True)
     def test_compile_with_exporter_weights(self):

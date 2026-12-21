@@ -24,8 +24,7 @@ import sys
 import types
 import weakref
 from collections.abc import Callable, Iterator
-from typing import Any, cast, TYPE_CHECKING, Union
-from typing_extensions import TypeIs
+from typing import Any, cast, TYPE_CHECKING, TypeIs
 
 from torch.utils._pytree import MappingKey
 
@@ -195,7 +194,7 @@ class ConstDictVariable(VariableTracker):  # noqa: RVT001
             )
 
         def make_hashable(
-            key: Union[VariableTracker, "HashableTracker"],
+            key: VariableTracker | "HashableTracker",
         ) -> "HashableTracker":
             return key if isinstance(key, Hashable) else Hashable(key)
 
@@ -1201,16 +1200,10 @@ class OrderedDictVariable(ConstDictVariable):  # noqa: RVT001
     def _ordered_dict_repr(items: list[tuple[str, str]]) -> str:
         if not items:
             return "OrderedDict()"
-        if sys.version_info >= (3, 12):
-            return (
-                "OrderedDict({"
-                + ", ".join(f"{key}: {value}" for key, value in items)
-                + "})"
-            )
         return (
-            "OrderedDict(["
-            + ", ".join(f"({key}, {value})" for key, value in items)
-            + "])"
+            "OrderedDict({"
+            + ", ".join(f"{key}: {value}" for key, value in items)
+            + "})"
         )
 
     def debug_repr(self) -> str:
@@ -1218,8 +1211,7 @@ class OrderedDictVariable(ConstDictVariable):  # noqa: RVT001
         return self._ordered_dict_repr(items)
 
     def tp_repr_impl(self, tx: "InstructionTranslatorBase") -> VariableTracker:
-        # Python < 3.12 uses the historical list-of-pairs form, while 3.12+
-        # uses dict-style formatting.
+        # Match OrderedDict's dict-style formatting.
         # https://github.com/python/cpython/blob/v3.13.3/Objects/odictobject.c#L1385-L1418
         self.install_dict_order_guard(tx)
         with repr_guard(self) as recursive:

@@ -44,7 +44,6 @@ from torchgen.code_template import CodeTemplate
 from torchgen.model import Argument, FunctionSchema
 from torchgen.utils import FileManager
 
-from .gen_inplace_or_view_type import VIEW_FUNCTIONS
 
 
 if TYPE_CHECKING:
@@ -53,13 +52,8 @@ if TYPE_CHECKING:
 
 FUNCTION_DECLARATION = CodeTemplate(
     """\
-#ifdef _WIN32
-struct ${op} : public ${superclass} {
-  TORCH_API ${op}() = default;
-#else
-struct TORCH_API ${op} : public ${superclass} {
-#endif
-  using ${superclass}::${superclass};
+struct TORCH_API ${op} : public Node {
+  using Node::Node;
   variable_list apply(variable_list&& grads) override;
   std::string name() const override { return "${op}"; }
   void release_variables() override {
@@ -109,14 +103,10 @@ static variable_list ${op}_apply_functional(
 }
 inline variable_list ${op}_apply_functional_ivalue(const variable_list& grads, const ivalue_list& args)
 {
-#ifdef C10_MOBILE
-  TORCH_INTERNAL_ASSERT(false, "compiled autograd doesn't work on mobile");
-#else
   auto packed_args = PackedArgs(args);
   auto needs_input_grad = packed_args.unpack<std::array<bool, ${num_inputs}>>();
   ${unpack_ivalues}
   return ${op}_apply_functional(variable_list(grads), needs_input_grad${,apply_functional_args});
-#endif
 }
 
 variable_list ${op}::apply(variable_list&& grads) {
@@ -131,9 +121,6 @@ void ${op}::compiled_args(CompiledNodeArgs& args) const {
     ${compiled_args}
 }
 variable_list ${op}::apply_with_saved(const variable_list& grads, SwapSavedVariables& saved) {
-#ifdef C10_MOBILE
-  TORCH_INTERNAL_ASSERT(false, "compiled autograd doesn't work on mobile");
-#else
   ${apply_with_saved_before}
 
   static bool called = false;
@@ -157,7 +144,6 @@ variable_list ${op}::apply_with_saved(const variable_list& grads, SwapSavedVaria
 
   ${apply_with_saved_after}
   return output_result;
-#endif
 }
 
 """
@@ -253,7 +239,7 @@ ${all_getter_definitions}
 static struct PyGetSetDef ${op}_properties[] = {
   THP_FUNCTION_DEFAULT_PROPERTIES,
   ${all_getsetdef_structs}
-  {nullptr} /* sentinel */
+  {} /* sentinel */
 };
 
 """
@@ -339,11 +325,11 @@ GETTER_DEFINITION_OPT = CodeTemplate(
     """\
 static PyObject* THP${op}_${name}_getter(THPCppFunction *self, void *_unused) {
   HANDLE_TH_ERRORS
-  auto opt_prop = static_cast<${op}*>(self->cdata.get())->${name};
+  const auto& opt_prop = static_cast<${op}*>(self->cdata.get())->${name};
   if (!opt_prop.has_value()) {
     Py_RETURN_NONE;
   }
-  auto prop = opt_prop.value();
+  const auto& prop = opt_prop.value();
   ${body}
   END_HANDLE_TH_ERRORS
 }
@@ -354,11 +340,11 @@ GETTER_DEFINITION_OPT_ARRAYREF = CodeTemplate(
     """\
 static PyObject* THP${op}_${name}_getter(THPCppFunction *self, void *_unused) {
   HANDLE_TH_ERRORS
-  auto opt_prop = static_cast<${op}*>(self->cdata.get())->${name};
+  const auto& opt_prop = static_cast<${op}*>(self->cdata.get())->${name};
   if (!opt_prop.list.has_value()) {
     Py_RETURN_NONE;
   }
-  auto prop = opt_prop.list.value();
+  const auto& prop = opt_prop.list.value();
   ${body}
   END_HANDLE_TH_ERRORS
 }
@@ -377,16 +363,16 @@ return obj.release().ptr();
 
 GETTER_BODY_VEC_SAVEDVAR = """\
 PyObject* tup = PyTuple_New((Py_ssize_t) prop.size());
-for (auto i: c10::irange(prop.size())) {
-  PyTuple_SetItem(tup, (Py_ssize_t) i, THPVariable_Wrap(prop[i].unpack(self->cdata)));
+for (auto&& [i, v] : std::views::enumerate(prop)) {
+  PyTuple_SetItem(tup, (Py_ssize_t) i, THPVariable_Wrap(v.unpack(self->cdata)));
 }
 return tup;
 """
 
 GETTER_BODY_RAW_VEC_SAVEDVAR = """\
 PyObject* tup = PyTuple_New((Py_ssize_t) prop.size());
-for (auto i : c10::irange(prop.size())) {
-  pybind11::object obj = pybind11::cast(prop[i], pybind11::return_value_policy::reference);
+for (auto&& [i, v] : std::views::enumerate(prop)) {
+  pybind11::object obj = pybind11::cast(v, pybind11::return_value_policy::reference);
   PyTuple_SetItem(tup, (Py_ssize_t) i, obj.release().ptr());
 }
 return tup;
@@ -394,16 +380,15 @@ return tup;
 
 GETTER_BODY_ARRAYREF_LONG = """\
 PyObject* tup = PyTuple_New((Py_ssize_t) prop.size());
-for (auto i : c10::irange(prop.size())) {
-  PyTuple_SetItem(tup, (Py_ssize_t) i, PyLong_FromUnsignedLong((uint64_t) prop[i]));
+for (auto&& [i, v] : std::views::enumerate(prop)) {
+  PyTuple_SetItem(tup, (Py_ssize_t) i, PyLong_FromUnsignedLong((uint64_t) v));
 }
 return tup;
 """
 
 GETTER_BODY_ARRAYREF_SYMINT = """\
 PyObject* tup = PyTuple_New((Py_ssize_t) prop.size());
-for (auto i : c10::irange(prop.size())) {
-    auto si = prop[i];
+for (auto&& [i, si] : std::views::enumerate(prop)) {
     if (auto m = si.maybe_as_int()) {
       PyTuple_SetItem(tup, (Py_ssize_t) i, PyLong_FromUnsignedLong(*m));
     } else {
@@ -416,8 +401,8 @@ return tup;
 
 GETTER_BODY_ARRAYREF_DOUBLE = """\
 PyObject* tup = PyTuple_New((Py_ssize_t) prop.size());
-for (auto i : c10::irange(prop.size())) {
-  PyTuple_SetItem(tup, (Py_ssize_t) i, PyFloat_FromDouble((double) prop[i]));
+for (auto&& [i, v] : std::views::enumerate(prop)) {
+  PyTuple_SetItem(tup, (Py_ssize_t) i, PyFloat_FromDouble((double) v));
 }
 return tup;
 """
@@ -507,15 +492,6 @@ MISC_GETTER_DEFS = {
     BaseCType(scalarT): (GETTER_DEFINITION, GETTER_BODY_SCALAR),
     OptionalCType(BaseCType(scalarT)): (GETTER_DEFINITION_OPT, GETTER_BODY_SCALAR),
 }
-
-# These functions have backwards which cannot be traced, and so must have
-# their backward functions traced opaquely.
-# VIEW_FUNCTIONS are not traceable because they use as_strided, which
-# has an untraceable backwards, see
-# https://github.com/pytorch/pytorch/issues/4250
-# TODO: This is probably not exhaustive, but it's a start
-UNTRACEABLE_FUNCTIONS = VIEW_FUNCTIONS
-
 
 def get_infos_with_derivatives_list(
     differentiability_infos: dict[FunctionSchema, dict[str, DifferentiabilityInfo]],
@@ -1016,11 +992,6 @@ static PyObject* THP${op}_${name}_getter(THPCppFunction *self, void *_unused) {
             "bool any_grad_defined = any_variable_defined(grads);",
         )
 
-    if info.name in UNTRACEABLE_FUNCTIONS:
-        superclass = "Node"
-    else:
-        superclass = "TraceableFunction"
-
     all_getsetdef_structs = (
         ",\n".join(py_getsetdef_structs) + "," if len(py_getsetdef_structs) != 0 else ""
     )
@@ -1070,7 +1041,6 @@ static PyObject* THP${op}_${name}_getter(THPCppFunction *self, void *_unused) {
         thread_lock=thread_lock,
         will_release_variables=will_release_variables,
         body=body,
-        superclass=superclass,
         all_getter_definitions=all_getter_definitions,
         all_getsetdef_structs=all_getsetdef_structs,
         compiled_args=compiled_args,

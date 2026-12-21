@@ -4,12 +4,17 @@
 #include <c10/util/irange.h>
 #include <torch/csrc/jit/frontend/edit_distance.h>
 
+#include <algorithm>
 #include <queue>
 #include <shared_mutex>
 #include <utility>
 #include <vector>
 
 namespace torch::jit {
+
+// Declared here rather than in the header: nothing outside this file uses them.
+static std::string canonicalSchemaString(const FunctionSchema& schema);
+static bool aliasAnalysisHasSpecialCaseFor(c10::Symbol sym);
 
 namespace {
 using OperatorMap =
@@ -34,11 +39,6 @@ struct OperatorRegistry {
   std::unordered_map<std::string, std::shared_ptr<Operator>> operators_by_sig;
   std::unordered_map<const char*, std::shared_ptr<Operator>>
       operators_by_sig_literal;
-
-  // Remember all registered operator names to check that they aren't
-  // registered a second time. Registering an op multiple times is
-  // fragile because it might depend on static initialization order
-  // which one is picked at runtime.
 
   // XXX - caller must be holding exclusive lock
   void registerPendingOperators() {
@@ -197,7 +197,7 @@ struct OperatorRegistry {
     std::shared_lock<std::shared_mutex> reader(lock);
     std::vector<std::shared_ptr<Operator>> values;
     for (const auto& kv : operators) {
-      values.insert(values.end(), kv.second.begin(), kv.second.end());
+      values.append_range(kv.second);
     }
     return values;
   }
@@ -250,8 +250,6 @@ bool printerHasSpecialCaseFor(Symbol sym) {
       prim::FusionGroup, // optimization pass adds it
       prim::CudaFusionGroup, // optimization pass adds it
       prim::CudaFusionGuard, // optimization pass adds it
-      prim::TensorExprGroup, // optimization pass adds it
-      prim::TensorExprDynamicGroup, // optimization pass adds it
       prim::StaticSubgraph, // optimization pass adds it
       prim::ConstantMKLDNNTensor, // optimization pass adds it
       prim::BroadcastMKLDNNTensors, // optimization pass adds it
@@ -284,7 +282,7 @@ bool printerHasSpecialCaseFor(Symbol sym) {
 
 } // anonymous namespace
 
-bool aliasAnalysisHasSpecialCaseFor(Symbol symbol) {
+static bool aliasAnalysisHasSpecialCaseFor(Symbol symbol) {
   using namespace at;
   // WARNING: by adding a case to this list, you are asserting that you have
   // added a case for the unschematized node in AliasDb::analyze
@@ -295,8 +293,6 @@ bool aliasAnalysisHasSpecialCaseFor(Symbol symbol) {
       prim::CudaFusionGroup,
       prim::oneDNNFusionGroup,
       prim::DifferentiableGraph,
-      prim::TensorExprGroup,
-      prim::TensorExprDynamicGroup,
       prim::StaticSubgraph,
       prim::FunctionalGraph,
       prim::Constant,
@@ -416,27 +412,15 @@ std::vector<std::shared_ptr<Operator>> getAllSortedOperatorsFor(Symbol name) {
   // the "first" op may change depending on registration order.
   std::vector<std::shared_ptr<Operator>> sortedOps;
   sortedOps.reserve(unsortedOps.size());
-  std::copy_if(
-      unsortedOps.begin(),
-      unsortedOps.end(),
+  std::ranges::copy_if(
+      unsortedOps,
       std::back_inserter(sortedOps),
       [](const std::shared_ptr<Operator>& op) { return op->isC10Op(); });
-  std::copy_if(
-      unsortedOps.begin(),
-      unsortedOps.end(),
+  std::ranges::copy_if(
+      unsortedOps,
       std::back_inserter(sortedOps),
       [](const std::shared_ptr<Operator>& op) { return !op->isC10Op(); });
   return sortedOps;
-}
-
-std::shared_ptr<Operator> findOperatorFor(const c10::OperatorName& full_name) {
-  for (const auto& op :
-       getRegistry().getOperators(Symbol::fromQualString(full_name.name))) {
-    if (op->schema().overload_name() == full_name.overload_name) {
-      return op;
-    }
-  }
-  return nullptr;
 }
 
 std::vector<Symbol> findSimilarOperators(Symbol input_op) {
@@ -447,7 +431,7 @@ std::shared_ptr<Operator> getOperatorForLiteral(const char* signature) {
   return getRegistry().lookupByLiteral(signature);
 }
 
-std::string canonicalSchemaString(const FunctionSchema& schema) {
+static std::string canonicalSchemaString(const FunctionSchema& schema) {
   std::string out = schema.name();
   out.push_back('(');
 

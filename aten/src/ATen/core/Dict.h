@@ -2,8 +2,8 @@
 
 #include <c10/macros/Macros.h>
 #include <c10/macros/Export.h>
-#include <c10/util/TypeTraits.h>
-#include <c10/util/TypeList.h>
+#include <torch/headeronly/util/TypeTraits.h>
+#include <torch/headeronly/util/TypeList.h>
 #include <c10/util/intrusive_ptr.h>
 #include <c10/util/order_preserving_flat_hash_map.h>
 #include <optional>
@@ -164,7 +164,7 @@ private:
 
   DictEntryRef<Key, Value, Iterator> entryRef_;
 
-  friend class DictIterator<Key, Value, typename c10::detail::DictImpl::dict_map_type::iterator>;
+  friend class DictIterator<Key, Value, c10::detail::DictImpl::dict_map_type::iterator>;
   friend class Dict<Key, Value>;
 };
 
@@ -212,8 +212,8 @@ private:
 public:
   using key_type = Key;
   using mapped_type = Value;
-  using size_type = typename detail::DictImpl::dict_map_type::size_type;
-  using iterator = impl::DictIterator<Key, Value, typename detail::DictImpl::dict_map_type::iterator>;
+  using size_type = detail::DictImpl::dict_map_type::size_type;
+  using iterator = impl::DictIterator<Key, Value, detail::DictImpl::dict_map_type::iterator>;
 
   /**
    * Creates an empty dict.

@@ -29,7 +29,6 @@ namespace torch::profiler::impl {
 enum class EventType : uint8_t {
   TorchOp = 0,
   Backend,
-  Vulkan,
   Allocation,
   OutOfMemory,
   PyCall,
@@ -104,11 +103,11 @@ struct DecodedInputs {
 // KinetoEvent constructor and the Kineto metadata producers.
 struct OpArgData {
   bool hasData;
-  std::vector<shape> shapes;
-  std::vector<std::string> dtypes;
-  std::vector<c10::IValue> concreteInputs;
-  std::vector<std::vector<int64_t>> shapesForKinetoEvent;
-  std::vector<shape> strides;
+  std::vector<shape> shapes{};
+  std::vector<std::string> dtypes{};
+  std::vector<c10::IValue> concreteInputs{};
+  std::vector<std::vector<int64_t>> shapesForKinetoEvent{};
+  std::vector<shape> strides{};
 };
 
 TORCH_API OpArgData parseArgData(const DecodedInputs& inputs);
@@ -203,24 +202,16 @@ struct ExtraFields<EventType::Backend> {
   at::RecordScope scope_;
   std::string name_;
   std::string backend_;
-  jit_stack_t jit_stack_;
-  jit_modules_t jit_modules_;
+  // emplace_backend_event leaves these two out, so spell their defaults rather
+  // than aggregate-initializing past them.
+  jit_stack_t jit_stack_{};
+  jit_modules_t jit_modules_{};
 };
 
 template <>
 struct ExtraFields<EventType::PythonGC> {
   std::string phase;
   int64_t duration_ns_;
-};
-
-template <>
-struct ExtraFields<EventType::Vulkan> {
-  using raw_event_t = std::pair<c10::approx_time_t, vulkan_id_t>;
-  std::string name_;
-  int64_t duration_ns_{0};
-  // While building the event tree, we want to report a vulkan event's duration
-  // as 0 so that its end time doesn't exceed that of its parent cpu op
-  bool in_tree_building_{false};
 };
 
 struct RawAllocation {
@@ -235,7 +226,8 @@ struct RawAllocation {
 
 // For performance.
 static_assert(
-    std::is_trivial_v<RawAllocation>,
+    std::is_trivially_default_constructible_v<RawAllocation> &&
+        std::is_trivially_copyable_v<RawAllocation>,
     "Non-Trivial member of RawAllocation.");
 
 template <>
@@ -262,7 +254,8 @@ struct ExtraFields<EventType::OutOfMemory> {
 
 // For performance.
 static_assert(
-    std::is_trivial_v<ExtraFields<EventType::OutOfMemory>>,
+    std::is_trivially_default_constructible_v<ExtraFields<EventType::OutOfMemory>> &&
+        std::is_trivially_copyable_v<ExtraFields<EventType::OutOfMemory>>,
     "Non-Trivial member of ExtraFields<EventType::OutOfMemory>.");
 
 struct PyFrameState {
@@ -373,10 +366,10 @@ struct ExtraFields<EventType::Kineto> {
   uint64_t correlation_id_{0};
   libkineto::ActivityType activity_type_;
   Flow flow;
-  std::weak_ptr<Result> linked_activity_;
-  std::string metadata_json_;
-  extra_meta_t extra_meta_;
-  typed_metadata_t typed_metadata_;
+  std::weak_ptr<Result> linked_activity_{};
+  std::string metadata_json_{};
+  extra_meta_t extra_meta_{};
+  typed_metadata_t typed_metadata_{};
 };
 
 struct TORCH_API Result : public std::enable_shared_from_this<Result> {
@@ -422,7 +415,6 @@ struct TORCH_API Result : public std::enable_shared_from_this<Result> {
   std::variant<
       ExtraFields<EventType::TorchOp>,
       ExtraFields<EventType::Backend>,
-      ExtraFields<EventType::Vulkan>,
       ExtraFields<EventType::Allocation>,
       ExtraFields<EventType::OutOfMemory>,
       ExtraFields<EventType::PyCall>,
@@ -453,13 +445,14 @@ struct TORCH_API Result : public std::enable_shared_from_this<Result> {
 struct KinetoObserverContext : public at::ObserverContext {
   struct Event {
     TorchOpBasicFields basic_fields_;
-    c10::approx_time_t start_time_;
+    c10::approx_time_t start_time_{};
 
     // Set in the exit callback.
     c10::approx_time_t end_time_{
         std::numeric_limits<c10::approx_time_t>::min()};
 
-    std::unique_ptr<perf_counters_t> counters_;
+    bool allow_tf32_cublas_{};
+    std::unique_ptr<perf_counters_t> counters_{};
     collective_meta_t* collective_meta_{};
   };
 
@@ -538,11 +531,6 @@ class TORCH_API ThreadLocalSubqueue {
   template <class... Args>
   void emplace_backend_event(Args&&... args) {
     backend_events_.emplace_back(std::forward<Args>(args)...);
-  }
-
-  template <class... Args>
-  void emplace_vulkan_event(Args&&... args) {
-    vulkan_events_.emplace_back(std::forward<Args>(args)...);
   }
 
   template <class... Args>
@@ -646,10 +634,6 @@ class TORCH_API ThreadLocalSubqueue {
   // reportBackendEventToActiveKinetoProfiler
   AppendOnlyList<ExtraFields<EventType::Backend>, BlockSize> backend_events_;
 
-  // _reportVulkanEventToProfiler
-  AppendOnlyList<ExtraFields<EventType::Vulkan>::raw_event_t, BlockSize>
-      vulkan_events_;
-
   // reportMemoryUsage
   AppendOnlyList<RawAllocation, BlockSize> allocations_;
 
@@ -697,22 +681,12 @@ class TORCH_API RecordQueue {
 };
 
 TORCH_API bool get_record_concrete_inputs_enabled();
-TORCH_API void set_record_concrete_inputs_enabled_fn(
-    std::function<bool()> /*fn*/);
 TORCH_API void set_record_concrete_inputs_enabled_val(bool /*val*/);
 
 TORCH_API bool get_fwd_bwd_enabled();
-TORCH_API void set_fwd_bwd_enabled_fn(std::function<bool()> /*fn*/);
 TORCH_API void set_fwd_bwd_enabled_val(bool /*val*/);
 
 TORCH_API bool get_cuda_sync_enabled();
-TORCH_API void set_cuda_sync_enabled_fn(std::function<bool()> /*fn*/);
 TORCH_API void set_cuda_sync_enabled_val(bool /*val*/);
-
-// Comms related RecordFunctions will record information about tensor storage
-// locations.
-TORCH_API bool get_record_tensor_addrs_enabled();
-TORCH_API void set_record_tensor_addrs_enabled_fn(std::function<bool()> /*fn*/);
-TORCH_API void set_record_tensor_addrs_enabled_val(bool /*val*/);
 
 } // namespace torch::profiler::impl

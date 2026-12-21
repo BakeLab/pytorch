@@ -31,7 +31,6 @@
 #include <optional>
 #include <c10/util/intrusive_ptr.h>
 
-#include <ATen/core/QuantizerBase.h>
 #include <ATen/core/TensorAccessor.h>
 #include <ATen/StorageUtils.h>
 
@@ -55,12 +54,7 @@ TORCH_API const TensorBase& get_tensor_base(const Tensor& t);
 
 namespace impl {
 inline bool variable_excluded_from_dispatch() {
-#ifdef C10_MOBILE
-  // Please read the comment in `VariableFallbackKernel.cpp` about the background of this change.
-  return true;
-#else
   return c10::impl::tls_local_dispatch_key_set().excluded_.isSupersetOf(c10::autograd_dispatch_keyset);
-#endif
 }
 
 }
@@ -216,19 +210,8 @@ class TORCH_API TensorBase {
     impl_.reset();
   }
 
-#if defined (_MSC_VER)
-  TensorBase& operator=(const TensorBase& x) & {
-    impl_ = x.impl_;
-    return *this;
-  };
-  TensorBase& operator=(TensorBase&& x) & noexcept {
-    impl_ = std::move(x.impl_);
-    return *this;
-  }
-#else
   TensorBase& operator=(const TensorBase& x) & = default;
   TensorBase& operator=(TensorBase&& x) & noexcept = default;
-#endif
 
   // Ban assignment to rvalues, since at::Tensor (weirdly) performs a deep copy here
   TensorBase& operator=(const TensorBase&) && = delete;
@@ -457,48 +440,16 @@ class TORCH_API TensorBase {
     return impl_->is_cuda();
   }
 
-  /// Returns if a `Tensor` has IPU backend.
-  bool is_ipu() const {
-    // NB: this is not a native function to avoid dispatching overhead.
-    return impl_->is_ipu();
-  }
-
   /// Returns if a `Tensor` has XPU backend.
   bool is_xpu() const {
     // NB: this is not a native function to avoid dispatching overhead.
     return impl_->is_xpu();
   }
 
-  /// Returns if a `Tensor` has XLA backend.
-  bool is_xla() const {
-    return impl_->is_xla();
-  }
-
-  /// Returns if a `Tensor` has MTIA backend.
-  bool is_mtia() const {
-    return impl_->is_mtia();
-  }
-
-  /// Returns if a `Tensor` has HPU backend.
-  bool is_hpu() const {
-    return impl_->is_hpu();
-  }
-
-  /// Returns if a `Tensor` has Lazy backend.
-  bool is_lazy() const {
-    return impl_->is_lazy();
-  }
-
   /// Returns if a `Tensor` has HIP backend.
   bool is_hip() const {
     // NB: this is not a native function to avoid dispatching overhead.
     return impl_->is_hip();
-  }
-
-  /// Returns if a `Tensor` has VE backend.
-  bool is_ve() const {
-    // NB: this is not a native function to avoid dispatching overhead.
-    return impl_->is_ve();
   }
 
   /// Returns if a `Tensor` has PrivateUse1 backend.
@@ -531,24 +482,6 @@ class TORCH_API TensorBase {
     return impl_->is_mps();
   }
 
-  /// Returns if a `Tensor` is maia tensor.
-  bool is_maia() const {
-    // NB: this is not a native function to avoid dispatching overhead.
-    return impl_->is_maia();
-  }
-
-  /// Returns if a `Tensor` is vulkan tensor.
-  bool is_vulkan() const {
-    // NB: this is not a native function to avoid dispatching overhead.
-    return impl_->is_vulkan();
-  }
-
-  /// Returns if a `Tensor` is metal tensor.
-  bool is_metal() const {
-    // NB: this is not a native function to avoid dispatching overhead.
-    return impl_->is_metal();
-  }
-
   /// Returns if a `Tensor` has quantized backend.
   bool is_quantized() const {
     // NB: this is not a native function to avoid dispatching overhead.
@@ -577,7 +510,6 @@ class TORCH_API TensorBase {
 
   /// If a tensor is a quantized tensor, returns its quantizer
   /// TODO: it's not in native_functions.yaml yet as it's not exposed to python
-  QuantizerPtr quantizer() const;
 
   /// Returns the `TensorOptions` corresponding to this `Tensor`. Defined in
   /// TensorOptions.h.

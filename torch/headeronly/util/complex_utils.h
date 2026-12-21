@@ -19,7 +19,6 @@ template <typename T>
 struct is_complex<c10::complex<T>> : public std::true_type {};
 
 // Extract double from std::complex<double>; is identity otherwise
-// TODO: Write in more idiomatic C++17
 template <typename T>
 struct scalar_value_type {
   using type = T;
@@ -35,14 +34,19 @@ struct scalar_value_type<c10::complex<T>> {
 
 HIDDEN_NAMESPACE_END(torch, headeronly)
 
+// numeric_limits below is a specialization and fine; isnan is an overload,
+// which [namespace.std]/1 does not allow. It stays for the same reason as the
+// reduced-float math overloads: callers spell std::isnan.
+// NOLINTBEGIN(bugprone-std-namespace-modification)
 namespace std {
 
 template <typename T>
 class numeric_limits<c10::complex<T>> : public numeric_limits<T> {};
 
 template <typename T>
-bool isnan(const c10::complex<T>& v) {
+bool isnan(c10::complex<T> v) {
   return std::isnan(v.real()) || std::isnan(v.imag());
 }
 
+// NOLINTEND(bugprone-std-namespace-modification)
 } // namespace std

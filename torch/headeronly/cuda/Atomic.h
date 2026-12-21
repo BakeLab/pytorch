@@ -1,12 +1,16 @@
 #pragma once
 
+#if defined(USE_ROCM)
+#include <hip/hip_runtime.h>
+#else
 #include <cuda.h>
+#endif
 #include <torch/headeronly/util/BFloat16.h>
 #include <torch/headeronly/util/Half.h>
 #include <torch/headeronly/util/NumericUtils.h>
 #include <torch/headeronly/util/complex.h>
 
-#if !(defined(USE_ROCM) || ((defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 800))))
+#if !defined(USE_ROCM)
 #include <cuda_bf16.h>
 #endif
 
@@ -219,7 +223,7 @@ inline __device__ void gpuAtomicAdd(int64_t* address, int64_t val) {
 }
 
 inline __device__ at::Half gpuAtomicAdd(at::Half* address, at::Half val) {
-#if defined(USE_ROCM) || ((defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 700)))
+#if defined(USE_ROCM)
   return AtomicFPOp<at::Half>()(
       address, val, [](at::Half hsum, at::Half val) { return hsum + val; });
 #else
@@ -230,7 +234,7 @@ inline __device__ at::Half gpuAtomicAdd(at::Half* address, at::Half val) {
 inline __device__ at::BFloat16 gpuAtomicAdd(
     at::BFloat16* address,
     at::BFloat16 val) {
-#if defined(USE_ROCM) || ((defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 800)))
+#if defined(USE_ROCM)
   return AtomicFPOp<at::BFloat16>()(
       address, val, [](at::BFloat16 bsum, at::BFloat16 val) {
         return bsum + val;
@@ -242,24 +246,6 @@ inline __device__ at::BFloat16 gpuAtomicAdd(
   return *reinterpret_cast<c10::BFloat16*>(&r);
 #endif
 }
-
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 600)
-// from CUDA C Programming Guide
-inline __device__ double atomicAdd(double* address, double val)
-#if defined(__clang__) && defined(__CUDA__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wgcc-compat"
-    __attribute__((enable_if(true, "")))
-#pragma GCC diagnostic pop
-#endif
-{
-
-  return AtomicFPOp<double>()(
-      address, val, [](double val, unsigned long long int assumed) {
-        return __double_as_longlong(val + __longlong_as_double(assumed));
-      });
-}
-#endif
 
 inline __device__ double gpuAtomicAdd(double* address, double val) {
   return atomicAdd(address, val);

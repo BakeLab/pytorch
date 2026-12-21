@@ -7,7 +7,7 @@
 #include <ATen/core/symbol.h>
 #include <ATen/core/type_factory.h>
 #include <ATen/core/qualified_name.h>
-#include <c10/util/TypeList.h>
+#include <torch/headeronly/util/TypeList.h>
 #include <c10/util/Exception.h>
 #include <optional>
 #include <c10/core/SymFloat.h>
@@ -231,7 +231,7 @@ struct TORCH_API OptionalType : public UnionType {
   static TypePtr ofTensor();
   //
   // global singleton
-  static TypePtr get(TypePtr inner);
+  static TypePtr get(const TypePtr& inner);
 
  private:
   explicit OptionalType(const TypePtr& contained);
@@ -885,7 +885,7 @@ struct TORCH_API ListType
   // the type List<T>.
   // The extra "identifier" argument is needed because we have multiple container types
   // that all reuse this function (List<T>, array<T, N>, etc.)
-  static TypePtr get(const std::string& identifier, TypePtr inner);
+  static TypePtr get(const std::string& identifier, const TypePtr& inner);
 
   // common cast List[Tensor]
   static ListTypePtr ofTensors();
@@ -919,7 +919,6 @@ struct TORCH_API DictType : public SharedType {
     if (auto dyn = key->castRaw<DynamicType>()) {
       kind = dyn->dynamicKind();
     }
-    C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-enum")
     switch (kind) {
       case TypeKind::AnyType:
       case TypeKind::IntType:
@@ -936,7 +935,6 @@ struct TORCH_API DictType : public SharedType {
             key->str(),
             "', only int, float, complex, Tensor, device and string keys are supported");
     }
-    C10_DIAGNOSTIC_POP()
   }
 
   // aligned with the format in FunctionSchema
@@ -1552,23 +1550,6 @@ struct TORCH_API GeneratorType : public Type {
   GeneratorType() : Type(TypeKind::GeneratorType) {}
 };
 
-struct QuantizerType;
-using QuantizerTypePtr = SingletonTypePtr<QuantizerType>;
-// This type represents a Quantizer
-struct TORCH_API QuantizerType : public Type {
-  bool equals(const Type& rhs) const override {
-    return rhs.kind() == kind();
-  }
-  std::string str() const override {
-    return "Quantizer";
-  }
-  static const TypeKind Kind = TypeKind::QuantizerType;
-  // global singleton
-  static QuantizerTypePtr get();
-
- private:
-  QuantizerType() : Type(TypeKind::QuantizerType) {}
-};
 
 struct QSchemeType;
 using QSchemeTypePtr = SingletonTypePtr<QSchemeType>;

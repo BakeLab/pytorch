@@ -9,7 +9,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from numbers import Number
 from typing import Any, cast, Concatenate, TypeVar, Union
-from typing_extensions import ParamSpec
+from typing import ParamSpec
 
 import torch
 import torch._C as _C
@@ -154,7 +154,7 @@ class Tensor(torch._C.TensorBase):
             if (
                 self.is_sparse
                 or self.device.type
-                in ["lazy", "xla", "mtia", "mps", "maia", "meta", "ipu"]
+                in ["mps", "meta"]
                 or (
                     not torch._C._has_storage(self)
                     and self.device.type == torch._C._get_privateuse1_backend_name()
@@ -325,7 +325,7 @@ class Tensor(torch._C.TensorBase):
             torch.serialization._serialization_tls.materialize_fake_tensors
         )
 
-        if self.device.type in ["xla", "maia", "mtia"] or (
+        if (
             not torch._C._has_storage(self)
             and self.device.type == torch._C._get_privateuse1_backend_name()
         ):
@@ -916,66 +916,6 @@ class Tensor(torch._C.TensorBase):
         else:
             return self.flip(0)
 
-    def norm(
-        self,
-        p: float | str | None = "fro",
-        dim=None,
-        keepdim=False,
-        dtype=None,
-    ):
-        r"""See :func:`torch.linalg.norm`"""
-        if has_torch_function_unary(self):
-            return handle_torch_function(
-                Tensor.norm, (self,), self, p=p, dim=dim, keepdim=keepdim, dtype=dtype
-            )
-        return torch.norm(self, p, dim, keepdim, dtype=dtype)
-
-    def cholesky(self, upper=False):
-        from ._linalg_utils import cholesky
-
-        return cholesky(self, upper=upper)
-
-    def solve(self, other):
-        from torch._linalg_utils import solve
-
-        return solve(self, other)
-
-    def lstsq(self, other):
-        from torch._linalg_utils import lstsq
-
-        return lstsq(self, other)
-
-    def eig(self, eigenvectors=False):
-        from torch._linalg_utils import eig
-
-        return eig(self, eigenvectors=eigenvectors)
-
-    def qr(self, some=True):
-        from torch._linalg_utils import qr
-
-        return qr(self, some=some)
-
-    def symeig(self, eigenvectors=False):
-        from torch._linalg_utils import _symeig
-
-        return _symeig(self, eigenvectors=eigenvectors)
-
-    def lu(self, pivot=True, get_infos=False):
-        r"""See :func:`torch.lu`"""
-        # If get_infos is True, then we don't need to check for errors and vice versa
-        if has_torch_function_unary(self):
-            return handle_torch_function(
-                Tensor.lu, (self,), self, pivot=pivot, get_infos=get_infos
-            )
-
-        LU, pivots, infos = torch._lu_with_info(
-            self, pivot=pivot, check_errors=(not get_infos)
-        )
-        if get_infos:
-            return LU, pivots, infos
-        else:
-            return LU, pivots
-
     def stft(
         self,
         n_fft: int,
@@ -1145,11 +1085,11 @@ class Tensor(torch._C.TensorBase):
         )
 
     @_handle_torch_function_and_wrap_type_error_to_not_implemented
-    def __rsub__(self, other: Union["Tensor", int, float, bool, complex]) -> "Tensor":
+    def __rsub__(self, other: "Tensor" | int | float | bool | complex) -> "Tensor":
         return _C._VariableFunctions.rsub(self, other)
 
     @_handle_torch_function_and_wrap_type_error_to_not_implemented
-    def __rdiv__(self, other: Union["Tensor", int, float, bool, complex]) -> "Tensor":
+    def __rdiv__(self, other: "Tensor" | int | float | bool | complex) -> "Tensor":
         return self.reciprocal() * other
 
     __rtruediv__ = __rdiv__
@@ -1171,7 +1111,7 @@ class Tensor(torch._C.TensorBase):
     )
 
     @_handle_torch_function_and_wrap_type_error_to_not_implemented
-    def __rmod__(self, other: Union["Tensor", int, float, bool, complex]) -> "Tensor":
+    def __rmod__(self, other: "Tensor" | int | float | bool | complex) -> "Tensor":
         return torch.remainder(other, self)
 
     def __format__(self, format_spec):
@@ -1191,28 +1131,28 @@ class Tensor(torch._C.TensorBase):
         return object.__format__(self, format_spec)
 
     @_handle_torch_function_and_wrap_type_error_to_not_implemented
-    def __rpow__(self, other: Union["Tensor", int, float, bool, complex]) -> "Tensor":
+    def __rpow__(self, other: "Tensor" | int | float | bool | complex) -> "Tensor":
         return torch.pow(other, self)
 
     @_handle_torch_function_and_wrap_type_error_to_not_implemented
-    def __floordiv__(self, other: Union["Tensor", int, float, bool]) -> "Tensor":  # type: ignore[override]
+    def __floordiv__(self, other: "Tensor" | int | float | bool) -> "Tensor":  # type: ignore[override]
         # TODO(rec): the superclass says it accepts complex here,
         # but torch.floor_divide says it doesn't.
         return torch.floor_divide(self, other)
 
     @_handle_torch_function_and_wrap_type_error_to_not_implemented
-    def __rfloordiv__(self, other: Union["Tensor", int, float, bool]) -> "Tensor":  # type: ignore[override]
+    def __rfloordiv__(self, other: "Tensor" | int | float | bool) -> "Tensor":  # type: ignore[override]
         return torch.floor_divide(other, self)
 
     @_handle_torch_function_and_wrap_type_error_to_not_implemented
     def __rlshift__(
-        self, other: Union["Tensor", int, float, bool, complex]
+        self, other: "Tensor" | int | float | bool | complex
     ) -> "Tensor":
         return torch.bitwise_left_shift(other, self)
 
     @_handle_torch_function_and_wrap_type_error_to_not_implemented
     def __rrshift__(
-        self, other: Union["Tensor", int, float, bool, complex]
+        self, other: "Tensor" | int | float | bool | complex
     ) -> "Tensor":
         return torch.bitwise_right_shift(other, self)
 
@@ -1229,15 +1169,6 @@ class Tensor(torch._C.TensorBase):
             return handle_torch_function(Tensor.__len__, (self,), self)
         if self.dim() == 0:
             raise TypeError("len() of a 0-d tensor")
-        if torch._C._get_tracing_state():
-            warnings.warn(
-                "Using len to get tensor shape might cause the trace to be incorrect. "
-                "Recommended usage would be tensor.shape[0]. "
-                "Passing a tensor of different shape might lead to errors or silently give "
-                "incorrect results.",
-                category=torch.jit.TracerWarning,
-                stacklevel=2,
-            )
         return self.shape[0]
 
     def __iter__(self):
@@ -1251,15 +1182,6 @@ class Tensor(torch._C.TensorBase):
         # See gh-54457
         if self.dim() == 0:
             raise TypeError("iteration over a 0-d tensor")
-        if torch._C._get_tracing_state():
-            warnings.warn(
-                "Iterating over a tensor might cause the trace to be incorrect. "
-                "Passing a tensor of different shape won't change the number of "
-                "iterations executed (and might lead to errors or silently give "
-                "incorrect results).",
-                category=torch.jit.TracerWarning,
-                stacklevel=2,
-            )
         return iter(self.unbind(0))
 
     def __hash__(self):
@@ -1703,21 +1625,6 @@ class Tensor(torch._C.TensorBase):
             if stream is not None and stream != -1:
                 raise AssertionError("stream should be None on cpu.")
 
-        if self.device.type == "xla":
-            import torch_xla
-            import torch_xla.utils.dlpack as xla_dlpack
-
-            if (
-                len(torch_xla.real_devices()) <= 0
-                or "cuda" not in torch_xla.real_devices()[0].lower()
-            ):
-                raise RuntimeError(
-                    "Can't export to dlpack an XLA tensor that is not on CUDA."
-                )
-
-            # Does not support DLPack 1.0, yet.
-            return xla_dlpack.to_dlpack(self)
-
         if max_version is None or max_version[0] < 1:
             # Fallback to the old, unversioned variant, which has no flags field
             # and therefore cannot represent read-only.
@@ -1753,16 +1660,6 @@ class Tensor(torch._C.TensorBase):
             device_type = DLDeviceType.kDLOneAPI
         elif self.device.type == "privateuse1":
             device_type = DLDeviceType.kDLExtDev
-        elif torch_device_type == "xla":
-            import torch_xla
-
-            if (
-                len(torch_xla.real_devices()) <= 0
-                or "cuda" not in torch_xla.real_devices()[0].lower()
-            ):
-                raise ValueError(f"Unknown device type {torch_device_type} for Dlpack")
-
-            device_type = DLDeviceType.kDLCUDA
         elif torch_device_type == "mps":
             device_type = DLDeviceType.kDLMetal
         else:

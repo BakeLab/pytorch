@@ -1011,7 +1011,7 @@ class CudaReproTests(TestCase):
             rand_strided(sh, st, dt, dev).requires_grad_(rg)
             for (sh, st, dt, dev, rg) in args
         ]
-        with torch.cuda.amp.autocast(enabled=False):
+        with torch.amp.autocast("cuda", enabled=False):
             if not same_two_models(mod, opt_mod, args):
                 raise AssertionError("Dynamo failed")
 
@@ -3298,7 +3298,7 @@ def triton_poi_fused_add_reflection_pad2d_0(in_ptr0, in_ptr1, out_ptr0, xnumel, 
             if mark_dynamic:
                 torch._dynamo.mark_dynamic(inp, 0)
             foo_c = torch.compile(foo)
-            torch.testing.assert_allclose(foo(inp), foo_c(inp))
+            torch.testing.assert_close(foo(inp), foo_c(inp))
 
     @skipCUDAIf(
         not SM90OrLater, "uses bfloat16 atomic add instrs which requires SM >= 90"
@@ -3443,10 +3443,6 @@ def triton_poi_fused_add_reflection_pad2d_0(in_ptr0, in_ptr1, out_ptr0, xnumel, 
         not SM90OrLater and not TEST_WITH_ROCM,
         "requires ROCm or NVIDIA SM90+ bfloat16 atomic add support",
     )
-    @unittest.skipIf(
-        config.is_fbcode(),
-        "fbcode uses its bfloat16 atomic add lowering",
-    )
     def test_index_add_bfloat16_deterministic(self):
         def f(x, idx, src):
             return torch.index_add(x, 1, idx, src)
@@ -3511,7 +3507,6 @@ def triton_poi_fused_add_reflection_pad2d_0(in_ptr0, in_ptr1, out_ptr0, xnumel, 
         self.assertEqual(result, a + b)
         self.assertIn("z0_numel", code)
 
-    @unittest.skipIf(config.is_fbcode(), "Dependence on functorch.einops")
     def test_repeated_masked_load(self):
         counters.clear()
 

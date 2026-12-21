@@ -12,20 +12,13 @@
 #include <ATen/mps/MPSAllocatorInterface.h>
 #include <ATen/mps/MPSProfiler.h>
 #include <ATen/mps/MPSStream.h>
-#include <ATen/native/mps/Copy.h>
-#include <ATen/native/mps/MPSGraphSequoiaOps.h>
 #include <ATen/native/mps/OperationUtils.h>
+#include <MetalPerformanceShadersGraph/MetalPerformanceShadersGraph.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <utility>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
-#include <ATen/ops/empty.h>
 #include <ATen/ops/scalar_tensor.h>
-#endif
 
 #include <c10/util/env.h>
 #include <mach-o/dyld.h>
@@ -383,7 +376,7 @@ static void check_mps_shape(MPSShape* shape) {
   }
 }
 
-bool isTooLargeForMPSGraph(const Tensor& tensor, bool useMPSStridedAPI, bool checkLinearOffset) {
+bool isTooLargeForMPSGraph(const Tensor& tensor, bool useMPSStridedAPI) {
   if ((!tensor.is_contiguous() || tensor.storage_offset()) && useMPSStridedAPI) {
     auto storage_numel = tensor.storage().nbytes() / tensor.element_size() - tensor.storage_offset();
     if (!std::in_range<int32_t>(storage_numel)) {
@@ -489,6 +482,7 @@ Placeholder::Placeholder(MPSGraphTensor* mpsGraphTensor,
   // extract the pointer to MTLBuffer from the Tensor's storage
   id<MTLBuffer> srcBuf = getMTLBufferStorage(src);
 
+  // MPS supports native strides directly in the kernels
   if (!useMPSStridedAPI) {
     if ((!src.is_contiguous() || src.storage_offset()) && gatherTensorData) {
       // Materialize the view; "_tensor" retains it for as long as other ops use it. Carrying src's
@@ -852,7 +846,8 @@ id<MTLLibrary> MetalShaderLibrary::compileLibrary(const std::string& src) {
   MTLCompileOptions* options = compile_options;
   if (!options) {
     options = [[MTLCompileOptions new] autorelease];
-    [options setLanguageVersion:static_cast<MTLLanguageVersion>(metal_language_version())];
+    // Metal-4.0 allows tensor template arguments
+    [options setLanguageVersion:MTLLanguageVersion4_0];
     options.mathMode = fast_math ? MTLMathModeFast : MTLMathModeSafe;
     options.mathFloatingPointFunctions =
         fast_math ? MTLMathFloatingPointFunctionsFast : MTLMathFloatingPointFunctionsPrecise;
@@ -980,12 +975,6 @@ class BundledShaderLibrary : public MetalShaderLibrary {
       const std::vector<std::pair<std::string, bool (*)()>> variantSections = {
 #ifdef CAN_BUILD_METAL_41
           {"metal_41", has_metal_4_1},
-#endif
-#ifdef CAN_BUILD_METAL_4
-          // kernels_40.metallib is built with -mmacos-version-min=26.2 (MPP
-          // cooperative-tensor ABI); every kernel it defines shadows the
-          // metal_basic one when has_mpp() holds.
-          {"metal_40", has_mpp},
 #endif
       };
       for (const auto& [section, isSupported] : variantSections) {

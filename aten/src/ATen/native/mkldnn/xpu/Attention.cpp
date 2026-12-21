@@ -551,5 +551,5 @@ _scaled_dot_product_fused_attention_overrideable_backward_xpu(
       std::move(grad_attn_bias));
 }
 
-REGISTER_XPU_DISPATCH(_fused_sdp_choice_stub, &_fused_sdp_choice_xpu);
+REGISTER_XPU_DISPATCH(_fused_sdp_choice_stub, &_fused_sdp_choice_xpu)
 } // namespace at::native

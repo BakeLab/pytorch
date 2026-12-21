@@ -1,5 +1,4 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/core/List.h>
 #include <ATen/Dispatch.h>
 #include <ATen/Parallel.h>
@@ -8,10 +7,6 @@
 #include <ATen/TensorUtils.h>
 #include <ATen/native/BinaryOps.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_sparse_coo_tensor_unsafe.h>
 #include <ATen/ops/embedding_backward_native.h>
 #include <ATen/ops/embedding_dense_backward.h>
@@ -22,7 +17,6 @@
 #include <ATen/ops/embedding_sparse_backward_native.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 #include <c10/util/irange.h>
 
@@ -190,7 +184,7 @@ Tensor & embedding_renorm_cpu_(
   AT_DISPATCH_INDEX_TYPES(indices.scalar_type(), "embedding_renorm_cpu_", [&]() {
     auto data_ptr = indices_contig.const_data_ptr<index_t>();
     auto sorted_indices = std::vector<index_t>(data_ptr, data_ptr + num_indices);
-    std::sort(sorted_indices.begin(), sorted_indices.end());
+    std::ranges::sort(sorted_indices);
 
     // Note that we cannot use at::parallel_for here because we perform operations on
     // Tensor inside the loop. See github.com/pytorch/pytorch/issues/28370 for more details.

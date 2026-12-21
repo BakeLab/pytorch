@@ -1,23 +1,18 @@
 #include <ATen/DeviceAccelerator.h>
-#include <ATen/native/quantized/cpu/qlinear.h>
 #include <ATen/record_function.h>
 #include <c10/core/DispatchKey.h>
 #include <c10/core/GradMode.h>
 #include <c10/core/Layout.h>
-#include <c10/core/MemoryFormat.h>
 #include <c10/core/ScalarType.h>
 #include <c10/util/Exception.h>
 #include <c10/util/env.h>
 #include <c10/util/irange.h>
-#include <torch/csrc/inductor/aoti_runtime/utils.h>
 #include <torch/csrc/inductor/aoti_torch/c/shim.h>
 #include <torch/csrc/inductor/aoti_torch/mkldnn_tensor.h>
-#include <torch/csrc/inductor/aoti_torch/oss_proxy_executor.h>
 #include <torch/csrc/inductor/aoti_torch/proxy_executor.h>
 #include <torch/csrc/inductor/aoti_torch/utils.h>
 #include <torch/csrc/inductor/inductor_ops.h>
 #include <torch/csrc/jit/serialization/pickle.h>
-#include <torch/csrc/stable/library.h>
 #include <torch/library.h>
 #include <cstdint>
 #include <cstdio>
@@ -29,12 +24,9 @@
 #include <c10/core/Device.h>
 #include <c10/core/DeviceGuard.h>
 #include <c10/core/Stream.h>
-#include <c10/util/FileSystem.h>
+#include <filesystem>
 #include <torch/headeronly/version.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 
 #include <ATen/ops/_addmm_activation.h>
 #include <ATen/ops/_embedding_bag.h>
@@ -43,16 +35,12 @@
 #include <ATen/ops/_scaled_dot_product_efficient_attention.h>
 #include <ATen/ops/_scaled_dot_product_flash_attention.h>
 #include <ATen/ops/_scaled_mm.h>
-#include <ATen/ops/_wrapped_linear_prepack.h>
-#include <ATen/ops/_wrapped_quantized_linear_prepacked.h>
 #include <ATen/ops/addmm.h>
 #include <ATen/ops/aminmax.h>
 #include <ATen/ops/as_strided.h>
 #include <ATen/ops/bmm.h>
 #include <ATen/ops/convolution.h>
 #include <ATen/ops/empty_strided.h>
-#include <ATen/ops/fbgemm_linear_fp16_weight_fp32_activation.h>
-#include <ATen/ops/fbgemm_pack_gemm_matrix_fp16.h>
 #include <ATen/ops/from_blob.h>
 #include <ATen/ops/index_put.h>
 #include <ATen/ops/mm.h>
@@ -62,7 +50,6 @@
 #include <ATen/ops/scatter_reduce.h>
 #include <ATen/ops/view_as_real_ops.h>
 #include <ATen/ops/view_ops.h>
-#endif
 
 using namespace torch::aot_inductor;
 
@@ -583,286 +570,10 @@ AOTITorchError aoti_torch_create_tensor_from_blob_v2(
   });
 }
 
-AOTITorchError aoti_torch__embedding_bag(
-    AtenTensorHandle weight,
-    AtenTensorHandle indices,
-    AtenTensorHandle offsets,
-    int32_t scale_grad_by_freq,
-    int32_t mode,
-    int32_t sparse,
-    AtenTensorHandle per_sample_weights, // optional argument
-    int32_t include_last_offset,
-    int32_t padding_idx,
-    AtenTensorHandle* ret0, // returns new reference
-    AtenTensorHandle* ret1, // returns new reference
-    AtenTensorHandle* ret2, // returns new reference
-    AtenTensorHandle* ret3 // returns new reference
-) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    auto [r0, r1, r2, r3] = at::_embedding_bag(
-        *tensor_handle_to_tensor_pointer(weight),
-        *tensor_handle_to_tensor_pointer(indices),
-        *tensor_handle_to_tensor_pointer(offsets),
-        scale_grad_by_freq,
-        mode,
-        sparse,
-        pointer_to_optional(
-            tensor_handle_to_tensor_pointer(per_sample_weights)),
-        include_last_offset,
-        padding_idx);
-
-    *ret0 = new_tensor_handle(std::move(r0));
-    *ret1 = new_tensor_handle(std::move(r1));
-    *ret2 = new_tensor_handle(std::move(r2));
-    *ret3 = new_tensor_handle(std::move(r3));
-  });
-}
-
-AOTITorchError aoti_torch__fft_c2c(
-    AtenTensorHandle self,
-    const int64_t* dim_ptr,
-    int64_t dim_size,
-    int64_t normalization,
-    int32_t forward,
-    AtenTensorHandle* ret // returns new reference
-) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    auto dim = c10::IntArrayRef(dim_ptr, dim_size);
-    *ret = new_tensor_handle(at::_fft_c2c(
-        *tensor_handle_to_tensor_pointer(self), dim, normalization, forward));
-  });
-}
-
-AOTITorchError aoti_torch__scaled_dot_product_flash_attention_v2(
-    AtenTensorHandle query,
-    AtenTensorHandle key,
-    AtenTensorHandle value,
-    double dropout_p,
-    int is_causal,
-    int return_debug_mask,
-    double* scale, // optional argument
-    AtenTensorHandle* ret0, // returns new reference
-    AtenTensorHandle* ret1, // returns new reference
-    AtenTensorHandle* ret2, // returns new reference
-    AtenTensorHandle* ret3, // returns new reference
-    int64_t* ret4,
-    int64_t* ret5,
-    AtenTensorHandle* ret6, // returns new reference
-    AtenTensorHandle* ret7, // returns new reference
-    AtenTensorHandle* ret8 // returns new reference
-) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* query_tensor = tensor_handle_to_tensor_pointer(query);
-    at::Tensor* key_tensor = tensor_handle_to_tensor_pointer(key);
-    at::Tensor* value_tensor = tensor_handle_to_tensor_pointer(value);
-    auto optional_scale = pointer_to_optional(scale);
-    auto [r0, r1, r2, r3, r4, r5, r6, r7, r8] =
-        at::_scaled_dot_product_flash_attention(
-            *query_tensor,
-            *key_tensor,
-            *value_tensor,
-            dropout_p,
-            is_causal,
-            return_debug_mask,
-            optional_scale);
-
-    *ret0 = new_tensor_handle(std::move(r0));
-    *ret1 = new_tensor_handle(std::move(r1));
-    // ret2 and ret3 may be null
-    if (ret2) {
-      *ret2 = new_tensor_handle(std::move(r2));
-    }
-    if (ret3) {
-      *ret3 = new_tensor_handle(std::move(r3));
-    }
-    *ret4 = r4.expect_int();
-    *ret5 = r5.expect_int();
-    *ret6 = new_tensor_handle(std::move(r6));
-    *ret7 = new_tensor_handle(std::move(r7));
-    *ret8 = new_tensor_handle(std::move(r8));
-  });
-}
-
-AOTITorchError aoti_torch__scaled_dot_product_flash_attention(
-    AtenTensorHandle query,
-    AtenTensorHandle key,
-    AtenTensorHandle value,
-    double dropout_p,
-    bool is_causal,
-    bool return_debug_mask,
-    double scale,
-    AtenTensorHandle* ret0, // returns new reference
-    AtenTensorHandle* ret1, // returns new reference
-    AtenTensorHandle* ret2, // returns new reference
-    AtenTensorHandle* ret3, // returns new reference
-    int64_t* ret4,
-    int64_t* ret5,
-    AtenTensorHandle* ret6, // returns new reference
-    AtenTensorHandle* ret7, // returns new reference
-    AtenTensorHandle* ret8 // returns new reference
-) {
-  return aoti_torch__scaled_dot_product_flash_attention_v2(
-      query,
-      key,
-      value,
-      dropout_p,
-      is_causal,
-      return_debug_mask,
-      &scale,
-      ret0,
-      ret1,
-      ret2,
-      ret3,
-      ret4,
-      ret5,
-      ret6,
-      ret7,
-      ret8);
-}
-
-AOTITorchError aoti_torch__scaled_dot_product_efficient_attention(
-    AtenTensorHandle query,
-    AtenTensorHandle key,
-    AtenTensorHandle value,
-    AtenTensorHandle attn_bias, // optional argument
-    int compute_log_sumexp,
-    double dropout_p,
-    int is_causal,
-    double* scale, // optional argument
-    AtenTensorHandle* ret0, // returns new reference
-    AtenTensorHandle* ret1, // returns new reference
-    AtenTensorHandle* ret2, // returns new reference
-    AtenTensorHandle* ret3 // returns new reference
-) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* query_tensor = tensor_handle_to_tensor_pointer(query);
-    at::Tensor* key_tensor = tensor_handle_to_tensor_pointer(key);
-    at::Tensor* value_tensor = tensor_handle_to_tensor_pointer(value);
-    auto optional_attn_bias =
-        pointer_to_optional(tensor_handle_to_tensor_pointer(attn_bias));
-    auto optional_scale = pointer_to_optional(scale);
-    auto [r0, r1, r2, r3] = at::_scaled_dot_product_efficient_attention(
-        *query_tensor,
-        *key_tensor,
-        *value_tensor,
-        optional_attn_bias,
-        compute_log_sumexp,
-        dropout_p,
-        is_causal,
-        optional_scale);
-    *ret0 = new_tensor_handle(std::move(r0));
-    *ret1 = new_tensor_handle(std::move(r1));
-    *ret2 = new_tensor_handle(std::move(r2));
-    *ret3 = new_tensor_handle(std::move(r3));
-  });
-}
-
-AOTITorchError aoti_torch_convolution(
-    AtenTensorHandle input,
-    AtenTensorHandle weight,
-    AtenTensorHandle bias, // optional argument
-    const int64_t* stride_ptr,
-    int64_t stride_size,
-    const int64_t* padding_ptr,
-    int64_t padding_size,
-    const int64_t* dilation_ptr,
-    int64_t dilation_size,
-    int transposed,
-    const int64_t* output_padding_ptr,
-    int64_t output_padding_size,
-    int64_t groups,
-    AtenTensorHandle* out // returns new reference
-) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* input_tensor = tensor_handle_to_tensor_pointer(input);
-    at::Tensor* weight_tensor = tensor_handle_to_tensor_pointer(weight);
-    at::Tensor* bias_tensor = tensor_handle_to_tensor_pointer(bias);
-    auto optional_bias = pointer_to_optional(bias_tensor);
-    c10::IntArrayRef stride(stride_ptr, stride_size);
-    c10::IntArrayRef padding(padding_ptr, padding_size);
-    c10::IntArrayRef dilation(dilation_ptr, dilation_size);
-    c10::IntArrayRef output_padding(output_padding_ptr, output_padding_size);
-
-    *out = new_tensor_handle(at::convolution(
-        *input_tensor,
-        *weight_tensor,
-        optional_bias,
-        stride,
-        padding,
-        dilation,
-        static_cast<bool>(transposed),
-        output_padding,
-        groups));
-  });
-}
-
 AOTITorchError aoti_torch_new_uninitialized_tensor(AtenTensorHandle* ret) {
   AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
     at::Tensor* out_tensor = new at::Tensor();
     *ret = tensor_pointer_to_tensor_handle(out_tensor);
-  });
-}
-
-AOTITorchError aoti_torch__scaled_mm(
-    AtenTensorHandle self,
-    AtenTensorHandle mat2,
-    AtenTensorHandle bias,
-    int32_t* out_dtype,
-    AtenTensorHandle scale_a,
-    AtenTensorHandle scale_b,
-    AtenTensorHandle scale_result,
-    int8_t use_fast_accum,
-    AtenTensorHandle* ret0,
-    AtenTensorHandle* /*ret1*/) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* self_tensor = tensor_handle_to_tensor_pointer(self);
-    at::Tensor* mat2_tensor = tensor_handle_to_tensor_pointer(mat2);
-    at::Tensor* bias_tensor = tensor_handle_to_tensor_pointer(bias);
-    at::Tensor* scale_a_tensor = tensor_handle_to_tensor_pointer(scale_a);
-    at::Tensor* scale_b_tensor = tensor_handle_to_tensor_pointer(scale_b);
-    at::Tensor* scale_result_tensor =
-        tensor_handle_to_tensor_pointer(scale_result);
-    auto r0 = at::_scaled_mm(
-        *self_tensor,
-        *mat2_tensor,
-        *scale_a_tensor,
-        *scale_b_tensor,
-        pointer_to_optional(bias_tensor),
-        pointer_to_optional(scale_result_tensor),
-        pointer_to_optional<c10::ScalarType>(out_dtype),
-        use_fast_accum);
-    *ret0 = new_tensor_handle(std::move(r0));
-  });
-}
-
-AOTITorchError aoti_torch__scaled_mm_v2(
-    AtenTensorHandle self,
-    AtenTensorHandle mat2,
-    AtenTensorHandle scale_a,
-    AtenTensorHandle scale_b,
-    AtenTensorHandle bias,
-    AtenTensorHandle scale_result,
-    int32_t* out_dtype,
-    int8_t use_fast_accum,
-    AtenTensorHandle* ret0) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* self_tensor = tensor_handle_to_tensor_pointer(self);
-    at::Tensor* mat2_tensor = tensor_handle_to_tensor_pointer(mat2);
-    at::Tensor* bias_tensor = tensor_handle_to_tensor_pointer(bias);
-    at::Tensor* scale_a_tensor = tensor_handle_to_tensor_pointer(scale_a);
-    at::Tensor* scale_b_tensor = tensor_handle_to_tensor_pointer(scale_b);
-    at::Tensor* scale_result_tensor =
-        tensor_handle_to_tensor_pointer(scale_result);
-    auto r0 = at::_scaled_mm(
-        *self_tensor,
-        *mat2_tensor,
-        *scale_a_tensor,
-        *scale_b_tensor,
-        pointer_to_optional(bias_tensor),
-        pointer_to_optional(scale_result_tensor),
-        pointer_to_optional<c10::ScalarType>(out_dtype),
-        use_fast_accum);
-    *ret0 = new_tensor_handle(std::move(r0));
   });
 }
 
@@ -937,37 +648,6 @@ AOTITorchError aoti_torch_clone_preserve_strides(
   });
 }
 
-// TODO: implement a more efficient version instead of calling into aten
-AOTITorchError aoti_torch_addmm_out(
-    AtenTensorHandle out,
-    AtenTensorHandle self,
-    AtenTensorHandle mat1,
-    AtenTensorHandle mat2,
-    float beta,
-    float alpha) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* out_tensor = tensor_handle_to_tensor_pointer(out);
-    at::Tensor* self_tensor = tensor_handle_to_tensor_pointer(self);
-    at::Tensor* mat1_tensor = tensor_handle_to_tensor_pointer(mat1);
-    at::Tensor* mat2_tensor = tensor_handle_to_tensor_pointer(mat2);
-    at::addmm_out(
-        *out_tensor, *self_tensor, *mat1_tensor, *mat2_tensor, beta, alpha);
-  });
-}
-
-// TODO: implement a more efficient version instead of calling into aten
-AOTITorchError aoti_torch_bmm_out(
-    AtenTensorHandle out,
-    AtenTensorHandle self,
-    AtenTensorHandle mat2) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* out_tensor = tensor_handle_to_tensor_pointer(out);
-    at::Tensor* self_tensor = tensor_handle_to_tensor_pointer(self);
-    at::Tensor* mat2_tensor = tensor_handle_to_tensor_pointer(mat2);
-    at::bmm_out(*out_tensor, *self_tensor, *mat2_tensor);
-  });
-}
-
 AOTITorchError aoti_torch_copy_(
     AtenTensorHandle self,
     AtenTensorHandle src,
@@ -1032,104 +712,7 @@ AOTITorchError aoti_torch__mm_plus_mm_out(
   });
 }
 
-AOTITorchError aoti_torch_cpu_wrapped_fbgemm_pack_gemm_matrix_fp16(
-    AtenTensorHandle weight,
-    AtenTensorHandle* out) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* weight_tensor = tensor_handle_to_tensor_pointer(weight);
 
-    *out = new_tensor_handle(at::fbgemm_pack_gemm_matrix_fp16(*weight_tensor));
-  });
-}
-
-AOTITorchError aoti_torch_cpu__wrapped_linear_prepack(
-    AtenTensorHandle weight,
-    AtenTensorHandle weight_scale,
-    AtenTensorHandle weight_zero_point,
-    AtenTensorHandle bias,
-    AtenTensorHandle* out) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* weight_tensor = tensor_handle_to_tensor_pointer(weight);
-    at::Tensor* weight_scale_tensor =
-        tensor_handle_to_tensor_pointer(weight_scale);
-    at::Tensor* weight_zero_point_tensor =
-        tensor_handle_to_tensor_pointer(weight_zero_point);
-    at::Tensor* bias_tensor = tensor_handle_to_tensor_pointer(bias);
-
-    *out = new_tensor_handle(at::_wrapped_linear_prepack(
-        *weight_tensor,
-        *weight_scale_tensor,
-        *weight_zero_point_tensor,
-        *bias_tensor));
-  });
-}
-
-AOTITorchError aoti_torch_cpu_wrapped_fbgemm_linear_fp16_weight(
-    AtenTensorHandle input,
-    AtenTensorHandle weight,
-    AtenTensorHandle bias, // optional argument
-    int64_t /*out_channel*/,
-    AtenTensorHandle* out) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* input_tensor = tensor_handle_to_tensor_pointer(input);
-    at::Tensor* weight_tensor = tensor_handle_to_tensor_pointer(weight);
-    auto optional_bias_tensor =
-        pointer_to_optional(tensor_handle_to_tensor_pointer(bias));
-
-    *out = new_tensor_handle(at::fbgemm_linear_fp16_weight_fp32_activation(
-        *input_tensor, *weight_tensor, optional_bias_tensor));
-  });
-}
-
-AOTITorchError aoti_torch_cpu__wrapped_quantized_linear_prepacked(
-    AtenTensorHandle input,
-    AtenTensorHandle input_scale,
-    AtenTensorHandle input_zero_point,
-    AtenTensorHandle weight,
-    AtenTensorHandle out_scale,
-    AtenTensorHandle out_zeropoint,
-    int64_t out_channel,
-    AtenTensorHandle* out) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* input_tensor = tensor_handle_to_tensor_pointer(input);
-    at::Tensor* input_scale_tensor =
-        tensor_handle_to_tensor_pointer(input_scale);
-    at::Tensor* input_zero_point_tensor =
-        tensor_handle_to_tensor_pointer(input_zero_point);
-    at::Tensor* weight_tensor = tensor_handle_to_tensor_pointer(weight);
-    at::Tensor* out_scale_tensor = tensor_handle_to_tensor_pointer(out_scale);
-    at::Tensor* out_zeropoint_tensor =
-        tensor_handle_to_tensor_pointer(out_zeropoint);
-    *out = new_tensor_handle(at::_wrapped_quantized_linear_prepacked(
-        *input_tensor,
-        *input_scale_tensor,
-        *input_zero_point_tensor,
-        *weight_tensor,
-        *out_scale_tensor,
-        *out_zeropoint_tensor,
-        out_channel));
-  });
-}
-
-AOTITorchError aoti_torch_nonzero(
-    AtenTensorHandle self,
-    AtenTensorHandle* out) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* self_tensor = tensor_handle_to_tensor_pointer(self);
-    *out = new_tensor_handle(at::nonzero(*self_tensor));
-  });
-}
-
-AOTITorchError aoti_torch_repeat_interleave_Tensor(
-    AtenTensorHandle repeats,
-    int64_t* output_size,
-    AtenTensorHandle* out) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* repeats_tensor = tensor_handle_to_tensor_pointer(repeats);
-    *out = new_tensor_handle(at::_ops::repeat_interleave_Tensor::call(
-        *repeats_tensor, pointer_to_optional<c10::SymInt>(output_size)));
-  });
-}
 
 // Function to check existence of inf and NaN
 AOTITorchError aoti_torch_check_inf_and_nan(
@@ -1243,35 +826,12 @@ AOTITorchError aoti_torch_index_put_out(
   });
 }
 
-AOTITorchError aoti_torch_view_as_real(
-    AtenTensorHandle self,
-    AtenTensorHandle* ret // returns new reference
-) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    *ret = new_tensor_handle(
-        at::_ops::view_as_real::call(*tensor_handle_to_tensor_pointer(self)));
-  });
-}
-
-AOTITorchError aoti_torch_view_dtype(
-    AtenTensorHandle self,
-    int32_t dtype,
-    AtenTensorHandle* ret // returns new reference
-) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* self_tensor = tensor_handle_to_tensor_pointer(self);
-    *ret = new_tensor_handle(at::_ops::view_dtype::call(
-        *self_tensor, static_cast<c10::ScalarType>(dtype)));
-  });
-}
-
 void aoti_torch_save_tensor_handle(
     AtenTensorHandle self,
     const char* tensor_name,
     const char* launch_prefix,
     const char* kernel_name) {
   at::Tensor* t = tensor_handle_to_tensor_pointer(self);
-#ifndef C10_MOBILE
   // Save tensor to tmp .pt file for tensors and can be torch.load'ed later.
   // Defaults to <cwd>/tmp/aoti_torch so schedulers that collect a job's working
   // directory pick the dumps up; AOTI_TORCH_SAVE_DIR writes them elsewhere.
@@ -1280,15 +840,15 @@ void aoti_torch_save_tensor_handle(
   const std::optional<std::string> save_dir_env =
       c10::utils::get_env("AOTI_TORCH_SAVE_DIR");
   auto tmp_folder = (save_dir_env.has_value() && !save_dir_env->empty())
-      ? c10::filesystem::path(*save_dir_env)
-      : c10::filesystem::current_path() / "tmp" / "aoti_torch";
-  if (!c10::filesystem::exists(tmp_folder)) {
+      ? std::filesystem::path(*save_dir_env)
+      : std::filesystem::current_path() / "tmp" / "aoti_torch";
+  if (!std::filesystem::exists(tmp_folder)) {
     std::cout
         << "aoti_torch_save_tensor_handle: Path does not exist, creating it..."
         << tmp_folder << '\n';
 
     std::error_code ec{};
-    if (!c10::filesystem::create_directories(tmp_folder, ec)) {
+    if (!std::filesystem::create_directories(tmp_folder, ec)) {
       std::cout << "aoti_torch_save_tensor_handle: Error creating directory: "
                 << tmp_folder << " error:" << ec.message() << '\n';
       return;
@@ -1309,7 +869,6 @@ void aoti_torch_save_tensor_handle(
 
   std::cout << "aoti_torch_save_tensor_handle: Saved tensor to "
             << tensor_filepath_to_save << '\n';
-#endif // !defined(C10_MOBILE)
 }
 
 void aoti_torch_print_tensor_handle(AtenTensorHandle self, const char* msg) {
@@ -1334,11 +893,11 @@ void aoti_torch_print_tensor_handle(AtenTensorHandle self, const char* msg) {
   // Print dtypes and for float types, print exact precision
   auto scalarType = t->scalar_type();
   if (scalarType == at::ScalarType::Float) {
-    std::cout << "Dtype: float32" << std::endl;
+    std::cout << "Dtype: float32\n";
   } else if (scalarType == at::ScalarType::Half) {
-    std::cout << "Dtype: float16" << std::endl;
+    std::cout << "Dtype: float16\n";
   } else if (scalarType == at::ScalarType::BFloat16) {
-    std::cout << "Dtype: bfloat16" << std::endl;
+    std::cout << "Dtype: bfloat16\n";
   } else {
     std::cout << "Dtype: " << t->dtype() << '\n';
   }
@@ -1428,7 +987,7 @@ void aoti_torch_warn(
     uint32_t line,
     const char* msg) {
   ::c10::warn(
-      ::c10::Warning(::c10::UserWarning(), {func, file, line}, msg, false));
+      ::c10::Warning(::c10::UserWarning(), func, file, line, msg, false));
 }
 
 AOTITorchError aoti_torch__alloc_from_pool(

@@ -1,9 +1,7 @@
 #include <pybind11/pybind11.h>
 #include <torch/csrc/Device.h>
 #include <torch/csrc/Stream.h>
-#include <torch/csrc/THP.h>
 #include <torch/csrc/cuda/Event.h>
-#include <torch/csrc/utils/pybind.h>
 #include <torch/csrc/utils/pycfunction_helpers.h>
 #include <torch/csrc/utils/python_arg_parser.h>
 
@@ -214,7 +212,7 @@ static PyMethodDef THCPEvent_methods[] = {
     {(char*)"ipc_handle", THCPEvent_ipc_handle, METH_NOARGS, nullptr},
     {nullptr}};
 
-PyTypeObject THCPEventType = {
+static PyTypeObject THCPEventType = {
     PyVarObject_HEAD_INIT(nullptr, 0)
     "torch._C._CudaEventBase", /* tp_name */
     sizeof(THCPEvent), /* tp_basicsize */

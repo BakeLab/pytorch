@@ -1,6 +1,7 @@
 #include <ATen/TensorUtils.h>
 #include <c10/util/accumulate.h>
 
+#include <algorithm>
 #include <ostream>
 #include <sstream>
 
@@ -116,10 +117,6 @@ void checkSameSize(CheckedFrom c, const TensorArg& t1, const TensorArg& t2) {
     " (while checking arguments for ", c, ")");
 }
 
-void checkAllSameSize(CheckedFrom c, ArrayRef<TensorArg> tensors) {
-  checkAllSame(c, tensors, checkSameSize);
-}
-
 void checkNumel(CheckedFrom c, const TensorGeometryArg& t, int64_t numel) {
   TORCH_CHECK(
     t->numel() == numel,
@@ -135,10 +132,6 @@ void checkSameNumel(CheckedFrom c, const TensorArg& t1, const TensorArg& t2) {
     " to have same number of elements as tensor for ", t2, "; but ",
     t1->numel(), " does not equal ", t2->numel(),
     " (while checking arguments for ", c, ")");
-}
-
-void checkAllSameNumel(CheckedFrom c, ArrayRef<TensorArg> tensors) {
-  checkAllSame(c, tensors, checkSameNumel);
 }
 
 void checkSameGPU(CheckedFrom c, const TensorArg& t1, const TensorArg& t2) {
@@ -183,7 +176,7 @@ void checkScalarType(CheckedFrom c, const TensorArg& t, ScalarType ty) {
 
 void checkScalarTypes(CheckedFrom c, const TensorArg& t,
                       at::ArrayRef<ScalarType> l) {
-    if (std::find(l.begin(), l.end(), t->scalar_type()) == l.end()) {
+    if (std::ranges::find(l, t->scalar_type()) == l.end()) {
       std::ostringstream oss;
       oss << "Expected tensor for " << t << " to have one of the following "
           << "scalar types: ";

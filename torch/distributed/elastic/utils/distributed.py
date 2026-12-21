@@ -7,7 +7,6 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 import datetime
-import os
 import socket
 from contextlib import closing
 
@@ -38,11 +37,9 @@ def create_c10d_store(
 ):
     if use_libuv is not None:
         logger.warning(
-            "argument use_libuv is deprecated and ignored. TCPStore always uses libuv."
+            "argument use_libuv is deprecated and ignored; TCPStore only has "
+            "the libuv backend."
         )
-
-    # USE_LIBUV=0 is deprecated and ignored; TCPStore warns.
-    use_libuv = os.environ.get("USE_LIBUV", "1") == "1"
 
     if server_port == -1 and world_size > 1:
         raise ValueError(
@@ -80,7 +77,6 @@ def create_c10d_store(
                 is_master=is_server,
                 timeout=datetime.timedelta(seconds=timeout),
                 wait_for_workers=wait_for_workers,
-                use_libuv=use_libuv,
             )
             # skips full rank check when we don't have to wait for all workers
             if wait_for_workers:

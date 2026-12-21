@@ -11,10 +11,6 @@
 #include <torch/library.h>
 #include <ATen/cuda/CUDAGraphsUtils.cuh>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_cudnn_init_dropout_state.h>
 #include <ATen/ops/_cudnn_init_dropout_state_native.h>
 #include <ATen/ops/_cudnn_rnn.h>
@@ -24,7 +20,6 @@
 #include <ATen/ops/empty.h>
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/zeros_like.h>
-#endif
 
 #if !AT_CUDNN_ENABLED()
 
@@ -1122,19 +1117,7 @@ inline bool use_persist_device_heuristics(
     const TensorDescriptorListParams& tensors) {
   auto bsize = tensors.mini_batch;
   cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
-  if (prop->major == 7) {
-    if (prop->minor == 5) {
-      // Excludes Turing from using persistent rnn.
-      return false;
-    } else {
-      // technically, batch size should be multiple of 8, but there are quite a
-      // few multiple-of-8 batchsizes that give bad perf, weed them out
-      return ((bsize % 16 == 0 && bsize != 80 && bsize != 112) || bsize == 8) &&
-          ((tensors.seq_length >= 40 && bsize <= 128) ||
-           (tensors.seq_length >= 20 && bsize <= 96) ||
-           (tensors.seq_length >= 10 && bsize <= 32));
-    }
-  } else if (prop->major >= 8 && prop->multiProcessorCount >= 98) {
+  if (prop->major >= 8 && prop->multiProcessorCount >= 98) {
     // SM count check excludes A30 (similar issue to A40)
     if (prop->minor == 6) {
       // Excludes sm_86 GPU devices from using persistent rnn.
@@ -1169,10 +1152,6 @@ inline bool use_rnn_persist_small_h(
     const RNNDescriptorParams& rnn,
     const TensorDescriptorListParams& tensors,
     bool forward) {
-  cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
-  if (prop->major < 6)
-    return false;
-
   if (forward) {
     if (rnn.mode == CUDNN_RNN_RELU || rnn.mode == CUDNN_RNN_TANH) {
       return rnn.hidden_size <= 384;
@@ -1820,9 +1799,8 @@ std::tuple<Tensor, Tensor, Tensor> _cudnn_rnn_backward_input(
 
   auto x = input.contiguous();
   auto dy = grad_output.contiguous();
-  auto y = output.contiguous();
-  auto w = weight_buf;
-  auto dx = at::empty(
+  auto y = output;
+   auto dx = at::empty(
       input.sizes(), input.options()); // TODO: more compact way of saying this
   auto dhy = grad_hy.contiguous().view(hidden_size);
   auto dcy =
@@ -2412,7 +2390,7 @@ struct DropoutState {
 // clear_dropout_state() (exposed as torch._C._cudnn_clear_dropout_state()).
 std::vector<DropoutState>& dropout_state_cache() {
   static std::vector<DropoutState> cache{
-      static_cast<size_t>(cuda::getNumGPUs())};
+      static_cast<size_t>(cuda::device_count())};
   return cache;
 }
 
@@ -2512,7 +2490,7 @@ Tensor try_get_weight_buf(
 #endif
 
   // Try to get parameter storage
-  auto param_storage = any_param.storage();
+  const auto& param_storage = any_param.storage();
   auto weight_buf = at::empty({0}, any_param.options()).set_(param_storage);
   if (weight_buf.size(0) < num_params) {
     return {};

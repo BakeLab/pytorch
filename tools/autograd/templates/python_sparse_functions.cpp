@@ -1,22 +1,16 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 // ${generated_comment}
 
-#include "torch/csrc/Device.h"
 #include "torch/csrc/DynamicTypes.h"
 #include "torch/csrc/Exceptions.h"
 #include "torch/csrc/autograd/python_sparse_functions.h"
 #include "torch/csrc/autograd/python_variable.h"
 #include "torch/csrc/autograd/utils/wrap_outputs.h"
-#include "torch/csrc/autograd/utils/python_arg_parsing.h"
 #include "torch/csrc/utils/pycfunction_helpers.h"
 #include "torch/csrc/utils/python_arg_parser.h"
 #include "torch/csrc/utils/structseq.h"
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 $ops_headers
-#endif
 
 using at::Tensor;
 using at::Scalar;
@@ -36,7 +30,7 @@ ${py_forwards}
 
 static PyMethodDef sparse_functions[] = {
   ${py_method_defs}
-  {NULL}
+  {}
 };
 
 static PyObject* THPSparseVariableFunctionsModule = NULL;
@@ -47,7 +41,11 @@ void initSparseFunctions(PyObject* module) {
      "torch._C._sparse",
      NULL,
      -1,
-     sparse_functions
+     sparse_functions,
+     nullptr, /* m_slots */
+     nullptr, /* m_traverse */
+     nullptr, /* m_clear */
+     nullptr  /* m_free */
   };
   PyObject* sparse = PyModule_Create(&def);
   THPSparseVariableFunctionsModule = sparse;

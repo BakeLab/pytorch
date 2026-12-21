@@ -28,16 +28,7 @@ namespace detail {
 
 template <typename T>
 inline constexpr std::string_view fully_qualified_type_name_impl() {
-#if defined(_MSC_VER) && !defined(__clang__)
-  constexpr std::string_view fun_sig = __FUNCSIG__;
-  constexpr std::string_view prefix =
-      "c10::util::detail::fully_qualified_type_name_impl<";
-#if defined(__NVCC__)
-  constexpr std::string_view suffix = ">()";
-#else
-  constexpr std::string_view suffix = ">(void)";
-#endif
-#elif defined(__clang__) || defined(__GNUC__)
+#if defined(__clang__) || defined(__GNUC__)
   constexpr std::string_view fun_sig = __PRETTY_FUNCTION__;
   // Clang uses [T = ...], while GCC and NVCC use [with T = ...].
   constexpr std::string_view prefix = "T = ";
@@ -71,9 +62,7 @@ inline constexpr uint64_t type_index_impl() {
 // of this function, including its template parameter, i.e. including the
 // type we want an id for. We use this name and run crc64 on it to get a type
 // id.
-#if defined(_MSC_VER) && !defined(__clang__)
-  return crc64(__FUNCSIG__, sizeof(__FUNCSIG__)).checksum();
-#elif defined(__clang__)
+#if defined(__clang__)
   return crc64(__PRETTY_FUNCTION__, sizeof(__PRETTY_FUNCTION__)).checksum();
 #elif defined(__GNUC__)
   return crc64(__PRETTY_FUNCTION__, sizeof(__PRETTY_FUNCTION__)).checksum();

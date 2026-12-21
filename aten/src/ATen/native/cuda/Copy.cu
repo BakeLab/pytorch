@@ -6,26 +6,19 @@
 #include <ATen/core/Tensor.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/cuda/CUDAEvent.h>
-#include <ATen/cuda/CachingHostAllocator.h>
+#include <ATen/core/CachingHostAllocator.h>
 #include <ATen/cuda/PeerToPeerAccess.h>
 #include <ATen/native/Copy.h>
 #include <ATen/native/TensorIterator.h>
 #include <ATen/native/cuda/Loops.cuh>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/empty_like.h>
-#endif
 
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/cuda/CUDAStream.h>
 #include <ATen/cuda/CUDAGraphsUtils.cuh>
 
-#if defined(CUDA_VERSION) && CUDA_VERSION >= 13000
 #include <cuda_fp8.h>
-#include <limits>
-#endif
 
 namespace at::native {
 
@@ -55,7 +48,7 @@ void converting_copy_kernel_cuda(TensorIteratorBase &iter) {
 template <typename SrcT>
 struct ConvertToFloat8E4M3fnOp {
   __device__ __forceinline__ Float8_e4m3fn operator()(SrcT value) const {
-#if defined(CUDA_VERSION) && CUDA_VERSION >= 13000 && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     __nv_fp8_storage_t x;
     if constexpr (std::is_same_v<SrcT, float>) {
       x = __nv_cvt_float_to_fp8(value, __NV_SATFINITE, __NV_E4M3);
@@ -77,7 +70,7 @@ struct ConvertToFloat8E4M3fnOp {
 // to work around the ptxas subnormal codegen bug.
 struct ConvertFloatToFloat8E5M2Op {
   __device__ __forceinline__ Float8_e5m2 operator()(float value) const {
-#if defined(CUDA_VERSION) && CUDA_VERSION >= 13020 && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
     auto x = __nv_cvt_float_to_fp8(value, __NV_NOSAT, __NV_E5M2);
     return Float8_e5m2(x, Float8_e5m2::from_bits());
 #else
@@ -189,11 +182,7 @@ void float8_copy_kernel_cuda(TensorIteratorBase &iter) {
 // kernels for equivalent bit lengths
 void direct_copy_kernel_cuda(TensorIteratorBase &iter) {
   ScalarType dtype = iter.dtype(0);
-  if (isQIntType(dtype)) {
-    AT_DISPATCH_QINT_TYPES(dtype, "copy_", [&] {
-      gpu_kernel(iter, [] GPU_LAMBDA(scalar_t x) { return x; });
-    });
-  } else if (isFloat8Type(dtype)) {
+  if (isFloat8Type(dtype)) {
      float8_copy_kernel_cuda(iter);
   } else if (iter.dtype(1) == kFloat && (dtype == kBFloat16 || dtype == kHalf)) {
      if (dtype == kBFloat16) {
@@ -238,7 +227,7 @@ void direct_copy_kernel_cuda(TensorIteratorBase &iter) {
 
 void neg_conj_kernel_cuda(TensorIteratorBase &iter) {
   AT_DISPATCH_COMPLEX_TYPES(iter.common_dtype(), "neg_conj_cuda", [&] {
-    gpu_kernel(iter, [] GPU_LAMBDA(scalar_t x) { return -std::conj(x); });
+    gpu_kernel(iter, [] GPU_LAMBDA(scalar_t x) { return -::conj(x); });
   });
 }
 
@@ -610,7 +599,7 @@ bool maybe_strided_chunk_copy(TensorIteratorBase& iter) {
 } // namespace
 
 // device-to-device copy, does type conversion
-void copy_device_to_device(TensorIterator& iter,
+static void copy_device_to_device(TensorIterator& iter,
                            bool non_blocking,
                            bool p2p_enabled) {
   int64_t numel = iter.numel();

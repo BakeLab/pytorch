@@ -32,17 +32,7 @@ class ReduceAdd {
  public:
   template <typename scalar_t>
   constexpr C10_DEVICE void operator() (scalar_t* self_data_start, int64_t index, int64_t numel, const scalar_t * src_data) const {
-#if defined(USE_ROCM)
-    // TODO: this check is too coarse, revisit, we should only be checking for
-    //       the availability of the builtins required by the implementation, at
-    //       most.
-    if (__builtin_amdgcn_processor_is("gfx942") ||
-        __builtin_amdgcn_processor_is("gfx950"))
-      return opportunistic_fastAtomicAdd(self_data_start, index, numel, *src_data);
     fastAtomicAdd(self_data_start, index, numel, *src_data, true);
-  #else
-    fastAtomicAdd(self_data_start, index, numel, *src_data, true);
-  #endif
   }
 };
 static ReduceAdd reduce_add;
@@ -95,7 +85,7 @@ template <int N> struct alignas(N) OpaqueType { char data[N]; };
 // essentially rewritten related to legacy::launch_kernel parts
 template <int nt, int vt, typename func_t>
 C10_LAUNCH_BOUNDS_2(nt, vt)
-__global__ void _scatter_gather_elementwise_kernel(int N, func_t f) {
+static __global__ void _scatter_gather_elementwise_kernel(int N, func_t f) {
   constexpr int nv = nt * vt;
   int idx = nv * blockIdx.x + threadIdx.x;
 
@@ -189,7 +179,6 @@ struct _cuda_scatter_gather_internal_kernel {
         auto self_stride_bytes = index_stride * element_size;
         auto src_stride_bytes = iter.strides(1)[1];
         if (iter.numel() == 0) return;
-#if defined(CUDA_VERSION) && CUDA_VERSION >= 12080
         if (at::cuda::getCurrentDeviceProperties()->major >= 9) {
           at::native::tma_scatter_kernel_launch<at::native::ScatterAddOp, scalar_t, index_t>(
               reinterpret_cast<scalar_t*>(self_ptr),
@@ -199,7 +188,6 @@ struct _cuda_scatter_gather_internal_kernel {
               self_stride_bytes, src_stride_bytes);
           return;
         }
-#endif
         at::native::vectorized_scatter_kernel_launch<
             at::native::ScatterAddOp, alignment, scalar_t, index_t>(
             reinterpret_cast<scalar_t*>(self_ptr),
@@ -211,7 +199,7 @@ struct _cuda_scatter_gather_internal_kernel {
       }
     }
 #endif
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 11000
+#if !defined(USE_ROCM)
     if constexpr (is_scatter_like &&
         (std::is_same_v<func_t, ReduceMinimum> ||
          std::is_same_v<func_t, ReduceMaximum>) &&
@@ -227,7 +215,6 @@ struct _cuda_scatter_gather_internal_kernel {
         auto src_stride_bytes = iter.strides(1)[1];
         auto ind_dim_size = index_size;
         if (iter.numel() == 0) return;
-#if defined(CUDA_VERSION) && CUDA_VERSION >= 12080
         if (at::cuda::getCurrentDeviceProperties()->major >= 9) {
           if constexpr (std::is_same_v<func_t, ReduceMaximum>) {
             at::native::tma_scatter_kernel_launch<at::native::ScatterMaxOp, scalar_t, index_t>(
@@ -246,7 +233,6 @@ struct _cuda_scatter_gather_internal_kernel {
           }
           return;
         }
-#endif
         if constexpr (std::is_same_v<func_t, ReduceMaximum>) {
           at::native::vectorized_scatter_kernel_launch<at::native::ScatterMaxOp, alignment, scalar_t, index_t>(
               reinterpret_cast<scalar_t*>(self_ptr),
@@ -390,41 +376,26 @@ struct cuda_scatter_gather_base_kernel {
     auto index_size = is_scatter_like ? self_dim_size : src_dim_size;
     auto index_stride = is_scatter_like ? self_dim_stride : src_dim_stride;
 
-    if (self.is_quantized()) {
-      TORCH_CHECK(
-          self.qscheme() == kPerTensorAffine,
-          "Only per_tensor quantized quantized tensors are supported by gather.")
-      AT_DISPATCH_QINT_TYPES(iter.dtype(), "gather_quant_cuda", [&] {
-        using dtype = std::conditional_t<cast_to_opaque,
-            OpaqueType<sizeof(scalar_t)>, scalar_t>;
-        AT_DISPATCH_INDEX_TYPES(index.scalar_type(), "cuda_scatter_gather_base_kernel_func", [&] () {
-          _cuda_scatter_gather_internal_kernel<is_scatter_like, dtype, index_t>()(
-            iter, index_size, index_stride, self.numel(), f
-          );
-        });
-      });
-    } else {
-      AT_DISPATCH_V2(
-          iter.dtype(),
-          "gather_cuda",
-          AT_WRAP([&] {
-            using dtype = std::conditional_t<cast_to_opaque,
-                OpaqueType<sizeof(scalar_t)>, scalar_t>;
-            AT_DISPATCH_INDEX_TYPES(index.scalar_type(), "cuda_scatter_gather_base_kernel_func", [&] () {
-              _cuda_scatter_gather_internal_kernel<is_scatter_like, dtype, index_t>()(
-                iter, index_size, index_stride, self.numel(), f
-              );
-            });
-          }),
-          AT_EXPAND(AT_ALL_TYPES_AND_COMPLEX),
-          AT_EXPAND(AT_BAREBONES_UNSIGNED_TYPES),
-          AT_EXPAND(AT_FLOAT8_TYPES),
-          kComplexHalf,
-          kBComplex32,
-          kHalf,
-          kBool,
-          kBFloat16);
-    }
+    AT_DISPATCH_V2(
+        iter.dtype(),
+        "gather_cuda",
+        AT_WRAP([&] {
+          using dtype = std::conditional_t<cast_to_opaque,
+              OpaqueType<sizeof(scalar_t)>, scalar_t>;
+          AT_DISPATCH_INDEX_TYPES(index.scalar_type(), "cuda_scatter_gather_base_kernel_func", [&] () {
+            _cuda_scatter_gather_internal_kernel<is_scatter_like, dtype, index_t>()(
+              iter, index_size, index_stride, self.numel(), f
+            );
+          });
+        }),
+        AT_EXPAND(AT_ALL_TYPES_AND_COMPLEX),
+        AT_EXPAND(AT_BAREBONES_UNSIGNED_TYPES),
+        AT_EXPAND(AT_FLOAT8_TYPES),
+        kComplexHalf,
+        kBComplex32,
+        kHalf,
+        kBool,
+        kBFloat16);
   }
 
   template <typename func_t>
@@ -668,13 +639,13 @@ struct cuda_scatter_fill_base_kernel {
   }
 }; // struct cuda_scatter_fill_base_kernel
 
-void gather_cuda_kernel(const Tensor& result, const Tensor& self, int64_t dim, const Tensor& index) {
+static void gather_cuda_kernel(const Tensor& result, const Tensor& self, int64_t dim, const Tensor& index) {
   cuda_scatter_gather_base_kernel</*is_scatter_like=*/false>()(
     result, dim, index, self,
     "gather_out_cuda", tensor_assign);
 }
 
-void scatter_cuda_kernel(const Tensor& self, int64_t dim, const Tensor& index, const Tensor& src) {
+static void scatter_cuda_kernel(const Tensor& self, int64_t dim, const Tensor& index, const Tensor& src) {
   // When indices are not unique, the behavior is non-deterministic
   globalContext().alertNotDeterministic("scatter_cuda_");
   cuda_scatter_gather_base_kernel<>()(
@@ -682,19 +653,19 @@ void scatter_cuda_kernel(const Tensor& self, int64_t dim, const Tensor& index, c
     "scatter_cuda_", tensor_assign);
 }
 
-void scatter_fill_cuda_kernel(const Tensor& self, int64_t dim, const Tensor& index, const Scalar& src) {
+static void scatter_fill_cuda_kernel(const Tensor& self, int64_t dim, const Tensor& index, const Scalar& src) {
   cuda_scatter_fill_base_kernel<>()(
     self, dim, index, src,
     "scatter_fill_cuda_", tensor_assign);
 }
 
-void scatter_add_cuda_kernel(const Tensor& self, int64_t dim, const Tensor& index, const Tensor& src) {
+static void scatter_add_cuda_kernel(const Tensor& self, int64_t dim, const Tensor& index, const Tensor& src) {
   cuda_scatter_gather_base_kernel</*is_scatter_like=*/true, /*cast_to_opaque=*/false>()(
     self, dim, index, src,
     "scatter_add_cuda_", reduce_add);
 }
 
-void scatter_reduce_cuda_kernel(const Tensor& self, const int64_t dim, const Tensor& index,
+static void scatter_reduce_cuda_kernel(const Tensor& self, const int64_t dim, const Tensor& index,
                                const Tensor& src, const ReductionType& reduce) {
   // See Note [Writing Nondeterministic Operations]
   // Nondeterministic because of atomicAdd/AtomicMul usage
@@ -713,7 +684,7 @@ void scatter_reduce_cuda_kernel(const Tensor& self, const int64_t dim, const Ten
   }
 }
 
-void scatter_reduce_two_cuda_kernel(const Tensor& self, const int64_t dim, const Tensor& index,
+static void scatter_reduce_two_cuda_kernel(const Tensor& self, const int64_t dim, const Tensor& index,
                                     const Tensor& src, const ReductionType& reduce) {
   switch (reduce) {
   case ReductionType::SUM :
@@ -740,7 +711,7 @@ void scatter_reduce_two_cuda_kernel(const Tensor& self, const int64_t dim, const
   }
 }
 
-void scatter_scalar_reduce_cuda_kernel(const Tensor& self, const int64_t dim, const Tensor& index,
+static void scatter_scalar_reduce_cuda_kernel(const Tensor& self, const int64_t dim, const Tensor& index,
                                const Scalar& value, const ReductionType& reduce) {
   switch (reduce) {
   case ReductionType::SUM :

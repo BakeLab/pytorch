@@ -4,7 +4,6 @@
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/util/Exception.h>
 #include <torch/csrc/cuda/memory_snapshot.h>
-#include <torch/csrc/jit/runtime/interpreter.h>
 #include <torch/csrc/jit/serialization/pickler.h>
 #include <torch/csrc/profiler/combined_traceback.h>
 
@@ -243,7 +242,7 @@ static void checkOptionIn(
     std::initializer_list<std::string> valid,
     const char* error) {
   TORCH_CHECK(
-      valid.end() != std::find(valid.begin(), valid.end(), option), error);
+      valid.end() != std::ranges::find(valid, option), error);
 }
 
 void _record_memory_history(

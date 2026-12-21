@@ -53,6 +53,7 @@ DynamicLayer::DynamicLayer(
       // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
       interpreter_ = Interpreter::Functionalize(layerId, functionalize_add_back_views.value());
       break;
+    case TransformType::Torch:
     default:
       TORCH_INTERNAL_ASSERT(false);
   }
@@ -209,10 +210,6 @@ struct SaveLocalDispatchKeySet {
 
 const std::vector<DynamicLayer>& getDynamicLayerStack() {
   return dynamicLayerStackAccessor();
-}
-
-void setDynamicLayerStack(const std::vector<DynamicLayer>& stack) {
-  dynamicLayerStackAccessor() = stack;
 }
 
 DynamicLayer popDynamicLayer() {

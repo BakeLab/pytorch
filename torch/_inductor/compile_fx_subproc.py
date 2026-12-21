@@ -3,8 +3,7 @@ from __future__ import annotations
 import atexit
 import functools
 import os
-from typing import final, TYPE_CHECKING
-from typing_extensions import override
+from typing import final, override, TYPE_CHECKING
 
 import torch._inductor.async_compile
 import torch.fx

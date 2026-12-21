@@ -1,5 +1,4 @@
 #include <gtest/gtest.h>
-#include <iostream>
 #include <memory>
 
 #include <c10/util/Exception.h>
@@ -11,9 +10,7 @@ namespace c10_test {
 
 class Foo {
  public:
-  explicit Foo(int x) {
-    // LOG(INFO) << "Foo " << x;
-  }
+  explicit Foo(int /*x*/) {}
   virtual ~Foo() = default;
 };
 

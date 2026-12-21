@@ -1,13 +1,16 @@
 #pragma once
 
 #include <cublas_v2.h>
+#if defined(USE_ROCM)
+#undef __noinline__
+#endif
 #include <cusparse.h>
 #include <c10/macros/Export.h>
 
-#if !defined(USE_ROCM)
-#include <cusolver_common.h>
-#else
+#if defined(USE_ROCM) || defined(__HIP_PLATFORM_AMD__)
 #include <hipsolver/hipsolver.h>
+#else
+#include <cusolver_common.h>
 #endif
 
 #if defined(USE_CUDSS)
@@ -36,7 +39,7 @@ class CuDNNError : public c10::Error {
     }                                                                                           \
   } while (0)                                                                                   \
 
-#define AT_CUDNN_CHECK_WITH_SHAPES(EXPR, ...) AT_CUDNN_CHECK(EXPR, "\n", ##__VA_ARGS__)
+#define AT_CUDNN_CHECK_WITH_SHAPES(EXPR, ...) AT_CUDNN_CHECK(EXPR, "\n" __VA_OPT__(,) __VA_ARGS__)
 
 // See Note [CHECK macro]
 #define AT_CUDNN_CHECK(EXPR, ...)                                                               \
@@ -47,10 +50,10 @@ class CuDNNError : public c10::Error {
         TORCH_CHECK_WITH(CuDNNError, false,                                                     \
             "cuDNN error: ",                                                                    \
             cudnnGetErrorString(status),                                                        \
-            ". This error may appear if you passed in a non-contiguous input.", ##__VA_ARGS__); \
+            ". This error may appear if you passed in a non-contiguous input." __VA_OPT__(,) __VA_ARGS__); \
       } else {                                                                                  \
         TORCH_CHECK_WITH(CuDNNError, false,                                                     \
-            "cuDNN error: ", cudnnGetErrorString(status), ##__VA_ARGS__);                       \
+            "cuDNN error: ", cudnnGetErrorString(status) __VA_OPT__(,) __VA_ARGS__);                       \
       }                                                                                         \
     }                                                                                           \
   } while (0)
@@ -105,7 +108,7 @@ C10_EXPORT const char* cudssGetErrorMessage(cudssStatus_t error);
 #endif
 
 namespace at::cuda::solver {
-#if !defined(USE_ROCM)
+#if !defined(USE_ROCM) && !defined(__HIP_PLATFORM_AMD__)
 
 C10_EXPORT const char* cusolverGetErrorMessage(cusolverStatus_t status);
 
@@ -137,7 +140,7 @@ constexpr const char* _cusolver_backend_suggestion =            \
     }                                                                   \
   } while (0)
 
-#else // defined(USE_ROCM)
+#else
 
 C10_EXPORT const char* hipsolverGetErrorMessage(hipsolverStatus_t status);
 
@@ -177,7 +180,7 @@ constexpr const char* _hipsolver_backend_suggestion =           \
 // This is here instead of in c10 because NVRTC is loaded dynamically via a stub
 // in ATen, and we need to use its nvrtcGetErrorString.
 // See NOTE [ USE OF NVRTC AND DRIVER API ].
-#if !defined(USE_ROCM)
+#if !defined(USE_ROCM) && !defined(__HIP_PLATFORM_AMD__)
 
 #define AT_CUDA_DRIVER_CHECK(EXPR)                                          \
   do {                                                                      \

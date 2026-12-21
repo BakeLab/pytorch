@@ -7,7 +7,6 @@
 
 #if defined(USE_XPU)
 // TODO: enable on Windows.
-#ifndef _WIN32
 #include <fmt/format.h>
 #include <array>
 #include <filesystem>
@@ -17,7 +16,7 @@
 #include <optional>
 #include <type_traits>
 
-#include <torch/csrc/utils/pythoncapi_compat.h>
+#include <torch/csrc/python_headers.h>
 
 #include <ATen/Context.h>
 #include <ATen/xpu/XPUContext.h>
@@ -1093,5 +1092,4 @@ bool FastXpuLauncher_init(PyObject* module) {
   }
   return true;
 }
-#endif
 #endif

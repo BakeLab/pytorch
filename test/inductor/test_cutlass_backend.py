@@ -112,7 +112,7 @@ HAS_CUDA = torch.cuda.is_available()
 HAS_GPU = HAS_CUDA or HAS_XPU
 
 if HAS_CUDA_AND_TRITON:
-    torch.cuda.memory._set_allocator_settings("expandable_segments:False")
+    torch._C._accelerator_setAllocatorSettings("expandable_segments:False")
 
 
 _PRIOR_FP32_MATMUL_PRECISION: str | None = None
@@ -2808,7 +2808,7 @@ class TestCutlassBackend(TestCase):
     @skipXPUIf(not Xe2_Or_Later, "")
     @unittest.skipIf(not HAS_XPU, "XPU not available")
     @mock.patch.dict(os.environ, {"PATH": _get_path_without_sccache()})
-    @parametrize("arch", ("Xe12", "Xe20"))
+    @parametrize("arch", ("Xe20",))
     @parametrize("xpu_version", ("20250201", "20250301"))
     def test_gemm_operation_serialization_xpu(self, arch: str, xpu_version: str):
         from torch._inductor.codegen.cutlass.utils import _normalize_xpu_arch

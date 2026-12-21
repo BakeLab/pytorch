@@ -35,8 +35,6 @@ enum class C10_API_ENUM RecordScope : uint8_t {
   CUSTOM_CLASS,
   // Generic Build Feature
   BUILD_FEATURE,
-  // Kernel Function dtype Tag
-  LITE_INTERPRETER,
   // User defined scope (e.g. with record_function())
   USER_SCOPE,
   // Scopes for static runtime, a specialized TorchScript interpreter
@@ -344,7 +342,7 @@ struct TORCH_API RecordFunction {
       return;
     }
     kwinputs_ = *kwargs;
-    before(std::move(fn), args, current_sequence_nr);
+    before(fn, args, current_sequence_nr);
   }
 
   // Destructor calls end callbacks
@@ -531,8 +529,7 @@ struct TORCH_API RecordFunction {
 
   // Debug handles are used for lazy annotation of module hierarchy
   // and callstack.
-  // This is specifically is useful for mobile runtime, where generated
-  // debug handles can be lazily symbolicated using debug information
+  // Generated debug handles can be lazily symbolicated using debug information.
   int64_t debug_handle_{-1};
 
   // Whether this RecordFunction is used for an out variant run with
@@ -565,24 +562,6 @@ void record_function_with_scope(
   }
 }
 
-template <typename Inputs, typename... Args>
-void record_function_with_scope_and_debug_handle(
-    RecordFunction& guard,
-    RecordFunction::FunctionDescriptor fn,
-    int64_t debug_handle,
-    const Inputs& inputs,
-    Args&&... args) {
-  guard.setDebugHandle(debug_handle);
-  if (guard.needsInputs()) {
-    guard.before(
-        fn,
-        c10::ArrayRef<const c10::IValue>(inputs.data(), inputs.size()),
-        std::forward<Args>(args)...);
-  } else {
-    guard.before(fn, std::forward<Args>(args)...);
-  }
-}
-
 template <typename... Args>
 void record_function_with_scope(
     RecordFunction& guard,
@@ -593,18 +572,6 @@ void record_function_with_scope(
       guard, fn, inputs, std::forward<Args>(args)...);
 }
 
-template <typename... Args>
-void record_function_with_scope_and_debug_handle(
-    RecordFunction& guard,
-    RecordFunction::FunctionDescriptor fn,
-    int64_t debug_handle,
-    c10::ArrayRef<const c10::IValue> inputs,
-    Args&&... args) {
-  return record_function_with_scope_and_debug_handle<
-      c10::ArrayRef<const c10::IValue>,
-      Args...>(guard, fn, debug_handle, inputs, std::forward<Args>(args)...);
-}
-
 } // namespace detail
 
 // optional argument - function's seq_no
@@ -612,7 +579,7 @@ void record_function_with_scope_and_debug_handle(
   at::RecordFunction guard(scope);                         \
   if (guard.isActive()) {                                  \
     ::at::detail::record_function_with_scope(              \
-        guard, fn, inputs, ##__VA_ARGS__);                 \
+        guard, fn, inputs __VA_OPT__(,) __VA_ARGS__);                 \
   }
 
 #define RECORD_FUNCTION_WITH_SCOPE_INPUTS_OUTPUTS( \
@@ -620,9 +587,9 @@ void record_function_with_scope_and_debug_handle(
   at::RecordFunction guard(scope);                 \
   if (guard.isActive()) {                          \
     if (guard.needsInputs()) {                     \
-      guard.before(fn, inputs, ##__VA_ARGS__);     \
+      guard.before(fn, inputs __VA_OPT__(,) __VA_ARGS__);     \
     } else {                                       \
-      guard.before(fn, ##__VA_ARGS__);             \
+      guard.before(fn __VA_OPT__(,) __VA_ARGS__);             \
     }                                              \
     if (guard.needsOutputs()) {                    \
       guard.setOutputs(outputs);                   \
@@ -631,14 +598,14 @@ void record_function_with_scope_and_debug_handle(
 
 #define RECORD_FUNCTION(fn, inputs, ...) \
   RECORD_FUNCTION_WITH_SCOPE(            \
-      at::RecordScope::FUNCTION, fn, inputs, ##__VA_ARGS__)
+      at::RecordScope::FUNCTION, fn, inputs __VA_OPT__(,) __VA_ARGS__)
 
 #define RECORD_TORCHSCRIPT_FUNCTION(mn, inputs) \
   RECORD_FUNCTION_WITH_SCOPE(at::RecordScope::TORCHSCRIPT_FUNCTION, mn, inputs)
 
 #define RECORD_FUNCTION_WITH_INPUTS_OUTPUTS(fn, inputs, outputs, ...) \
   RECORD_FUNCTION_WITH_SCOPE_INPUTS_OUTPUTS(                          \
-      at::RecordScope::FUNCTION, fn, inputs, outputs, ##__VA_ARGS__)
+      at::RecordScope::FUNCTION, fn, inputs, outputs __VA_OPT__(,) __VA_ARGS__)
 
 // Custom user scopes in C++; similar to Python's 'with record_function("..."):'
 #define RECORD_USER_SCOPE(fn) \
@@ -655,22 +622,6 @@ void record_function_with_scope_and_debug_handle(
       fn,                                              \
       c10::ArrayRef<const c10::IValue>{},              \
       kwargs)
-
-// Helper macro to pass in debug handle that is used to
-// post process events
-#define RECORD_WITH_SCOPE_DEBUG_HANDLE_AND_INPUTS(             \
-    scope, fn, debug_handle, inputs, ...)                      \
-  at::RecordFunction guard(scope);                             \
-  if (guard.isActive()) {                                      \
-    ::at::detail::record_function_with_scope_and_debug_handle( \
-        guard, fn, debug_handle, inputs, ##__VA_ARGS__);       \
-  }
-
-// Helper macros to record LITE INTERPRETER scope events with debug handles
-#define RECORD_EDGE_SCOPE_WITH_DEBUG_HANDLE_AND_INPUTS( \
-    fn, debug_handle, inputs)                           \
-  RECORD_WITH_SCOPE_DEBUG_HANDLE_AND_INPUTS(            \
-      at::RecordScope::LITE_INTERPRETER, fn, debug_handle, inputs)
 
 // Bookend to the RECORD_FUNCTION macros.  Use this after the kernel
 // launch to let the profiler bind the outputs to the op that produced

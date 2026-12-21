@@ -1,5 +1,4 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/ExpandUtils.h>
 #include <ATen/SparseCsrTensorUtils.h>
 #include <ATen/native/LinearAlgebraUtils.h>
@@ -8,10 +7,6 @@
 #include <ATen/native/sparse/SparseBlas.h>
 #include <ATen/native/sparse/SparseCsrTensorMath.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/addmm_native.h>
 #include <ATen/ops/addmv_native.h>
 #include <ATen/ops/copy_native.h>
@@ -21,7 +16,6 @@
 #include <ATen/ops/scalar_tensor_native.h>
 #include <ATen/ops/sparse_sampled_addmm_native.h>
 #include <ATen/ops/triangular_solve_native.h>
-#endif
 
 #include <c10/util/MaybeOwned.h>
 
@@ -160,7 +154,7 @@ Tensor& addmm_out_sparse_compressed_cuda(
   return result;
 }
 
-Tensor& baddbmm_out_sparse_csr_cuda(
+ Tensor& baddbmm_out_sparse_csr_cuda(
     const Tensor& self,
     const Tensor& mat1,
     const Tensor& mat2,
@@ -197,7 +191,7 @@ Tensor& baddbmm_out_sparse_csr_cuda(
   return result;
 }
 
-Tensor& bmm_out_sparse_csr_cuda(
+ Tensor& bmm_out_sparse_csr_cuda(
     const Tensor& mat1,
     const Tensor& mat2,
     Tensor& result) {

@@ -38,7 +38,7 @@ from torch.testing._internal.inductor_utils import (
 
 
 if HAS_CUDA_AND_TRITON:
-    torch.cuda.memory._set_allocator_settings("expandable_segments:False")
+    torch._C._accelerator_setAllocatorSettings("expandable_segments:False")
 
 log = logging.getLogger(__name__)
 
@@ -384,7 +384,7 @@ class TestCKBackend(TestCase):
             torch.testing.assert_close(Y_compiled, Y_eager)
 
     @unittest.skip(
-        "FIXME(tenpercent): kernel compilation errors on gfx942 as of 09/01/25"
+        "FIXME(tenpercent): kernel compilation errors as of 09/01/25"
     )
     @unittest.skipIf(not torch.version.hip, "ROCM only")
     @unittest.mock.patch.dict(os.environ, _test_env)

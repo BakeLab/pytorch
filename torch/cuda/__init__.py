@@ -205,7 +205,6 @@ else:
 
 
 has_half: bool = True
-has_magma: bool = torch._C._has_magma
 
 default_generators: tuple[torch._C.Generator] = ()  # type: ignore[assignment]
 
@@ -350,17 +349,9 @@ class _CompatSet:
 #   are merely rules based on sm compatibility guarantees for NVIDIA
 #   devices while accounting for incompatibility of iGPU and dGPU.
 DEVICE_REQUIREMENT: dict[int, _CompatSet | _CompatInterval] = {
-    50: _CompatInterval(start=50, exclude={53}),
-    52: _CompatInterval(start=52, exclude={53}),
-    53: _CompatSet({53}),
-    60: _CompatInterval(start=60, exclude={62}),
-    61: _CompatInterval(start=61, exclude={62}),
-    62: _CompatSet({62}),
-    70: _CompatInterval(start=70, exclude={72}),
-    72: _CompatSet({72}),
     75: _CompatInterval(start=75),
-    80: _CompatInterval(start=80, exclude={87}),
-    86: _CompatInterval(start=86, exclude={87}),
+    80: _CompatInterval(start=80),
+    86: _CompatInterval(start=86),
     87: _CompatSet({87}),
     89: _CompatInterval(start=89),
     90: _CompatInterval(start=90),
@@ -372,39 +363,20 @@ DEVICE_REQUIREMENT: dict[int, _CompatSet | _CompatInterval] = {
     121: _CompatInterval(start=121),
 }
 
-# CUDA 13.2 allows SBSA binaries to run on Jetson devices.
-# This dict can be combined with DEVICE_REQUIREMENT once
-# the minimum supported CUDA version is 13.2.
-DEVICE_REQUIREMENT_POST_JETSON_SBSA_UNIFICATION: dict[
-    int, _CompatSet | _CompatInterval
-] = DEVICE_REQUIREMENT | {
-    70: _CompatInterval(start=70),
-    80: _CompatInterval(start=80),
-    86: _CompatInterval(start=86),
-}
-
 # TORCH_CUDA_ARCH_LIST for PyTorch releases, keyed by host arch.
 # Kept in sync with .ci/wheel/linux/build_env_setup.py by the validator in
 # .github/scripts/generate_binary_build_matrix.py.
 PYTORCH_RELEASES_CODE_CC: dict[str, dict[str, set[int]]] = {
-    "12.6": {
-        "x86_64": {50, 60, 70, 75, 80, 86, 90},
-        "aarch64": {80, 90},
-    },
-    "13.0": {
-        "x86_64": {75, 80, 86, 90, 100, 120},
-        "aarch64": {80, 90, 100, 110, 120},
-    },
-    "13.2": {
-        "x86_64": {75, 80, 86, 90, 100, 120},
+    "13.3": {
+        "x86_64": {120},
         "aarch64": {80, 90, 100, 110, 120},
     },
     "13.4": {
-        "x86_64": {75, 80, 86, 90, 100, 120},
+        "x86_64": {120},
         "aarch64": {80, 90, 100, 110, 120},
     },
     "13.5": {
-        "x86_64": {75, 80, 86, 90, 100, 120},
+        "x86_64": {120},
         "aarch64": {80, 90, 100, 110, 120},
     },
 }
@@ -413,17 +385,7 @@ PYTORCH_RELEASES_CODE_CC: dict[str, dict[str, set[int]]] = {
 def _device_requirement(code_cc):
     if torch.version.cuda is None:
         return None
-    requirement = (
-        DEVICE_REQUIREMENT_POST_JETSON_SBSA_UNIFICATION
-        if tuple(int(x) for x in torch.version.cuda.split(".")) >= (13, 2)
-        else DEVICE_REQUIREMENT
-    )
-    return requirement.get(code_cc, None)
-
-
-def _host_arch_key() -> str:
-    machine = platform.machine().lower()
-    return "aarch64" if machine == "aarch64" else "x86_64"
+    return DEVICE_REQUIREMENT.get(code_cc)
 
 
 def _code_compatible_with_device(device_cc: int, code_cc: int):
@@ -441,10 +403,9 @@ def _code_compatible_with_device(device_cc: int, code_cc: int):
 def _warn_unsupported_code(device_index: int, device_cc: int, code_ccs: list[int]):
     name = get_device_name(device_index)
 
-    arch = _host_arch_key()
     compatible_releases: list[str] = []
     for cuda, by_arch in PYTORCH_RELEASES_CODE_CC.items():
-        build_ccs = by_arch.get(arch, set())
+        build_ccs = by_arch.get("x86_64", set())
         if any(_code_compatible_with_device(device_cc, cc) for cc in build_ccs):
             compatible_releases.append(cuda)
 
@@ -676,7 +637,6 @@ def cudart():
         >>> torch.cuda.synchronize()
         >>> print("====== Start nsys profiling ======")
         >>> check_error(cudart().cudaProfilerStart())
-        >>> with torch.autograd.profiler.emit_nvtx():
         >>>     result = perform_cuda_operations_with_streams()
         >>>     print("CUDA operations completed.")
         >>> check_error(torch.cuda.cudart().cudaProfilerStop())
@@ -926,17 +886,12 @@ class StreamContext:
     def __init__(self, stream: Optional["torch.cuda.Stream"]):
         self.stream = stream
         self.idx = _get_device_index(None, True)
-        if not torch.jit.is_scripting():
-            if self.idx is None:
-                # pyrefly: ignore [bad-assignment]
-                self.idx = -1
+        if self.idx is None:
+            # pyrefly: ignore [bad-assignment]
+            self.idx = -1
 
-        self.src_prev_stream = (
-            None if not torch.jit.is_scripting() else torch.cuda.default_stream(None)
-        )
-        self.dst_prev_stream = (
-            None if not torch.jit.is_scripting() else torch.cuda.default_stream(None)
-        )
+        self.src_prev_stream = None
+        self.dst_prev_stream = None
 
     def __enter__(self):
         # Local cur_stream variable for type refinement
@@ -1659,10 +1614,7 @@ def _get_amdsmi_power_draw(device: Device = None) -> int:
 def _get_amdsmi_clock_rate(device: Device = None) -> int:
     handle = _get_amdsmi_handler(device)
     clock_info = amdsmi.amdsmi_get_clock_info(handle, amdsmi.AmdSmiClkType.GFX)
-    if "cur_clk" in clock_info:  # ROCm 6.2 deprecation
-        clock_rate = clock_info["cur_clk"]
-    else:
-        clock_rate = clock_info["clk"]
+    clock_rate = clock_info["clk"]
     if clock_rate != "N/A":
         return clock_rate
     else:
@@ -1871,9 +1823,7 @@ class _CudaBase:
     is_sparse = False
 
     def type(self, *args, **kwargs):
-        # We could use a Protocol here to tell mypy that self has `get_device` method
-        # but it is only available in the typing module on Python >= 3.8
-        # or on typing_extensions module on Python >= 3.6
+        # We could use a Protocol here to tell mypy that self has `get_device` method.
         with device(self.get_device()):  # type: ignore[attr-defined]
             return super().type(*args, **kwargs)  # type: ignore[misc]
 
@@ -1892,10 +1842,6 @@ class _CudaLegacyStorage(_LegacyStorage):
     @classmethod
     def _new_with_weak_ptr(cls, *args, **kwargs):
         raise RuntimeError("_new_with_weak_ptr: Not available for CUDA storage")
-
-    @classmethod
-    def _new_shared_filename(cls, manager, obj, size, *, device=None, dtype=None):
-        raise RuntimeError("_new_shared_filename: Not available for CUDA storage")
 
 
 class ByteStorage(_CudaLegacyStorage):
@@ -2161,7 +2107,7 @@ def _compile_kernel(
         return getattr(result, mangled_name)
 
 
-from . import amp, graph_annotations, jiterator, nvtx, profiler, sparse, tunable
+from . import graph_annotations, jiterator, nvtx, profiler, sparse, tunable
 
 
 _POOL_HANDLE = NewType("_POOL_HANDLE", tuple[int, int])
@@ -2250,7 +2196,6 @@ __all__ = [
     "graph_pool_handle",
     "graphs",
     "has_half",
-    "has_magma",
     "host_memory_stats",
     "host_memory_stats_as_nested_dict",
     "init",
@@ -2267,12 +2212,10 @@ __all__ = [
     "manual_seed",
     "manual_seed_all",
     "max_memory_allocated",
-    "max_memory_cached",
     "max_memory_reserved",
     "mem_get_info",
     "memory",
     "memory_allocated",
-    "memory_cached",
     "memory_reserved",
     "memory_snapshot",
     "memory_stats",

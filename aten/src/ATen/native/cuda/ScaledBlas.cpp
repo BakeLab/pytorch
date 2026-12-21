@@ -1,26 +1,19 @@
+#include <ATen/cuda/CUDABlasLtHandle.h>
 #include <algorithm>
 #include <cstdint>
-#include <c10/util/typeid.h>
 #include <c10/util/Exception.h>
-#include <c10/util/SmallVector.h>
-#include <c10/core/Scalar.h>
 #include <c10/core/ScalarType.h>
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/core/Tensor.h>
-#include <ATen/Dispatch.h>
-#include <ATen/ExpandUtils.h>
-#include <ATen/OpMathType.h>
 #include <ATen/TensorUtils.h>
 #include <ATen/cuda/CUDABlas.h>
+#include <ATen/cuda/tunable/Tunable.h>
+#include <ATen/cuda/tunable/TunableGemm.h>
 #include <ATen/native/LinearAlgebraUtils.h>
 #include <ATen/native/ScaledBlasUtils.h>
 #include <ATen/native/cuda/ScaledBlasDeviceUtils.h>
-#include <ATen/cuda/tunable/Tunable.h>
-#include <ATen/cuda/tunable/TunableGemm.h>
 #include <ATen/native/Resize.h>
 #include <c10/util/MaybeOwned.h>
-#include <c10/util/StringUtil.h>
-#include <ATen/native/GroupedMMUtils.h>
 #include <ATen/native/cuda/RowwiseScaledMM.h>
 #include <ATen/native/cuda/cuBlasCommonArgs.h>
 #include <ATen/ceil_div.h>
@@ -29,10 +22,6 @@
 #include <mslk/gemm/gemm_torch.h>
 #endif
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_addmm_activation_native.h>
 #include <ATen/ops/_efficientzerotensor.h>
 #include <ATen/ops/_scaled_addmm_native.h>
@@ -52,7 +41,6 @@
 #include <ATen/ops/relu.h>
 #include <ATen/ops/ones.h>
 #include <ATen/ops/scalar_tensor.h>
-#endif
 
 // forward declare
 class cublasCommonArgs;
@@ -71,21 +59,14 @@ namespace{
 
 #ifdef USE_ROCM
 bool _scaled_mm_is_fnuz() {
-    return at::detail::getCUDAHooks().isGPUArch({"gfx942"});
+    return false;
 }
 
-#if ROCM_VERSION >= 70000
 static void check_blockwise_e8m0fnu_arch_supported() {
-  std::vector<std::string> mx_archs{"gfx950"};
-#if ROCM_VERSION >= 71400
-  mx_archs.push_back("gfx1250");
-#endif
   TORCH_CHECK_NOT_IMPLEMENTED(
-      at::detail::getCUDAHooks().isGPUArch(mx_archs),
-      "Block-wise scaling for Float8_e8m0fnu is only supported on ",
-      c10::Join(",", mx_archs));
+      false,
+      "Block-wise scaling for Float8_e8m0fnu is not supported on gfx1201");
 }
-#endif
 #endif
 
 /*
@@ -787,15 +768,6 @@ _scaled_mm_out_cuda(const Tensor& mat1, const Tensor& mat2,
     TORCH_CHECK(mat1.scalar_type() != ScalarType::Float4_e2m1fn_x2 && mat2.scalar_type() != ScalarType::Float4_e2m1fn_x2, "`use_fast_accum` is not supported when `mat1` or `mat2` tensors have the `Float4_e2m1fn_x2` dtype.");
   }
 #ifdef USE_ROCM
-  if (mat1.scalar_type() == ScalarType::Float4_e2m1fn_x2 || mat2.scalar_type() == ScalarType::Float4_e2m1fn_x2) {
-    TORCH_CHECK(ROCM_VERSION >= 70000, "Float4_e2m1fn_x2 is only supported for ROCm 7.0 and above");
-  }
-  if (mat1.scalar_type() == ScalarType::Float8_e5m2 || mat2.scalar_type() == ScalarType::Float8_e5m2) {
-    TORCH_CHECK(ROCM_VERSION >= 60500, "Float8_e5m2 is only supported for ROCm 6.5 and above");
-  }
-  if (mat1.scalar_type() == ScalarType::Float8_e4m3fn || mat2.scalar_type() == ScalarType::Float8_e4m3fn) {
-    TORCH_CHECK(ROCM_VERSION >= 60500, "Float8_e4m3fn is only supported for ROCm 6.5 and above");
-  }
 #endif
   if (bias) {
     TORCH_CHECK(out.scalar_type() != kFloat,
@@ -844,13 +816,13 @@ _scaled_mm_out_cuda(const Tensor& mat1, const Tensor& mat2,
     return out;
   }
 
-  // NVIDIA's cuBLAS only started supporting row-wise scaling in version 12.9,
-  // and only for compute capability 9.0+. In other cases we use CUTLASS.
+  // NVIDIA's cuBLAS supports row-wise scaling only for compute capability
+  // 9.0+. In other cases we use CUTLASS.
   // We are doing row-wise scaling
   if (scaling_choice_a == ScalingType::RowWise && scaling_choice_b == ScalingType::RowWise) {
 #ifndef USE_ROCM
     auto dprops = at::cuda::getCurrentDeviceProperties();
-    if ((dprops->major < 9 || CUBLAS_VERSION < 120900 || cublasLtGetVersion() < 120900)
+    if (dprops->major < 9
         // cuBLAS only supports tiled 1D factor layout for 1D block scaling, no 2D block scales
         ||  (dprops->major >= 10 && (!scale_a.sizes().empty() || !scale_b.sizes().empty()))) {
       TORCH_CHECK_VALUE(
@@ -885,7 +857,6 @@ _scaled_mm_out_cuda(const Tensor& mat1, const Tensor& mat2,
   }
   else if (scaling_choice_a == ScalingType::BlockWise1x32 && scaling_choice_b == ScalingType::BlockWise1x32) {
 #ifdef USE_ROCM
-#if ROCM_VERSION >= 70000
     check_blockwise_e8m0fnu_arch_supported();
     // v1 hard-wires NO_SWIZZLE below. gfx1250 only reads the pre-swizzled
     // order, which v1 cannot name.
@@ -910,9 +881,6 @@ _scaled_mm_out_cuda(const Tensor& mat1, const Tensor& mat2,
     TORCH_CHECK_VALUE(out.scalar_type() == ScalarType::BFloat16 ||
                 out.scalar_type() == ScalarType::Half,
                 "Block-wise scaling only supports BFloat16 or Half output types");
-#else
-    TORCH_CHECK_NOT_IMPLEMENTED(false, "Block-wise scaling for Float8_e8m0fnu requires ROCm 7.0 or later");
-#endif
 #endif
   }
 
@@ -998,8 +966,7 @@ bool rowwise_uses_cublas(
 #ifndef USE_ROCM
   auto dprops = at::cuda::getCurrentDeviceProperties();
   // Blackwell cuBLAS only accepts tiled 1D factors, not 2D block scales.
-  return dprops->major >= 9 && CUBLAS_VERSION >= 120900 &&
-      cublasLtGetVersion() >= 120900 &&
+  return dprops->major >= 9 &&
       (dprops->major < 10 ||
        (scale_a.sizes().empty() && scale_b.sizes().empty()));
 #else
@@ -1035,8 +1002,8 @@ _scaled_rowwise_rowwise(
   auto scaling_choice_a = ScalingType::RowWise;
   auto scaling_choice_b = ScalingType::RowWise;
   //
-  // NVIDIA's cuBLAS only started supporting row-wise scaling in version 12.9,
-  // and only for compute capability 9.0+. In other cases we use CUTLASS.
+  // NVIDIA's cuBLAS supports row-wise scaling only for compute capability
+  // 9.0+. In other cases we use CUTLASS.
 #ifndef USE_ROCM
   // We are doing row-wise scaling
   if (!rowwise_uses_cublas(scale_a, scale_b)) {
@@ -1084,11 +1051,9 @@ _check_deepseek_support() {
       dprops->major == 9,
       "DeepSeek style (1x128, 128x128) scaling only supported in CUDA for SM90")
   }
-  // Only in cublasLt >= 12.9
+#else
   TORCH_CHECK_NOT_IMPLEMENTED(
-    CUBLAS_VERSION >= 120900 && cublasLtGetVersion() >= 120900,
-    "DeepSeek style (1x128, 128x128) scaling requires cublasLt >= 12.9"
-  );
+      false, "1x128 and 128x128 scaling not available with ROCm");
 #endif
 }
 
@@ -1419,7 +1384,6 @@ _scaled_mxfp8_mxfp8(
   auto scaling_choice_b = ScalingType::BlockWise1x32;
 
 #ifdef USE_ROCM
-#if ROCM_VERSION >= 70000
   check_blockwise_e8m0fnu_arch_supported();
 
   check_mx_problem_size(mat_a.size(0), mat_b.size(1), mat_a.size(1), swizzle_a, mat_a.scalar_type());
@@ -1428,9 +1392,6 @@ _scaled_mxfp8_mxfp8(
               out.scalar_type() == ScalarType::Half,
               "Block-wise scaling only supports BFloat16 or Half output types");
   return _scaled_gemm(mat_a, mat_b, scale_a, scale_b, scaling_choice_a, scaling_choice_b, swizzle_a, swizzle_b, bias, false /* use_fast_accum */, out, epilogue);
-#else
-    TORCH_CHECK_NOT_IMPLEMENTED(false, "Block-wise scaling for Float8_e8m0fnu requires ROCm 7.0 or later");
-#endif
 #else
   return _scaled_gemm(mat_a, mat_b, scale_a, scale_b, scaling_choice_a, scaling_choice_b, swizzle_a, swizzle_b, bias, false /* use_fast_accum */, out, epilogue);
 #endif
@@ -1458,7 +1419,7 @@ _scaled_mxfp4_mxfp4(
           const std::optional<Tensor>& bias,
           const c10::ScalarType out_dtype,
           Tensor& out) {
-#if defined(_WIN32) || (!defined(USE_ROCM) && !defined(USE_MSLK))
+#if !defined(USE_ROCM) && !defined(USE_MSLK)
   TORCH_CHECK_NOT_IMPLEMENTED(false, "MXFP4 scaling supported on ROCM and CUDA+FBGEMM_GENAI only");
 #else
   _check_mxfp4_support();
@@ -1514,7 +1475,6 @@ _scaled_mxfp4_mxfp4(
   auto scaling_choice_a = ScalingType::BlockWise1x32;
   auto scaling_choice_b = ScalingType::BlockWise1x32;
 
-#if ROCM_VERSION >= 70000
   check_blockwise_e8m0fnu_arch_supported();
 
   check_mx_problem_size(mat_a.size(0), mat_b.size(1), K_multiplier * mat_a.size(1), swizzle_a, mat_a.scalar_type());
@@ -1522,7 +1482,6 @@ _scaled_mxfp4_mxfp4(
   TORCH_CHECK_VALUE(out.scalar_type() == ScalarType::BFloat16 ||
               out.scalar_type() == ScalarType::Half,
               "Block-wise scaling only supports BFloat16 or Half output types");
-#endif
 
   return _scaled_gemm(mat_a, mat_b, scale_a, scale_b, scaling_choice_a, scaling_choice_b, swizzle_a, swizzle_b, bias, false /* use_fast_accum */, out);
 #else
@@ -1782,20 +1741,6 @@ void scaled_mm_cuda_v2_impl(
   if (use_fast_accum) {
     TORCH_CHECK_VALUE(mat_a.scalar_type() != ScalarType::Float4_e2m1fn_x2 && mat_b.scalar_type() != ScalarType::Float4_e2m1fn_x2, "`use_fast_accum` is not supported when `mat_a` or `mat_b` tensors have the `Float4_e2m1fn_x2` dtype.");
   }
-#ifdef USE_ROCM
-  if (mat_a.scalar_type() == ScalarType::Float4_e2m1fn_x2 || mat_b.scalar_type() == ScalarType::Float4_e2m1fn_x2) {
-    TORCH_CHECK_NOT_IMPLEMENTED(ROCM_VERSION >= 70000,
-        "Float4_e2m1fn_x2 is only supported for ROCm 7.0 and above");
-  }
-  if (mat_a.scalar_type() == ScalarType::Float8_e5m2 || mat_b.scalar_type() == ScalarType::Float8_e5m2) {
-    TORCH_CHECK_NOT_IMPLEMENTED(ROCM_VERSION >= 60500,
-        "Float8_e5m2 is only supported for ROCm 6.5 and above");
-  }
-  if (mat_a.scalar_type() == ScalarType::Float8_e4m3fn || mat_b.scalar_type() == ScalarType::Float8_e4m3fn) {
-    TORCH_CHECK_NOT_IMPLEMENTED(ROCM_VERSION >= 60500,
-        "Float8_e4m3fn is only supported for ROCm 6.5 and above");
-  }
-#endif
   if (bias.has_value()) {
     TORCH_CHECK_VALUE(out.scalar_type() != kFloat,
         "Bias is not supported when out_dtype is set to Float32");

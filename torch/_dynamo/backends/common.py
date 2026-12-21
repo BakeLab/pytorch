@@ -21,8 +21,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
-from typing import Any, Required, TYPE_CHECKING
-from typing_extensions import ParamSpec, TypedDict, TypeVar, Unpack
+from typing import Any, ParamSpec, Required, TYPE_CHECKING, TypedDict, TypeVar, Unpack
 from unittest.mock import patch
 
 import torch
@@ -169,27 +168,6 @@ class AotAutograd:
 
 def aot_autograd(**kwargs: Unpack[AotAutogradKwargs]) -> AotAutograd:
     return AotAutograd(**kwargs)
-
-
-def mem_efficient_fusion_kwargs(use_decomps: bool) -> dict[str, Any]:
-    from functorch.compile import (
-        default_decompositions,
-        min_cut_rematerialization_partition,
-        ts_compile,
-    )
-
-    kwargs = {
-        # these are taken from memory_efficient_fusion()
-        "fw_compiler": ts_compile,
-        "bw_compiler": ts_compile,
-        "partition_fn": min_cut_rematerialization_partition,
-    }
-
-    if use_decomps:
-        # pyrefly: ignore [bad-typed-dict-key]
-        kwargs["decompositions"] = default_decompositions
-
-    return kwargs
 
 
 def fake_tensor_unsupported(fn: Callable[[Any, list[Any], Any], R]) -> Any:

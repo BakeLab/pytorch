@@ -1,30 +1,13 @@
 #include <ATen/cuda/CUDAContext.h>
-#include <ATen/detail/CUDAHooksInterface.h>
 #include <ATen/native/cuda/ScaledBlasDeviceUtils.h>
 
-#include <string>
-#include <vector>
 
 namespace at::native::scaled {
 
 #ifdef USE_ROCM
 // On ROCm, sm90_only/sm100_only are ignored.
 bool scaled_mm_arch_allowed(bool /*sm90_only*/, bool /*sm100_only*/) {
-  static const std::vector<std::string> archs = {
-      "gfx942",
-#if ROCM_VERSION >= 60300
-      "gfx1200", "gfx1201",
-#endif
-#if ROCM_VERSION >= 60500
-      "gfx950",
-#endif
-#if ROCM_VERSION >= 71400
-      "gfx1250",
-#endif
-#if ROCM_VERSION >= 100300
-      "gfx1170", "gfx1171",
-#endif
-  };
+  static const std::vector<std::string> archs = {"gfx1201"};
   return at::detail::getCUDAHooks().isGPUArch(archs);
 }
 #else

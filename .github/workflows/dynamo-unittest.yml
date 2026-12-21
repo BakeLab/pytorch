@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.12', '3.14', '3.14t', '3.15']
+        python-version: ['3.14', '3.14t', '3.15']
         include:
           # Free-threaded Python has ~20-50% higher per-object memory overhead from biased reference counting and
           # per-object locks, and test_nn (531 tests) under dynamo wrapping with compiled autograd consistently OOMs at 64GB.

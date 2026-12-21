@@ -8,7 +8,6 @@ except ImportError as e:
 
 import numbers
 import os
-import sys
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 
@@ -59,12 +58,6 @@ def _query_to_dict(query: str) -> dict[str, str]:
         pair[0]: pair[1]
         for pair in (pair.split("=") for pair in filter(None, query.split("&")))
     }
-
-
-def _get_use_libuv_from_query_dict(query_dict: dict[str, str]) -> bool:
-    # libuv is the only TCPStore backend. ``use_libuv=0`` (or ``USE_LIBUV=0``)
-    # is deprecated and ignored; TCPStore warns when it is set.
-    return query_dict.get("use_libuv", os.environ.get("USE_LIBUV", "1")) == "1"
 
 
 def _rendezvous_helper(url: str, rank: int, world_size_opt: int | None, **kwargs):
@@ -126,14 +119,9 @@ def _file_rendezvous_handler(url: str, **kwargs):
 
     result = urlparse(url)
     path = result.path
-    if sys.platform == "win32":
-        import urllib.request
-
-        full_path = result.netloc + result.path
-        path = urllib.request.url2pathname(full_path)
-        if path:
-            # Normalizing an empty string produces ".", which is not expected.
-            path = os.path.normpath(path)
+    if path:
+        # Normalizing an empty string produces ".", which is not expected.
+        path = os.path.normpath(path)
 
     if not path:
         raise _error("path missing")
@@ -172,9 +160,7 @@ def _agent_store_serves(hostname, port) -> bool:
     )
 
 
-def _create_c10d_store(
-    hostname, port, rank, world_size, timeout, use_libuv=True
-) -> Store:
+def _create_c10d_store(hostname, port, rank, world_size, timeout) -> Store:
     """
     Smartly creates a c10d Store object on ``rank`` based on whether we need to reuse agent store.
 
@@ -213,7 +199,6 @@ def _create_c10d_store(
             is_master=start_daemon,
             timeout=timeout,
             multi_tenant=True,
-            use_libuv=use_libuv,
         )
 
 
@@ -234,14 +219,10 @@ def _tcp_rendezvous_handler(
 
     rank = int(query_dict["rank"])
     world_size = int(query_dict["world_size"])
-    use_libuv = _get_use_libuv_from_query_dict(query_dict)
-
     if result.hostname is None:
         raise AssertionError("hostname cannot be None")
 
-    store = _create_c10d_store(
-        result.hostname, result.port, rank, world_size, timeout, use_libuv
-    )
+    store = _create_c10d_store(result.hostname, result.port, rank, world_size, timeout)
 
     yield (store, rank, world_size)
 
@@ -285,11 +266,7 @@ def _env_rendezvous_handler(
 
     master_addr = _get_env_or_raise("MASTER_ADDR")
     master_port = int(_get_env_or_raise("MASTER_PORT"))
-    use_libuv = _get_use_libuv_from_query_dict(query_dict)
-
-    store = _create_c10d_store(
-        master_addr, master_port, rank, world_size, timeout, use_libuv
-    )
+    store = _create_c10d_store(master_addr, master_port, rank, world_size, timeout)
 
     yield (store, rank, world_size)
 

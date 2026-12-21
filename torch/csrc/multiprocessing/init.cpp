@@ -2,9 +2,7 @@
 #include <c10/util/thread_name.h>
 #include <torch/csrc/Exceptions.h>
 #include <torch/csrc/multiprocessing/init.h>
-#include <torch/csrc/python_headers.h>
 #include <torch/csrc/utils/object_ptr.h>
-#include <torch/csrc/utils/pybind.h>
 #include <torch/csrc/utils/python_strings.h>
 
 #include <initializer_list>
@@ -14,7 +12,7 @@
 #endif
 
 #define SYSASSERT(rv, ...) \
-  TORCH_CHECK((rv) >= 0, ##__VA_ARGS__, ": ", c10::utils::str_error(errno))
+  TORCH_CHECK((rv) >= 0 __VA_OPT__(,) __VA_ARGS__, ": ", c10::utils::str_error(errno))
 
 namespace torch::multiprocessing {
 

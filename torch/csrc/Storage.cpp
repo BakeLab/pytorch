@@ -1,10 +1,4 @@
-#include <torch/csrc/python_headers.h>
-#ifdef _MSC_VER
-#include <c10/util/win32-headers.h>
-#endif
-#include <structmember.h>
 
-#include <ATen/mps/MPSDevice.h>
 #include <c10/core/CPUAllocator.h>
 #include <torch/csrc/CudaIPCTypes.h>
 #include <torch/csrc/Device.h>
@@ -12,7 +6,6 @@
 #include <torch/csrc/StorageMethods.h>
 #include <torch/csrc/StorageSharing.h>
 #include <torch/csrc/THP.h>
-#include <torch/csrc/copy_utils.h>
 #include <torch/csrc/utils/device_lazy_init.h>
 #include <torch/csrc/utils/pyobject_preservation.h>
 #include <torch/csrc/utils/python_arg_parser.h>
@@ -126,7 +119,7 @@ static PyObject* THPStorage_pynew(
       case at::kCPU:
         allocator = c10::GetDefaultCPUAllocator();
         break;
-#ifdef USE_CUDA
+#if defined(USE_CUDA) || defined(USE_ROCM)
       case at::kCUDA:
         allocator = c10::cuda::CUDACachingAllocator::get();
         break;
@@ -137,11 +130,8 @@ static PyObject* THPStorage_pynew(
         break;
 #endif
       case at::DeviceType::XPU:
-      case at::DeviceType::HPU:
       case at::DeviceType::Meta:
       case at::DeviceType::PrivateUse1:
-      case at::DeviceType::MAIA:
-      case at::DeviceType::MTIA:
         allocator = c10::GetAllocator(device.type());
         break;
       default:
@@ -285,11 +275,7 @@ static PyObject* THPStorage_get(THPStorage* self, PyObject* index) {
     std::optional<at::Device> device_opt = old_storage_impl->device();
     auto new_storage_impl = make_storage_impl(
         c10::StorageImpl::use_byte_size_t(),
-#ifdef THQUANTIZED
-        slicelength * sizeof(quantized_t),
-#else
         slicelength,
-#endif
         at::DataPtr(
             static_cast<void*>(data + start),
             old_storage_impl,

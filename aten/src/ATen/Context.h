@@ -7,28 +7,20 @@
 #include <ATen/ROCmFABackend.h>
 #include <ATen/SDPBackend.h>
 #include <ATen/core/ATenGeneral.h>
-#include <ATen/core/DeprecatedTypeProperties.h>
 #include <ATen/core/Generator.h>
 #include <ATen/core/LegacyTypeDispatch.h>
 #include <ATen/detail/AcceleratorHooksInterface.h>
 #include <ATen/detail/CUDAHooksInterface.h>
 #include <ATen/detail/HIPHooksInterface.h>
-#include <ATen/detail/HPUHooksInterface.h>
-#include <ATen/detail/IPUHooksInterface.h>
-#include <ATen/detail/MAIAHooksInterface.h>
 #include <ATen/detail/MPSHooksInterface.h>
-#include <ATen/detail/MTIAHooksInterface.h>
 #include <ATen/detail/PrivateUse1HooksInterface.h>
-#include <ATen/detail/XLAHooksInterface.h>
 #include <ATen/detail/XPUHooksInterface.h>
-#include <c10/core/QEngine.h>
-#include <c10/core/impl/DeviceGuardImplInterface.h>
-#include <c10/util/CallOnce.h>
 #include <c10/util/Exception.h>
 #include <c10/util/env.h>
 #include <c10/util/hash.h>
 #include <c10/util/irange.h>
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -37,10 +29,6 @@
 namespace at {
 
 class Tensor;
-
-namespace native::xnnpack::internal {
-TORCH_API void register_backend();
-} // namespace native::xnnpack::internal
 
 enum class TORCH_API Float32MatmulPrecision { HIGHEST, HIGH, MEDIUM };
 
@@ -101,14 +89,8 @@ class TORCH_API Context {
       return at::detail::getMPSHooks();
     } else if (opt_device_type == at::kPrivateUse1) {
       return at::detail::getPrivateUse1Hooks();
-    } else if (opt_device_type == at::kMTIA) {
-      return at::detail::getMTIAHooks();
     } else if (opt_device_type == at::kHIP) {
       return at::detail::getHIPHooks();
-    } else if (opt_device_type == at::kHPU) {
-      return at::detail::getHPUHooks();
-    } else if (opt_device_type == at::kXLA) {
-      return at::detail::getXLAHooks();
     } else {
       TORCH_CHECK(
           false,
@@ -129,17 +111,13 @@ class TORCH_API Context {
     }
   }
 
-  bool isPinnedPtr(
-      const void* data,
-      std::optional<c10::DeviceType> device_type = std::nullopt) {
-    auto opt_device_type =
-        device_type.has_value() ? device_type : at::getAccelerator();
-    if (!opt_device_type.has_value() || // there is no accelerator
-        !at::isAccelerator(
-            opt_device_type.value())) { // passed device not an accelerator
+  bool isPinnedPtr(const void* data) {
+    auto opt_device_type = at::getAccelerator();
+    if (!opt_device_type.has_value()) { // there is no accelerator
       return false;
     }
-    if (!init_[static_cast<int8_t>(opt_device_type.value())].test_once()) {
+    if (!initialized_[static_cast<int8_t>(opt_device_type.value())].load(
+            std::memory_order_acquire)) {
       // If the device is not initialized, no pointer can be pinned for it
       return false;
     }
@@ -158,28 +136,23 @@ class TORCH_API Context {
 
   void lazyInitDevice(c10::DeviceType device_type) {
     if (device_type != at::kCPU) {
-      c10::call_once(init_[static_cast<int8_t>(device_type)], [&] {
+      std::call_once(init_[static_cast<int8_t>(device_type)], [&] {
         getAcceleratorHooksInterface(device_type).init();
+        // Published after init() returns so that isPinnedPtr never sees a
+        // half-initialized device.
+        initialized_[static_cast<int8_t>(device_type)].store(
+            true, std::memory_order_release);
       });
     }
   }
 
   static bool hasOpenMP();
   static bool hasMKL();
-  static bool hasKleidiAI();
   static bool hasLAPACK();
-  static bool hasMKLDNN();
   static bool ckSDPASupported();
   static bool ckGemmSupported();
-  static bool hasEigenSparse();
-  static bool hasMAGMA() {
-    return detail::getCUDAHooks().hasMAGMA();
-  }
   static bool hasCUDA() {
     return detail::getCUDAHooks().hasCUDA();
-  }
-  static bool hasMTIA() {
-    return detail::getMTIAHooks().hasMTIA();
   }
   static bool hasCUDART() {
     return detail::getCUDAHooks().hasCUDART();
@@ -220,25 +193,9 @@ class TORCH_API Context {
   static bool hasMPS() {
     return detail::getMPSHooks().hasMPS();
   }
-  static bool hasIPU() {
-    return c10::impl::hasDeviceGuardImpl(c10::DeviceType::IPU);
-  }
-  static bool hasXLA() {
-    return detail::getXLAHooks().hasXLA();
-  }
   static bool hasXPU() {
     return detail::getXPUHooks().hasXPU();
   }
-  static bool hasLazy() {
-    return c10::impl::hasDeviceGuardImpl(c10::DeviceType::Lazy);
-  }
-  static bool hasMAIA() {
-    return c10::impl::hasDeviceGuardImpl(c10::DeviceType::MAIA);
-  }
-  static bool hasHPU() {
-    return detail::getHPUHooks().hasHPU();
-  }
-
   static const at::cuda::NVRTC& getNVRTC() {
     return detail::getCUDAHooks().nvrtc();
   }
@@ -255,8 +212,6 @@ class TORCH_API Context {
   // to test this instead
   bool userEnabledCuDNN() const;
   void setUserEnabledCuDNN(bool e);
-  bool userEnabledMkldnn() const;
-  void setUserEnabledMkldnn(bool e);
   bool benchmarkCuDNN() const;
   void setBenchmarkCuDNN(bool /*b*/);
   int benchmarkLimitCuDNN() const;
@@ -267,8 +222,6 @@ class TORCH_API Context {
   void setDeterministicCuDNN(bool /*b*/);
   bool deterministicMkldnn() const;
   void setDeterministicMkldnn(bool /*b*/);
-  bool userEnabledNNPACK() const;
-  void setUserEnabledNNPACK(bool e);
 
   CuDNNDepthwiseKernel cudnnDepthwiseKernel() const;
   void setCuDNNDepthwiseKernel(CuDNNDepthwiseKernel k);
@@ -438,10 +391,6 @@ class TORCH_API Context {
   std::optional<int32_t> _SMCarveout_EXPERIMENTAL() const;
   void _setSMCarveout_EXPERIMENTAL(std::optional<int32_t> /*c*/);
 
-  at::QEngine qEngine() const;
-  void setQEngine(at::QEngine e);
-  static const std::vector<at::QEngine>& supportedQEngines();
-  static bool isXNNPACKAvailable();
   void setCheckSparseTensorInvariants(std::optional<bool> e);
   std::optional<bool> checkSparseTensorInvariants(
       bool warn_when_uninitialized = false) const;
@@ -460,9 +409,6 @@ class TORCH_API Context {
   void setOverrideStaleCaptureStream(bool enabled);
   bool overrideStaleCaptureStream() const;
 
-  bool isDefaultMobileCPUAllocatorSet();
-  void setDefaultMobileCPUAllocator();
-  void unsetDefaultMobileCPUAllocator();
   bool allowFP16ReductionCPU() const;
   void setAllowFP16ReductionCPU(bool /*b*/);
   // Gates the native-AOT DispatchStubs consulted by generated structured
@@ -477,35 +423,10 @@ class TORCH_API Context {
   bool maskUnconditionalNativeAot() const;
   void setMaskUnconditionalNativeAot(bool /*b*/);
 
-  // Preserved for BC
-  void lazyInitCUDA() {
-    TORCH_WARN_DEPRECATION(
-        "lazyInitCUDA is deprecated. Please use lazyInitDevice(at::kCUDA) instead.")
-    lazyInitDevice(at::kCUDA);
-  }
-  void lazyInitHIP() {
-    TORCH_WARN_DEPRECATION(
-        "lazyInitHIP is deprecated. Please use lazyInitDevice(at::kHIP) instead.")
-    lazyInitDevice(at::kHIP);
-  }
-  void lazyInitXPU() {
-    TORCH_WARN_DEPRECATION(
-        "lazyInitXPU is deprecated. Please use lazyInitDevice(at::kXPU) instead.")
-    lazyInitDevice(at::kXPU);
-  }
-  void lazyInitMTIA() {
-    TORCH_WARN_DEPRECATION(
-        "lazyInitMTIA is deprecated. Please use lazyInitDevice(at::kMTIA) instead.")
-    lazyInitDevice(at::kMTIA);
-  }
-  void lazyInitPrivateUse1() {
-    TORCH_WARN_DEPRECATION(
-        "lazyInitPrivateUse1 is deprecated. Please use lazyInitDevice(at::kPrivateUse1) instead.")
-    lazyInitDevice(at::kPrivateUse1);
-  }
-
  private:
-  std::array<c10::once_flag, at::COMPILE_TIME_MAX_DEVICE_TYPES> init_;
+  std::array<std::once_flag, at::COMPILE_TIME_MAX_DEVICE_TYPES> init_;
+  std::array<std::atomic<bool>, at::COMPILE_TIME_MAX_DEVICE_TYPES>
+      initialized_{};
   bool enabled_cudnn = true;
   bool deterministic_cudnn = false;
   bool deterministic_mkldnn = false;
@@ -541,9 +462,7 @@ class TORCH_API Context {
   bool allow_fp16_accumulation_cublas = false;
   bool prefer_cublaslt_grouped_gemm = false;
   std::optional<int32_t> sm_carveout = std::nullopt;
-  bool enabled_mkldnn = true;
   bool allow_tf32_onednn = false;
-  bool enabled_nnpack = true;
   CuDNNDepthwiseKernel depthwise_kernel_cudnn = CuDNNDepthwiseKernel::AUTO;
   at::LinalgBackend linalg_preferred_backend =
       (c10::utils::check_env("TORCH_LINALG_PREFER_CUSOLVER") == true ||
@@ -563,15 +482,10 @@ class TORCH_API Context {
       c10::utils::check_env("TORCH_ROCM_FA_PREFER_CK") == true
       ? at::ROCmFABackend::Ck
       : at::ROCmFABackend::Default;
-#ifdef C10_MOBILE
-  bool release_original_weights = true;
-#else
   bool release_original_weights = false;
-#endif
   bool display_vmap_fallback_warnings_ = false;
   bool warn_on_accumulate_grad_stream_mismatch_ = true;
   bool override_stale_capture_stream_ = false;
-  std::atomic<at::QEngine> quantized_engine = at::QEngine::NoQEngine;
   std::optional<bool> enable_sparse_tensor_invariant_checks = std::nullopt;
   bool allow_fp16_reduction_cpu = false;
   bool allow_native_aot = true;
@@ -593,7 +507,6 @@ class TORCH_API Context {
            : Float32Precision::TF32},
   };
 
-  Allocator* prev_allocator_ptr_{nullptr};
 };
 
 TORCH_API Context& globalContext();
@@ -604,67 +517,20 @@ inline void init() {
 
 TORCH_API Allocator* getCPUAllocator();
 
-inline DeprecatedTypeProperties& getDeprecatedTypeProperties(
-    Backend p,
-    ScalarType s) {
-  return globalDeprecatedTypePropertiesRegistry().getDeprecatedTypeProperties(
-      p, s);
-}
-
-inline DeprecatedTypeProperties& CPU(ScalarType s) {
-  return globalDeprecatedTypePropertiesRegistry().getDeprecatedTypeProperties(
-      Backend::CPU, s);
-}
-
-inline DeprecatedTypeProperties& CUDA(ScalarType s) {
-  return globalDeprecatedTypePropertiesRegistry().getDeprecatedTypeProperties(
-      Backend::CUDA, s);
-}
-
-inline DeprecatedTypeProperties& HIP(ScalarType s) {
-  return globalDeprecatedTypePropertiesRegistry().getDeprecatedTypeProperties(
-      Backend::HIP, s);
-}
-
-inline DeprecatedTypeProperties& MPS(ScalarType s) {
-  return globalDeprecatedTypePropertiesRegistry().getDeprecatedTypeProperties(
-      Backend::MPS, s);
-}
-
 inline bool hasCUDA() {
   return globalContext().hasCUDA();
-}
-
-inline bool hasMTIA() {
-  return globalContext().hasMTIA();
 }
 
 inline bool hasHIP() {
   return globalContext().hasHIP();
 }
 
-inline bool hasIPU() {
-  return globalContext().hasIPU();
-}
-
-inline bool hasXLA() {
-  return globalContext().hasXLA();
-}
-
 inline bool hasMPS() {
   return globalContext().hasMPS();
 }
 
-inline bool hasMAIA() {
-  return globalContext().hasMAIA();
-}
-
 inline bool hasXPU() {
   return globalContext().hasXPU();
-}
-
-inline bool hasHPU() {
-  return globalContext().hasHPU();
 }
 
 // Despite its name, this function returns the number of *CUDA* GPUs.
@@ -682,7 +548,7 @@ inline size_t getNumGPUs() {
   } else if (hasCUDA()) {
     return detail::getCUDAHooks().deviceCount();
   } else if (hasHIP()) {
-    return detail::getHIPHooks().getNumGPUs();
+    return detail::getHIPHooks().deviceCount();
   } else {
     return 0;
   }
@@ -696,24 +562,8 @@ inline bool hasMKL() {
   return globalContext().hasMKL();
 }
 
-inline bool hasKleidiAI() {
-  return globalContext().hasKleidiAI();
-}
-
 inline bool hasLAPACK() {
   return globalContext().hasLAPACK();
-}
-
-inline bool hasEigenSparse() {
-  return globalContext().hasEigenSparse();
-}
-
-inline bool hasMAGMA() {
-  return globalContext().hasMAGMA();
-}
-
-inline bool hasMKLDNN() {
-  return globalContext().hasMKLDNN();
 }
 
 inline void manual_seed(uint64_t seed) {

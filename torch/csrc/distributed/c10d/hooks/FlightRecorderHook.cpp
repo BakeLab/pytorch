@@ -1,5 +1,6 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
+#include <algorithm>
 #include <torch/csrc/distributed/c10d/hooks/FlightRecorderHook.hpp>
 
 #include <c10/core/Stream.h>
@@ -137,7 +138,7 @@ std::string profilingName(
 // splitting on ":" into exactly two fields, so a colon inside the name has to
 // go.
 std::string sanitizeBackendName(std::string name) {
-  std::replace(name.begin(), name.end(), ':', '_');
+  std::ranges::replace(name, ':', '_');
   return name;
 }
 
@@ -299,7 +300,7 @@ FlightRecorderHook::FlightRecorderHook(
   // existed, and setRank makes several ranks write to the same
   // <prefix><rank> dump file, so all but one post-mortem is lost. Backends
   // that fill in Options::global_ranks_in_group (gloo, nccl, nccl2,
-  // nccl-lazy, xccl) never get here; mpi, ucc, fake and out-of-tree plugins
+  // nccl-lazy, xccl) never get here; ucc, fake and out-of-tree plugins
   // do unless the caller supplied the mapping.
   const bool ranks_known = local_rank < global_ranks.size();
   if (!ranks_known && !recorders.empty()) {

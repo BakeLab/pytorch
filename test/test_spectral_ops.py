@@ -626,6 +626,7 @@ class TestFFT(TestCase):
         for input_ndim, s in transform_desc:
             shape = itertools.islice(itertools.cycle(range(4, 9)), input_ndim)
             input = torch.randn(*shape, device=device, dtype=dtype)
+            input_np = input.cpu().numpy()
             for fname, norm in product(fft_functions, norm_modes):
                 torch_fn = getattr(torch.fft, fname)
                 if "hfft" in fname:
@@ -637,7 +638,6 @@ class TestFFT(TestCase):
 
 
                 # Once with dim defaulted
-                input_np = input.cpu().numpy()
                 expected = numpy_fn(input_np, s, norm=norm)
                 actual = torch_fn(input, s, norm=norm)
                 self.assertEqual(actual, expected)

@@ -13,8 +13,8 @@ from collections import namedtuple
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from enum import Enum
 from functools import partial, wraps
-from typing import Any, ClassVar, TypeVar
-from typing_extensions import override, ParamSpec
+from typing import Any, ClassVar, override, TypeVar
+from typing import ParamSpec
 
 import torch
 from torch._inductor.utils import GPU_TYPES
@@ -40,19 +40,15 @@ from torch.testing._internal.common_utils import (
     IS_FBCODE,
     IS_MACOS,
     IS_REMOTE_GPU,
-    IS_S390X,
     IS_SANDCASTLE,
-    IS_WINDOWS,
     NATIVE_DEVICES,
     PRINT_REPRO_ON_FAILURE,
-    skipCUDANonDefaultStreamIf,
     skipIfTorchDynamo,
     TEST_HPU,
     TEST_MKL,
     TEST_MPS,
     TEST_WITH_ASAN,
     TEST_WITH_MIOPEN_SUGGEST_NHWC,
-    TEST_WITH_MTIA,
     TEST_WITH_ROCM,
     TEST_WITH_TORCHINDUCTOR,
     TEST_WITH_TSAN,
@@ -266,8 +262,6 @@ log = logging.getLogger(__name__)
 #         Skips the test if the device is a CPU device and LAPACK is not installed
 #     - @skipCPUIfNoMkl
 #         Skips the test if the device is a CPU device and MKL is not installed
-#     - @skipCUDAIfNoMagma
-#         Skips the test if the device is a CUDA device and MAGMA is not installed
 #     - @skipCUDAIfRocm
 #         Skips the test if the device is a CUDA device and ROCm is being used
 
@@ -284,7 +278,7 @@ log = logging.getLogger(__name__)
 #   (3) Add logic to this file that appends your base class to
 #       device_type_test_bases when your device type is available.
 #   (4) (Optional) Write setUpClass/tearDownClass class methods that
-#       instantiate dependencies (see MAGMA in CUDATestBase).
+#       instantiate dependencies (see cuDNN in CUDATestBase).
 #   (5) (Optional) Override the "instantiate_test" method for total
 #       control over how your class creates tests.
 #
@@ -890,7 +884,6 @@ class CUDATestBase(DeviceTypeTestBase):
     _do_cuda_non_default_stream = True
     primary_device: ClassVar[str]
     cudnn_version: ClassVar[Any]
-    no_magma: ClassVar[bool]
     no_cudnn: ClassVar[bool]
 
     def has_cudnn(self):
@@ -939,9 +932,7 @@ class CUDATestBase(DeviceTypeTestBase):
 
     @classmethod
     def setUpClass(cls):
-        # has_magma shows up after cuda is initialized
         t = torch.ones(1).cuda()
-        cls.no_magma = not torch.cuda.has_magma
 
         # Determines if cuDNN is available and its version
         cls.no_cudnn = not torch.backends.cudnn.is_acceptable(t)
@@ -949,29 +940,6 @@ class CUDATestBase(DeviceTypeTestBase):
 
         # Acquires the current device as the primary (test) device
         cls.primary_device = f"cuda:{torch.cuda.current_device()}"
-
-
-# See Note [Lazy Tensor tests in device agnostic testing]
-lazy_ts_backend_init = False
-
-
-class LazyTestBase(DeviceTypeTestBase):
-    device_type = "lazy"
-
-    def _should_stop_test_suite(self):
-        return False
-
-    @classmethod
-    def setUpClass(cls):
-        import torch._lazy
-        import torch._lazy.metrics
-        import torch._lazy.ts_backend
-
-        global lazy_ts_backend_init
-        if not lazy_ts_backend_init:
-            # Need to connect the TS backend to lazy key before running tests
-            torch._lazy.ts_backend.init()
-            lazy_ts_backend_init = True
 
 
 class MPSTestBase(DeviceTypeTestBase):
@@ -1130,13 +1098,8 @@ def get_device_type_test_bases():
 
     if IS_SANDCASTLE or IS_FBCODE:
         if IS_REMOTE_GPU:
-            # Skip if sanitizer is enabled or we're on MTIA machines
-            if (
-                not TEST_WITH_ASAN
-                and not TEST_WITH_TSAN
-                and not TEST_WITH_UBSAN
-                and not TEST_WITH_MTIA
-            ):
+            # Skip if sanitizer is enabled
+            if not TEST_WITH_ASAN and not TEST_WITH_TSAN and not TEST_WITH_UBSAN:
                 test_bases.append(CUDATestBase)
         else:
             test_bases.append(CPUTestBase)
@@ -1242,9 +1205,9 @@ PYTORCH_TESTING_DEVICE_FOR_CUSTOM_KEY = "PYTORCH_TESTING_DEVICE_FOR_CUSTOM"
 
 
 def get_desired_device_type_test_bases(
-    except_for=None, only_for=None, include_lazy=False, allow_mps=False, allow_xpu=False
+    except_for=None, only_for=None, allow_mps=False, allow_xpu=False
 ):
-    # allow callers to specifically opt tests into being tested on MPS, similar to `include_lazy`
+    # allow callers to specifically opt tests into being tested on MPS
     test_bases = device_type_test_bases.copy()
     if allow_mps and TEST_MPS and MPSTestBase not in test_bases:
         test_bases.append(MPSTestBase)
@@ -1256,20 +1219,6 @@ def get_desired_device_type_test_bases(
     desired_device_type_test_bases = filter_desired_device_types(
         test_bases, except_for, only_for
     )
-    if include_lazy:
-        # Note [Lazy Tensor tests in device agnostic testing]
-        # Right now, test_view_ops.py runs with LazyTensor.
-        # We don't want to opt every device-agnostic test into using the lazy device,
-        # because many of them will fail.
-        # So instead, the only way to opt a specific device-agnostic test file into
-        # lazy tensor testing is with include_lazy=True
-        if IS_FBCODE:
-            print(
-                "TorchScript backend not yet supported in FBCODE/OVRSOURCE builds",
-                file=sys.stderr,
-            )
-        else:
-            desired_device_type_test_bases.append(LazyTestBase)
 
     def split_if_not_empty(x: str):
         return x.split(",") if x else []
@@ -1387,7 +1336,6 @@ def instantiate_device_type_tests(
     scope,
     except_for=None,
     only_for=None,
-    include_lazy=False,
     allow_mps=False,
     allow_xpu=False,
 ):
@@ -1418,7 +1366,7 @@ def instantiate_device_type_tests(
 
     # Creates device-specific test cases
     for base in get_desired_device_type_test_bases(
-        except_for, only_for, include_lazy, allow_mps, allow_xpu
+        except_for, only_for, allow_mps, allow_xpu
     ):
         # Skip the entire class
         if base._should_exclude(generic_test_class.__name__):
@@ -1948,12 +1896,6 @@ class skipGPUIf(skipIf):
         super().__init__(dep, reason, device_type=GPU_TYPES)
 
 
-# Skips a test on Lazy if the condition is true.
-class skipLazyIf(skipIf):
-    def __init__(self, dep, reason):
-        super().__init__(dep, reason, device_type="lazy")
-
-
 # Skips a test on Meta if the condition is true.
 class skipMetaIf(skipIf):
     def __init__(self, dep, reason):
@@ -2050,7 +1992,7 @@ def _available_cpu_memory():
 def _has_sufficient_memory(device, size):
     device_ = torch.device(device)
     device_type = device_.type
-    if device_type in ["cuda", "xpu", "mtia"]:
+    if device_type in ["cuda", "xpu"]:
         acc = torch.accelerator.current_accelerator()
         # Case 1: no accelerator found
         if not acc:
@@ -2077,11 +2019,6 @@ def _has_sufficient_memory(device, size):
         if device_type == "xpu":
             return torch.xpu.memory.mem_get_info(device_)[0] >= size
 
-        if device_type == "mtia":
-            # MTIA has no mem_get_info; the dram stats dict exposes free_bytes
-            # (see torch/csrc bindings / mtia_hooks.cpp).
-            return torch.mtia.memory_stats(device_)["dram"]["free_bytes"] >= size
-
     if device_type == "xla":
         raise unittest.SkipTest("TODO: Memory availability checks for XLA?")
 
@@ -2098,11 +2035,7 @@ def _has_sufficient_memory(device, size):
     else:
         effective_size = size
 
-    # don't try using all RAM on s390x, leave some for service processes
-    if IS_S390X:
-        effective_size = effective_size * 2
-
-    if _available_cpu_memory() < effective_size:
+    if psutil.virtual_memory().available < effective_size:
         gc.collect()
         # Sync and cleanup MPS memory before checking available memory
         if device_type == "mps":
@@ -2625,17 +2558,6 @@ def disablecuDNN(fn):
     return disable_cudnn
 
 
-def disableMkldnn(fn):
-    @wraps(fn)
-    def disable_mkldnn(self, *args, **kwargs):
-        if torch.backends.mkldnn.is_available():
-            with torch.backends.mkldnn.flags(enabled=False):
-                return fn(self, *args, **kwargs)
-        return fn(self, *args, **kwargs)
-
-    return disable_mkldnn
-
-
 def expectedFailureCPU(fn):
     return expectedFailure("cpu")(fn)
 
@@ -2725,23 +2647,8 @@ def skipCPUIfNoMkl(fn):
 # Skips a test on CPU if MKL Sparse is not available (it's not linked on Windows).
 def skipCPUIfNoMklSparse(fn):
     return skipCPUIf(
-        IS_WINDOWS or not TEST_MKL, "PyTorch is built without MKL support"
+        not TEST_MKL, "PyTorch is built without MKL support"
     )(fn)
-
-
-# Skips a test on CPU if mkldnn is not available.
-def skipCPUIfNoMkldnn(fn):
-    return skipCPUIf(
-        not torch.backends.mkldnn.is_available(),
-        "PyTorch is built without mkldnn support",
-    )(fn)
-
-
-# Skips a test on CUDA if MAGMA is not available.
-def skipCUDAIfNoMagma(fn):
-    return skipCUDAIf("no_magma", "no MAGMA library detected")(
-        skipCUDANonDefaultStreamIf(True)(fn)
-    )
 
 
 def has_cusolver():
@@ -2752,15 +2659,6 @@ def has_hipsolver():
     return TEST_WITH_ROCM
 
 
-# Skips a test on CUDA if cuSOLVER is not available,
-# and on ROCm if MAGMA is not available.
-def skipCUDAIfNoCusolverROCMIfNoMagma(fn):
-    if TEST_WITH_ROCM:
-        return skipCUDAIfNoMagma(fn)
-    else:
-        return skipCUDAIfNoCusolver(fn)
-
-
 # Skips a test on CUDA/ROCM if cuSOLVER/hipSOLVER is not available
 def skipCUDAIfNoCusolver(fn):
     return skipCUDAIf(
@@ -2768,13 +2666,11 @@ def skipCUDAIfNoCusolver(fn):
     )(fn)
 
 
-# Skips a test if both cuSOLVER and MAGMA are not available
-def skipCUDAIfNoMagmaAndNoCusolver(fn):
-    if has_cusolver():
-        return fn
-    else:
-        # cuSolver is disabled on cuda < 10.1.243, tests depend on MAGMA
-        return skipCUDAIfNoMagma(fn)
+# Skips a test if neither cuSOLVER nor hipSOLVER is available
+def skipCUDAIfNoLinalgsolver(fn):
+    return skipCUDAIf(
+        not has_cusolver() and not has_hipsolver(), "cuSOLVER/hipSOLVER not available"
+    )(fn)
 
 
 # Skips a test on CUDA when using ROCm.
@@ -2960,10 +2856,6 @@ def skipCUDAIfNoMiopen(fn):
     return skipCUDAIf(torch.version.hip is None, "MIOpen is not available")(
         skipCUDAIfNoCudnn(fn)
     )
-
-
-def skipLazy(fn):
-    return skipLazyIf(True, "test doesn't work with lazy tensors")(fn)
 
 
 def skipMeta(fn):

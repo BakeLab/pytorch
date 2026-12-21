@@ -257,9 +257,6 @@ class CommitList:
             if CommitList.keywordInFile(file, ["distributed", "c10d"]):
                 category = "distributed"
                 break
-            if "vulkan" in file_lowercase:
-                category = "vulkan"
-                break
             if "Foreach" in file_lowercase:
                 category = "foreach_frontend"
                 break
@@ -272,11 +269,10 @@ class CommitList:
             if CommitList.keywordInFile(file, ["torch/ao", "test/ao"]):
                 category = common.quantization.name
                 break
-            # torch/quantization, test/quantization, aten/src/ATen/native/quantized, torch/nn/{quantized, quantizable}
+            # test/quantization, aten/src/ATen/native/quantized, torch/nn/{quantized, quantizable}
             if CommitList.keywordInFile(
                 file,
                 [
-                    "torch/quantization",
                     "test/quantization",
                     "aten/src/ATen/native/quantized",
                     "torch/nn/quantiz",
@@ -286,18 +282,6 @@ class CommitList:
                 break
             if CommitList.keywordInFile(file, ["torch/package", "test/package"]):
                 category = "package"
-                break
-            if CommitList.keywordInFile(
-                file,
-                [
-                    "torch/csrc/jit/mobile",
-                    "aten/src/ATen/native/metal",
-                    "test/mobile",
-                    "torch/backends/_nnapi/",
-                    "test/test_nnapi.py",
-                ],
-            ):
-                category = "mobile"
                 break
             if CommitList.keywordInFile(
                 file,
@@ -360,8 +344,6 @@ class CommitList:
                 f_name.endswith((".cu", ".cuh")) for f_name in files_changed
             ):
                 category = "cuda"
-            elif "[PyTorch Edge]" in title:
-                category = "mobile"
             elif (
                 len(files_changed) == 1
                 and "torch/testing/_internal/common_methods_invocations.py"

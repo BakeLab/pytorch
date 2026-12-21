@@ -10,32 +10,16 @@
 #include <ATen/Parallel.h>
 #include <ATen/SparseCsrTensorUtils.h>
 #include <ATen/TensorOperators.h>
-#include <ATen/TracerMode.h>
 #include <ATen/core/Generator.h>
-#include <ATen/core/Tensor.h>
 #include <ATen/native/UnaryOps.h>
 #include <c10/core/ScalarType.h>
 #include <c10/core/TensorOptions.h>
 #include <c10/util/Exception.h>
-#include <c10/util/MathConstants.h>
+#include <torch/headeronly/util/MathConstants.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
-#include <ATen/ops/_cast_Byte_native.h>
-#include <ATen/ops/_cast_Char_native.h>
-#include <ATen/ops/_cast_Double_native.h>
-#include <ATen/ops/_cast_Float_native.h>
-#include <ATen/ops/_cast_Half_native.h>
-#include <ATen/ops/_cast_Int_native.h>
-#include <ATen/ops/_cast_Long_native.h>
-#include <ATen/ops/_cast_Short_native.h>
 #include <ATen/ops/_dim_arange_native.h>
 #include <ATen/ops/_efficientzerotensor_native.h>
-#include <ATen/ops/_empty_affine_quantized.h>
-#include <ATen/ops/_empty_per_channel_affine_quantized.h>
 #include <ATen/ops/_sparse_compressed_tensor_with_dims_native.h>
 #include <ATen/ops/arange.h>
 #include <ATen/ops/arange_native.h>
@@ -95,7 +79,6 @@
 #include <ATen/ops/zeros_like_native.h>
 #include <ATen/ops/zeros_like_ops.h>
 #include <ATen/ops/zeros_native.h>
-#endif
 
 #include <c10/core/SymIntArrayRef.h>
 #include <algorithm>
@@ -381,27 +364,6 @@ Tensor& empty_out(
   return result;
 }
 
-// Temporary type cast operators. These are needed to trace type-casts now since
-// Type's are not supported in the IR. Instead, we call down to these
-// specialized operators for each datatype.
-// TODO: remove when we have Type support in the IR
-
-#define DEFINE_CAST_OP(_1, n)                               \
-  Tensor _cast_##n(const Tensor& self, bool non_blocking) { \
-    if (self.scalar_type() == ScalarType::n)                \
-      return self;                                          \
-    return self.to(ScalarType::n, non_blocking);            \
-  }
-
-// Some scalar types in CAST_OP have no declarations, they may be unused in
-// Pytorch. But we keep them and ignore the warning here until verified in the
-// future.
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wmissing-prototypes")
-AT_FORALL_SCALAR_TYPES_AND3(Bool, Half, BFloat16, DEFINE_CAST_OP)
-C10_DIAGNOSTIC_POP()
-
-#undef DEFINE_CAST_OP
-
 Tensor empty_like(
     const Tensor& self,
     std::optional<ScalarType> dtype,
@@ -461,87 +423,6 @@ Tensor empty_like(
   result._set_neg(false);
   result._set_zero(false);
   return result;
-}
-
-Tensor empty_like_quantized(
-    const Tensor& self,
-    std::optional<ScalarType> dtype,
-    std::optional<Layout> layout,
-    std::optional<Device> device,
-    std::optional<bool> pin_memory,
-    std::optional<c10::MemoryFormat> optional_memory_format) {
-  // See [Note: hacky wrapper removal for TensorOptions]
-  TensorOptions options_ =
-      TensorOptions().dtype(dtype).layout(layout).device(device).pinned_memory(
-          pin_memory);
-
-  TORCH_CHECK(
-      !(options_.has_memory_format() && optional_memory_format.has_value()),
-      "Cannot set memory_format both in TensorOptions and explicit argument; please delete "
-      "the redundant setter.");
-
-  TensorOptions options = self.options().merge_in(options_).merge_memory_format(
-      optional_memory_format);
-
-  TORCH_CHECK(
-      !(options.layout() != kStrided && optional_memory_format.has_value()),
-      "memory format option is only supported by strided tensors");
-
-  auto memory_format =
-      options.memory_format_opt().value_or(MemoryFormat::Preserve);
-
-  // TODO: To support all features of MemoryFormat::Preserve we need to add
-  // _empty_affine_quantized_strided function and use it similarly to
-  // Tensor clone(const Tensor& src, std::optional<c10::MemoryFormat>
-  // optional_memory_format) if (self.is_non_overlapping_and_dense()) ->
-  // _empty_affine_quantized_strided
-  if (memory_format == MemoryFormat::Preserve) {
-    memory_format = self.suggest_memory_format();
-  }
-
-  // Note [Explicit nullopt MemoryFormat argument]
-  // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  // Some functions which we call default the OPTIONAL MemoryFormat
-  // argument to something that's not nullopt.  If we pass the
-  // MemoryFormat via TensorOptions, we must explicitly disable this
-  // defaulting process, by explicitly passing nullopt for the MemoryFormat
-  // argument.  When codegen is adjusted so we can delete this argument from
-  // the method signature, the argument will just disappear entirely.
-  //
-  // BTW, there are a few places where the optional MemoryFormat is None,
-  // but I still pass in nullopt for robustness.
-
-  // We could check if dtype is still quantized?  But then should we shift/scale
-  // the q_zero_point / q_scale or not?
-  TORCH_CHECK(
-      !options.has_dtype() || options.dtype() == self.dtype(),
-      "It is currently not supported to specify a dtype that doesn't match "
-      "the input tensor's dtype via empty_like.  Specified: ",
-      options.dtype(),
-      " Input tensor's dtype: ",
-      self.dtype());
-  auto qscheme = self.qscheme();
-  if (qscheme == kPerTensorAffine) {
-    return at::_empty_affine_quantized(
-        self.sizes(),
-        options.memory_format(memory_format),
-        self.q_scale(),
-        self.q_zero_point(),
-        // See Note [Explicit nullopt MemoryFormat argument]
-        std::nullopt);
-  } else if (qscheme == kPerChannelAffine) {
-    // Copy the tensors with channels to avoid accidental overrides
-    return at::_empty_per_channel_affine_quantized(
-        self.sizes(),
-        self.q_per_channel_scales().clone(at::MemoryFormat::Preserve),
-        self.q_per_channel_zero_points().clone(at::MemoryFormat::Preserve),
-        self.q_per_channel_axis(),
-        options.memory_format(memory_format),
-        // See Note [Explicit nullopt MemoryFormat argument]
-        std::nullopt);
-  } else {
-    TORCH_CHECK(false, "Unsupported qscheme: ", toString(qscheme));
-  }
 }
 
 Tensor new_empty_symint(
@@ -1007,7 +888,6 @@ Tensor scalar_tensor(
     // perf difference. In the future when we remove the overhead of device
     // dispatch, we'll happily revert this to following:
     //   auto result = at::empty({}, options);
-    at::tracer::impl::NoTracerDispatchMode tracer_guard;
     at::AutoDispatchBelowAutograd mode;
     auto result = empty_cpu(
         {},

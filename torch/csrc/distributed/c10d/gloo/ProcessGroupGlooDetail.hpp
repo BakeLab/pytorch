@@ -4,6 +4,8 @@
 
 #include <c10/util/Registry.h>
 #include <torch/csrc/distributed/c10d/ProcessGroupGloo.hpp>
+#include <algorithm>
+#include <chrono>
 
 #include <gloo/allgather.h>
 #include <gloo/allgatherv.h>
@@ -16,7 +18,6 @@
 #include <gloo/reduce.h>
 #include <gloo/scatter.h>
 
-#ifdef _WIN32
 #define GENERATE_ALL_TYPES(type, func, ...)      \
   switch (type) {                                \
     case ::at::ScalarType::Float:                \
@@ -47,40 +48,6 @@
     default:                                     \
       TORCH_CHECK(false, "Invalid scalar type"); \
   }
-
-#define HOST_NAME_MAX 256
-#else
-#define GENERATE_ALL_TYPES(type, func, args...)  \
-  switch (type) {                                \
-    case ::at::ScalarType::Float:                \
-      func<float>(args);                         \
-      break;                                     \
-    case ::at::ScalarType::Double:               \
-      func<double>(args);                        \
-      break;                                     \
-    case ::at::ScalarType::Half:                 \
-      func<c10::Half>(args);                     \
-      break;                                     \
-    case ::at::ScalarType::BFloat16:             \
-      func<c10::BFloat16>(args);                 \
-      break;                                     \
-    case ::at::ScalarType::Char:                 \
-      func<int8_t>(args);                        \
-      break;                                     \
-    case ::at::ScalarType::Byte:                 \
-    case ::at::ScalarType::Bool:                 \
-      func<uint8_t>(args);                       \
-      break;                                     \
-    case ::at::ScalarType::Int:                  \
-      func<int32_t>(args);                       \
-      break;                                     \
-    case ::at::ScalarType::Long:                 \
-      func<int64_t>(args);                       \
-      break;                                     \
-    default:                                     \
-      TORCH_CHECK(false, "Invalid scalar type"); \
-  }
-#endif
 
 namespace c10d {
 
@@ -117,8 +84,10 @@ TORCH_API void initializeStreamsEvents(
 
 typedef void (*ReduceFunc)(void*, const void*, const void*, size_t);
 
-template <typename T, std::enable_if_t<!std::is_integral_v<T>, int> = 0>
-ReduceFunc toFunction(const ReduceOp& r) {
+template <typename T>
+ReduceFunc toFunction(const ReduceOp& r)
+  requires(!std::is_integral_v<T>)
+{
   switch (r) {
     case ReduceOp::SUM:
     case ReduceOp::AVG:
@@ -150,8 +119,10 @@ ReduceFunc toFunction(const ReduceOp& r) {
 }
 
 // Bitwise AND with SFINAE guard for integral types.
-template <typename T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
-void band(void* c, const void* a, const void* b, size_t n) {
+template <typename T>
+void band(void* c, const void* a, const void* b, size_t n)
+  requires(std::is_integral_v<T>)
+{
   auto tc = static_cast<T*>(c);
   auto ta = static_cast<const T*>(a);
   auto tb = static_cast<const T*>(b);
@@ -161,8 +132,10 @@ void band(void* c, const void* a, const void* b, size_t n) {
 }
 
 // Bitwise OR with SFINAE guard for integral types.
-template <typename T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
-void bor(void* c, const void* a, const void* b, size_t n) {
+template <typename T>
+void bor(void* c, const void* a, const void* b, size_t n)
+  requires(std::is_integral_v<T>)
+{
   auto tc = static_cast<T*>(c);
   auto ta = static_cast<const T*>(a);
   auto tb = static_cast<const T*>(b);
@@ -172,8 +145,10 @@ void bor(void* c, const void* a, const void* b, size_t n) {
 }
 
 // Bitwise XOR with SFINAE guard for integral types.
-template <typename T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
-void bxor(void* c, const void* a, const void* b, size_t n) {
+template <typename T>
+void bxor(void* c, const void* a, const void* b, size_t n)
+  requires(std::is_integral_v<T>)
+{
   auto tc = static_cast<T*>(c);
   auto ta = static_cast<const T*>(a);
   auto tb = static_cast<const T*>(b);
@@ -182,8 +157,10 @@ void bxor(void* c, const void* a, const void* b, size_t n) {
   }
 }
 
-template <typename T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
-ReduceFunc toFunction(const ReduceOp& r) {
+template <typename T>
+ReduceFunc toFunction(const ReduceOp& r)
+  requires(std::is_integral_v<T>)
+{
   switch (r) {
     case ReduceOp::SUM:
     case ReduceOp::AVG:
@@ -657,9 +634,9 @@ class AsyncSparseAllreduceWork : public ProcessGroupGloo::AsyncWork {
       const auto nnz = i.nnz();
       const auto numel = denseNumel * nnz;
       auto tensorShape = std::vector<int64_t>({(int64_t)nnz});
-      std::copy(
-          valueShape.begin(),
-          valueShape.end(),
+      std::ranges::copy(
+          valueShape,
+
           std::back_inserter(tensorShape));
       values.push_back(output.narrow(0, offset, numel).reshape(tensorShape));
       offset += numel;

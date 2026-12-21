@@ -219,17 +219,11 @@ class C10_API intrusive_ptr_target {
 // We also have to disable -Wunknown-warning-option and -Wpragmas, because
 // some other compilers don't know about -Wterminate or -Wexceptions and
 // will show a warning about unknown warning options otherwise.
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma warning(push)
-#pragma warning( \
-    disable : 4297) // function assumed not to throw an exception but does
-#else
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpragmas"
 #pragma GCC diagnostic ignored "-Wunknown-warning-option"
 #pragma GCC diagnostic ignored "-Wterminate"
 #pragma GCC diagnostic ignored "-Wexceptions"
-#endif
     TORCH_INTERNAL_ASSERT_DEBUG_ONLY(
         // Second condition is there to accommodate
         // unsafe_adapt_non_heap_allocated: since we are doing our own
@@ -252,11 +246,7 @@ class C10_API intrusive_ptr_target {
             weakcount() == detail::kImpracticallyHugeReferenceCount - 1 ||
             weakcount() == detail::kImpracticallyHugeReferenceCount,
         "Tried to destruct an intrusive_ptr_target that still has weak_intrusive_ptr to it");
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma warning(pop)
-#else
 #pragma GCC diagnostic pop
-#endif
   }
 
   constexpr intrusive_ptr_target() noexcept : combined_refcount_(0) {}
@@ -315,14 +305,12 @@ class C10_API intrusive_ptr_target {
 
 namespace detail {
 
-#ifndef C10_MOBILE
 template <>
 struct TargetTraits<c10::intrusive_ptr_target> {
   // A generic intrusive_ptr<intrusive_ptr_target> may actually be a TensorImpl,
   // StorageImpl, or GeneratorImpl, so we have to allow for PyObject support.
   static constexpr bool can_have_pyobject = true;
 };
-#endif
 
 } // namespace detail
 
@@ -341,14 +329,12 @@ class intrusive_ptr final {
 //      std::is_base_of_v<intrusive_ptr_target, TTarget>,
 //      "intrusive_ptr can only be used for classes that inherit from
 //      intrusive_ptr_target.");
-#ifndef _WIN32
   // This static_assert triggers on MSVC
   //  error C2131: expression did not evaluate to a constant
   static_assert(
       // NOLINTNEXTLINE(misc-redundant-expression)
       NullType::singleton() == NullType::singleton(),
       "NullType must have a constexpr singleton() method");
-#endif
   static_assert(
       std::is_base_of_v<
           TTarget,
@@ -833,13 +819,11 @@ class weak_intrusive_ptr final {
   static_assert(
       std::is_base_of_v<intrusive_ptr_target, TTarget>,
       "intrusive_ptr can only be used for classes that inherit from intrusive_ptr_target.");
-#ifndef _WIN32
   // This static_assert triggers on MSVC
   //  error C2131: expression did not evaluate to a constant
   static_assert(
       NullType::singleton() == NullType::singleton(),
       "NullType must have a constexpr singleton() method");
-#endif
   static_assert(
       std::is_base_of_v<
           TTarget,
@@ -1162,13 +1146,9 @@ inline void incref(intrusive_ptr_target* self) {
     uint64_t combined = detail::atomic_combined_refcount_increment(
         self->combined_refcount_, detail::kReferenceCountOne);
 
-#ifndef C10_MOBILE
     if (detail::has_pyobject(combined) && detail::refcount(combined) == 2) {
       self->incref_pyobject();
     }
-#else
-    TORCH_INTERNAL_ASSERT_DEBUG_ONLY(!detail::has_pyobject(combined));
-#endif
   }
 }
 
@@ -1234,6 +1214,9 @@ template <typename T>
 
 } // namespace c10
 
+// Specializing a std class template for a program-defined type is allowed;
+// the check reports every namespace std block the same way.
+// NOLINTBEGIN(bugprone-std-namespace-modification)
 namespace std {
 // To allow intrusive_ptr and weak_intrusive_ptr inside std::unordered_map or
 // std::unordered_set, we need std::hash
@@ -1250,3 +1233,4 @@ struct hash<c10::weak_intrusive_ptr<TTarget, NullType>> {
   }
 };
 } // namespace std
+// NOLINTEND(bugprone-std-namespace-modification)

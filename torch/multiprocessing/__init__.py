@@ -50,12 +50,8 @@ from .spawn import (
 )
 
 
-if sys.platform == "darwin" or sys.platform == "win32":
-    _sharing_strategy = "file_system"
-    _all_sharing_strategies = {"file_system"}
-else:
-    _sharing_strategy = "file_descriptor"
-    _all_sharing_strategies = {"file_descriptor", "file_system"}
+_sharing_strategy = "file_descriptor"
+_all_sharing_strategies = {"file_descriptor"}
 
 
 def set_sharing_strategy(new_strategy):
@@ -111,9 +107,7 @@ from multiprocessing.resource_tracker import ResourceTracker as _RT
 
 
 if (
-    sys.platform == "darwin"
-    and sys.version_info >= (3, 12, 2)
-    and hasattr(_RT, "__del__")
+    sys.platform == 'darwin' and hasattr(_RT, '__del__')
 ):
     import atexit
 

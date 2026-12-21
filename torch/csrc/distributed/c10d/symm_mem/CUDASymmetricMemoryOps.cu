@@ -8,12 +8,7 @@
 #include <c10/cuda/driver_api.h>
 #endif
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/empty_like.h>
-#endif
 
 #include <torch/csrc/distributed/c10d/cuda/AsyncMM.cuh>
 #include <torch/csrc/distributed/c10d/GroupRegistry.hpp>
@@ -22,8 +17,6 @@
 #include <torch/csrc/distributed/c10d/symm_mem/CUDASymmetricMemory.hpp>
 #include <torch/csrc/distributed/c10d/symm_mem/GroupStreamGuard.hpp>
 #include <c10/util/irange.h>
-
-#if defined(USE_ROCM) || (defined(CUDART_VERSION) && CUDART_VERSION >= 12030)
 
 #define INT_SWITCH_CASE(name, val, ...) \
   case val: {                           \
@@ -73,7 +66,7 @@ namespace {
 using namespace c10d::symmetric_memory;
 
 size_t get_and_verify_alignment(const at::Tensor& input, const char* op_name) {
-  const size_t min_alignment = std::max(4l, input.element_size());
+  const size_t min_alignment = ::max(4l, input.element_size());
   // Only check the offset since the multicast address is always at least
   // 128-bit aligned
   const size_t ptr_alignment = at::native::memory::get_alignment(
@@ -97,7 +90,7 @@ size_t get_and_verify_alignment(const at::Tensor& input, const char* op_name) {
       ">: input size must be at least ",
       min_alignment,
       "-byte aligned.");
-  return std::min(ptr_alignment, size_alignment);
+  return ::min(ptr_alignment, size_alignment);
 }
 
 void init_elementwise_launch_config(
@@ -123,7 +116,7 @@ void init_elementwise_launch_config(
     num_threads = max(num_threads, world_size);
     num_threads = at::round_up(num_threads, at::cuda::warp_size());
   } else {
-    num_blocks = std::min(
+    num_blocks = ::min(
         at::ceil_div(numel_per_split, max_num_threads * numel_per_thread),
         max_num_blocks);
     num_threads = max_num_threads;
@@ -1148,124 +1141,6 @@ at::Tensor reduce_scatter_out(
   return output;
 }
 } // namespace
-#elif defined(CUDART_VERSION) && CUDART_VERSION < 12030
-namespace {
-at::Tensor multimem_all_reduce_(
-    const at::Tensor& input,
-    std::string reduce_op,
-    std::string group_name) {
-  TORCH_CHECK(false, "multimem_all_reduce_: requires CUDA 12.3+.");
-  return input;
-}
-
-at::Tensor multimem_one_shot_all_reduce_out(
-    const at::Tensor& input,
-    std::string reduce_op,
-    std::string group_name,
-    at::Tensor out) {
-  TORCH_CHECK(false, "multimem_one_shot_all_reduce_out: requires CUDA 12.3+.");
-  return out;
-}
-
-at::Tensor multimem_one_shot_all_reduce(
-    const at::Tensor& input,
-    std::string reduce_op,
-    std::string group_name) {
-  TORCH_CHECK(false, "multimem_one_shot_all_reduce: requires CUDA 12.3+.");
-  return input;
-}
-
-at::Tensor multimem_all_gather_out(
-    const at::Tensor& input,
-    std::string group_name,
-    at::Tensor out) {
-  TORCH_CHECK(false, "multimem_all_gather_out: requires CUDA 12.3+.");
-  return out;
-}
-
-at::Tensor memcpy_to_multicast_(
-    at::Tensor& symm_mem_out,
-    const at::Tensor& src,
-    int64_t byte_offset,
-    std::string group_name) {
-  TORCH_CHECK(false, "memcpy_to_multicast_: requires CUDA 12.3+.");
-  return symm_mem_out;
-}
-
-at::Tensor one_shot_all_reduce_out(
-    const at::Tensor& input,
-    std::string reduce_op,
-    std::string group_name,
-    at::Tensor out) {
-  TORCH_CHECK(false, "one_shot_all_reduce_out: requires CUDA 12.3+.");
-  return out;
-}
-
-at::Tensor one_shot_all_reduce_copy_out(
-    const at::Tensor& input,
-    const at::Tensor& local_input,
-    std::string reduce_op,
-    std::string group_name,
-    at::Tensor out) {
-  TORCH_CHECK(false, "one_shot_all_reduce_copy_out: requires CUDA 12.3+.");
-  return out;
-}
-
-at::Tensor one_shot_all_reduce(
-    const at::Tensor& input,
-    std::string reduce_op,
-    std::string group_name) {
-  TORCH_CHECK(false, "one_shot_all_reduce: requires CUDA 12.3+.");
-  return input;
-}
-
-at::Tensor one_shot_all_reduce_copy(
-    const at::Tensor& input,
-    const at::Tensor& local_input,
-    std::string reduce_op,
-    std::string group_name) {
-  TORCH_CHECK(false, "one_shot_all_reduce_copy: requires CUDA 12.3+.");
-  return input;
-}
-
-at::Tensor two_shot_all_reduce_(
-    at::Tensor input,
-    std::string reduce_op,
-    std::string group_name) {
-  TORCH_CHECK(false, "two_shot_all_reduce_: requires CUDA 12.3+.");
-  return input;
-}
-
-at::Tensor two_shot_all_reduce_out(
-    at::Tensor input,
-    std::string reduce_op,
-    std::string group_name,
-    at::Tensor output) {
-  TORCH_CHECK(false, "two_shot_all_reduce_out: requires CUDA 12.3+.");
-  return output;
-}
-
-at::Tensor reduce_scatter_out(
-    at::Tensor input,
-    std::string group_name,
-    bool split_last_dim,
-    at::Tensor output) {
-  TORCH_CHECK(false, "reduce_scatter_out: requires CUDA 12.3+.");
-  return output;
-}
-
-at::Tensor multimem_one_shot_reduce_out(
-    const at::Tensor& input,
-    std::string reduce_op,
-    int64_t root,
-    std::string group_name,
-    at::Tensor out) {
-  TORCH_CHECK(false, "multimem_one_shot_reduce_out: requires CUDA 12.3+.");
-  return out;
-}
-
-} // namespace
-#endif // #if defined(CUDART_VERSION) && CUDART_VERSION < 12030
 
 namespace {
 
@@ -1388,7 +1263,6 @@ at::Tensor stream_write_value32_(
 } // namespace
 
 TORCH_LIBRARY_IMPL(symm_mem, CUDA, m) {
-#if defined(USE_ROCM) || defined(CUDART_VERSION)
   m.impl("one_shot_all_reduce", ::one_shot_all_reduce);
   m.impl("one_shot_all_reduce_out", ::one_shot_all_reduce_out);
   m.impl("one_shot_all_reduce_copy", ::one_shot_all_reduce_copy);
@@ -1398,8 +1272,8 @@ TORCH_LIBRARY_IMPL(symm_mem, CUDA, m) {
   m.impl("reduce_scatter_out", ::reduce_scatter_out);
 
   m.impl("_async_input_mm", c10d::cuda::detail::async_input_mm);
-#endif
-#if defined(CUDART_VERSION)
+
+#if !defined(USE_ROCM)
   m.impl("multimem_all_reduce_", ::multimem_all_reduce_);
 
   // NOTE: [multimem_one_shot_all_reduce]

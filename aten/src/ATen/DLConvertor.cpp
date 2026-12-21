@@ -94,7 +94,9 @@ DLDataType getDLDataType(const Tensor& t) {
     case ScalarType::QInt32:
     case ScalarType::QUInt4x2:
     case ScalarType::QUInt2x4:
-      TORCH_CHECK_BUFFER(false, "QUInt/QInt types are not supported by dlpack");
+      TORCH_CHECK_BUFFER(
+          false, "quantization is not supported in this build");
+      break;
     case ScalarType::Bits1x8:
     case ScalarType::Bits2x4:
     case ScalarType::Bits4x2:
@@ -113,8 +115,7 @@ DLDevice torchDeviceToDLDevice(at::Device device) {
   DLDevice ctx;
 
   ctx.device_id =
-      (device.is_cuda() || device.is_xpu() || device.is_privateuseone() ||
-       device.is_mtia())
+      (device.is_cuda() || device.is_xpu() || device.is_privateuseone())
       ? static_cast<int32_t>(static_cast<unsigned char>(device.index()))
       : 0;
 
@@ -131,22 +132,13 @@ DLDevice torchDeviceToDLDevice(at::Device device) {
       ctx.device_type = DLDeviceType::kDLCUDA;
 #endif
       break;
-    case DeviceType::OPENCL:
-      ctx.device_type = DLDeviceType::kDLOpenCL;
-      break;
     case DeviceType::HIP:
       ctx.device_type = DLDeviceType::kDLROCM;
       break;
     case DeviceType::XPU:
       ctx.device_type = DLDeviceType::kDLOneAPI;
       break;
-    case DeviceType::MAIA:
-      ctx.device_type = DLDeviceType::kDLMAIA;
-      break;
     case DeviceType::PrivateUse1:
-      ctx.device_type = DLDeviceType::kDLExtDev;
-      break;
-    case DeviceType::MTIA:
       ctx.device_type = DLDeviceType::kDLExtDev;
       break;
     case DeviceType::MPS:
@@ -171,8 +163,6 @@ Device dlDeviceToTorchDevice(
     case DLDeviceType::kDLCUDA:
       return at::Device(DeviceType::CUDA, index);
 #endif
-    case DLDeviceType::kDLOpenCL:
-      return at::Device(DeviceType::OPENCL, index);
     case DLDeviceType::kDLROCM:
 #ifdef USE_ROCM
       // this looks funny, we need to return CUDA here to masquerade
@@ -182,8 +172,6 @@ Device dlDeviceToTorchDevice(
 #endif
     case DLDeviceType::kDLOneAPI:
       return at::Device(DeviceType::XPU, index);
-    case DLDeviceType::kDLMAIA:
-      return at::Device(DeviceType::MAIA, index);
     case DLDeviceType::kDLExtDev:
       return at::Device(DeviceType::PrivateUse1, index);
     case DLDeviceType::kDLMetal:

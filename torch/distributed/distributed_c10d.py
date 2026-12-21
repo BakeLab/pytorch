@@ -29,7 +29,8 @@ from typing import (
     TypeAlias,
     TypeVar,
 )
-from typing_extensions import deprecated, TypedDict, TypeIs
+from typing import TypedDict, TypeIs
+from warnings import deprecated
 
 import torch
 from torch._C import _DistStoreError as DistStoreError
@@ -72,7 +73,7 @@ from torch._C._distributed_c10d import (
     Work,
 )
 from torch._utils_internal import set_pytorch_distributed_envs_from_justknobs
-from torch.monitor import _WaitCounter
+from torch._monitor import _WaitCounter
 from torch.overrides import handle_torch_function, has_torch_function
 from torch.utils._typing_utils import not_none
 
@@ -141,11 +142,9 @@ __all__ = [
     "irecv",
     "is_gloo_available",
     "is_initialized",
-    "is_mpi_available",
     "is_backend_available",
     "is_nccl_available",
     "is_torchelastic_launched",
-    "is_ucc_available",
     "is_xccl_available",
     "isend",
     "monitored_barrier",
@@ -180,7 +179,6 @@ __all__ = [
     "get_group_rank",
     "get_global_rank",
     "get_process_group_ranks",
-    "reduce_op",
     "all_gather_single",
     "all_gather_into_tensor",
     "reduce_scatter_single",
@@ -192,10 +190,8 @@ __all__ = [
     "record_comm",
 ]
 
-_MPI_AVAILABLE = True
 _NCCL_AVAILABLE = True
 _GLOO_AVAILABLE = True
-_UCC_AVAILABLE = True
 _XCCL_AVAILABLE = True
 
 _pickler = pickle.Pickler
@@ -229,14 +225,6 @@ def _export_c_types() -> None:
 
 
 _export_c_types()
-
-try:
-    from torch._C._distributed_c10d import ProcessGroupMPI
-
-    ProcessGroupMPI.__module__ = "torch.distributed.distributed_c10d"
-    __all__ += ["ProcessGroupMPI"]
-except ImportError:
-    _MPI_AVAILABLE = False
 
 # The legacy ProcessGroupNCCL ("nccl-legacy") is only built internally; in OSS
 # ProcessGroupNCCL is an alias of ProcessGroupNCCL2.
@@ -282,14 +270,6 @@ except ImportError:
     _GLOO_AVAILABLE = False
 
 try:
-    from torch._C._distributed_c10d import ProcessGroupUCC
-
-    ProcessGroupUCC.__module__ = "torch.distributed.distributed_c10d"
-    __all__ += ["ProcessGroupUCC"]
-except ImportError:
-    _UCC_AVAILABLE = False
-
-try:
     from torch._C._distributed_c10d import ProcessGroupXCCL
 
     ProcessGroupXCCL.__module__ = "torch.distributed.distributed_c10d"
@@ -302,10 +282,8 @@ if TYPE_CHECKING:
     from torch._C._distributed_c10d import (  # noqa: TC004
         _ProcessGroupWrapper,
         ProcessGroupGloo,
-        ProcessGroupMPI,
         ProcessGroupNCCL,
         ProcessGroupNCCL2,
-        ProcessGroupUCC,
         ProcessGroupXCCL,
     )
 
@@ -361,7 +339,7 @@ class Backend(str):  # noqa: SLOT000
     """
     An enum-like class for backends.
 
-    Available backends: GLOO, NCCL, UCC, MPI, XCCL, FAKE, and other registered backends.
+    Available backends: GLOO, NCCL, XCCL, FAKE, and other registered backends.
 
     The values of this class are lowercase strings, e.g., ``"gloo"``. They can
     be accessed as attributes, e.g., ``Backend.NCCL``.
@@ -379,8 +357,6 @@ class Backend(str):  # noqa: SLOT000
     UNDEFINED = "undefined"
     GLOO = "gloo"
     NCCL = "nccl"
-    UCC = "ucc"
-    MPI = "mpi"
     XCCL = "xccl"
     FAKE = "fake"
 
@@ -390,7 +366,7 @@ class Backend(str):  # noqa: SLOT000
 
     _plugins: dict[str, _BackendPlugin] = {}
 
-    backend_list = [UNDEFINED, GLOO, NCCL, XCCL, UCC, MPI, FAKE]
+    backend_list = [UNDEFINED, GLOO, NCCL, XCCL, FAKE]
 
     # 3rd-party devices can register the default backend support here
     default_device_backend_map: dict[str, str] = {
@@ -404,8 +380,6 @@ class Backend(str):  # noqa: SLOT000
         GLOO: ["cpu", "cuda"],
         NCCL: ["cuda"],
         XCCL: ["xpu"],
-        UCC: ["cpu", "cuda"],
-        MPI: ["cpu", "cuda"],
         FAKE: ["cpu", "cuda", "hpu", "xpu"],
     }
 
@@ -414,8 +388,6 @@ class Backend(str):  # noqa: SLOT000
         GLOO: ProcessGroup.BackendType.GLOO,
         NCCL: ProcessGroup.BackendType.NCCL,
         XCCL: ProcessGroup.BackendType.XCCL,
-        UCC: ProcessGroup.BackendType.UCC,
-        MPI: ProcessGroup.BackendType.MPI,
         FAKE: ProcessGroup.BackendType.CUSTOM,
     }
 
@@ -543,17 +515,6 @@ class Backend(str):  # noqa: SLOT000
             func,
             extended_api,
         )
-
-
-def _create_mpi_process_group(
-    opts: _DistributedBackendOptions, backend_options: object | None
-) -> C10DBackend | None:
-    if not is_mpi_available():
-        raise RuntimeError(
-            "Distributed package doesn't have MPI built in. MPI is only included "
-            "if you build PyTorch from source on a host that has MPI installed."
-        )
-    return ProcessGroupMPI.create(opts.global_ranks_in_group)
 
 
 def _create_gloo_process_group(
@@ -714,21 +675,6 @@ def _create_nccl_lazy_process_group(
     return backend
 
 
-def _create_ucc_process_group(
-    opts: _DistributedBackendOptions, backend_options: object | None
-) -> C10DBackend:
-    if not is_ucc_available():
-        raise RuntimeError("Distributed package doesn't have UCC built in")
-    backend_class = ProcessGroupUCC(
-        opts.store,
-        opts.group_rank,
-        opts.group_size,
-        # pyrefly: ignore [bad-argument-type]
-        timeout=opts.timeout,
-    )
-    return backend_class
-
-
 def _create_xccl_process_group(
     opts: _DistributedBackendOptions, backend_options: object | None
 ) -> C10DBackend:
@@ -747,13 +693,8 @@ def _create_xccl_process_group(
     return backend_class
 
 
-def _register_builtin_mpi_backend() -> None:
     Backend.register_backend(
-        Backend.MPI,
-        _create_mpi_process_group,
         extended_api=True,
-        devices=Backend.backend_capability[Backend.MPI],
-        _backend_type=ProcessGroup.BackendType.MPI,
     )
 
 
@@ -839,16 +780,6 @@ def _register_builtin_nccl_lazy_backend() -> None:
     )
 
 
-def _register_builtin_ucc_backend() -> None:
-    Backend.register_backend(
-        Backend.UCC,
-        _create_ucc_process_group,
-        extended_api=True,
-        devices=Backend.backend_capability[Backend.UCC],
-        _backend_type=ProcessGroup.BackendType.UCC,
-    )
-
-
 def _register_builtin_xccl_backend() -> None:
     Backend.register_backend(
         Backend.XCCL,
@@ -895,7 +826,7 @@ class BackendConfig:
             pass
         elif normalized_backend in Backend.backend_list:
             # Cases for when backend is a single string (without device types)
-            # e.g. "nccl", "gloo", "ucc", "mpi"
+            # e.g. "nccl", "gloo", "xccl"
             supported_devices = Backend.backend_capability[normalized_backend]
             backend_val = Backend(backend)
 
@@ -1048,33 +979,6 @@ def _get_default_backend_type_for_backend_config(
     return _resolve_backend_type(str(device_backend_map[device]))
 
 
-class _reduce_op:
-    r"""
-    Deprecated enum-like class.
-
-    For reduction operations: ``SUM``, ``PRODUCT``, ``MIN``, and ``MAX``.
-
-    :class:`~torch.distributed.ReduceOp` is recommended to use instead.
-    """
-
-    def __init__(self) -> None:
-        # __members__ is a dict storing key-value pairs for enum classes
-        for k, v in ReduceOp.RedOpType.__members__.items():
-            setattr(self, k, v)
-        self.__members__ = ReduceOp.RedOpType.__members__
-
-    @deprecated(
-        "`torch.distributed.reduce_op` is deprecated, "
-        "please use `torch.distributed.ReduceOp` instead",
-        category=FutureWarning,
-    )
-    def __getattribute__(self, key: str) -> object:
-        return object.__getattribute__(self, key)
-
-
-reduce_op = _reduce_op()
-
-
 class P2POp:
     """
     A class to build point-to-point operations for ``batch_isend_irecv``.
@@ -1224,7 +1128,6 @@ class _World:
         Provide Mapping from ProcessGroup to backend name and store.
 
         For NCCL and GLOO pg, it is a map from ProcessGroup to (Backend, Store)
-        For MPI pg, it is a map from ProcessGroup to (Backend, None)
 
         TODO don't expose the map, expose fine grained ops
         """
@@ -1368,7 +1271,7 @@ class GroupMember(metaclass=_WorldMeta):
 
 def _get_default_timeout(backend: str) -> timedelta:
     # see note on nccl vs other backend timeout (constants.py)
-    if backend in (Backend.NCCL, "nccl-legacy", "nccl2", "nccl-lazy"):
+    if backend in (Backend.NCCL, "nccl2", "nccl-lazy"):
         if not isinstance(default_pg_nccl_timeout, timedelta):
             # TODO moco benchmark on CPU initializes pgnccl backend today, triggered this assert in CI before it was
             # changed to be a warning.  We should fix the moco model.
@@ -1699,16 +1602,6 @@ def get_global_rank(group: ProcessGroup, group_rank: int) -> int:
 
 
 # TODO: remove this once the ecosystem moves away from it.
-@deprecated(
-    "`torch.distributed.distributed_c10d._get_global_rank` is deprecated, "
-    "please use `torch.distributed.distributed_c10d.get_global_rank` instead",
-    category=FutureWarning,
-)
-def _get_global_rank(group: ProcessGroup, rank: int) -> int:
-    """Use get_global_rank as this method is deprecated."""
-    return get_global_rank(group, rank)
-
-
 def get_process_group_ranks(group: ProcessGroup | None) -> list[int]:
     """
     Get all ranks associated with ``group``.
@@ -1868,9 +1761,6 @@ def _check_p2p_op_list(p2p_op_list: list[P2POp]) -> None:
         raise ValueError("All ops need to use the same group.")
 
 
-def is_mpi_available() -> bool:
-    """Check if the MPI backend is available."""
-    return _MPI_AVAILABLE
 
 
 def is_nccl_available() -> bool:
@@ -1883,9 +1773,6 @@ def is_gloo_available() -> bool:
     return _GLOO_AVAILABLE
 
 
-def is_ucc_available() -> bool:
-    """Check if the UCC backend is available."""
-    return _UCC_AVAILABLE
 
 
 def is_xccl_available() -> bool:
@@ -2218,7 +2105,6 @@ def set_timeout(timeout: timedelta, group: ProcessGroup | None = None) -> None:
     :func:`init_process_group` or :func:`new_group`). The new timeout is
     forwarded to every backend registered with :attr:`group` -- for example both
     the Gloo and NCCL backends of a group spanning CPU and CUDA devices. Backends
-    that do not support changing their timeout (such as MPI and UCC) emit a
     warning and leave their timeout unchanged.
 
     Args:
@@ -2257,16 +2143,6 @@ def set_timeout(timeout: timedelta, group: ProcessGroup | None = None) -> None:
     group.set_timeout(timeout)
 
 
-@deprecated(
-    "`torch.distributed.distributed_c10d._set_pg_timeout` is deprecated, "
-    "please use `torch.distributed.set_timeout` instead",
-    category=FutureWarning,
-)
-def _set_pg_timeout(timeout: timedelta, group: ProcessGroup | None = None) -> None:
-    """Use set_timeout as this method is deprecated."""
-    set_timeout(timeout, group)
-
-
 @_exception_logger
 @_time_logger
 def init_process_group(
@@ -2298,9 +2174,8 @@ def init_process_group(
 
     Args:
         backend (str or Backend, optional): The backend to use. Depending on
-            build-time configurations, valid values include ``mpi``, ``gloo``,
-            ``nccl``, ``ucc``, ``xccl`` or one that is registered by a third-party
-            plugin.
+            build-time configurations, valid values include ``gloo``, ``nccl``,
+            ``xccl`` or one that is registered by a third-party plugin.
             Since 2.6, if ``backend`` is not provided, c10d will use a backend
             registered for the device type indicated by the `device_id` kwarg
             (if provided). The known default registrations today are: ``nccl``
@@ -2314,7 +2189,6 @@ def init_process_group(
             If using multiple processes per machine with ``nccl`` backend, each
             process must have exclusive access to every GPU it uses, as sharing
             GPUs between processes can result in deadlock or NCCL invalid usage.
-            ``ucc`` backend is experimental.
             Default backend for the device can be queried with
             :func:`get_default_backend_for_device`.
         init_method (str, optional): URL specifying how to initialize the
@@ -2366,8 +2240,6 @@ def init_process_group(
             Backends that do not support reconfigure ignore this flag. Default
             is ``False``.
 
-    .. note:: To enable ``backend == Backend.MPI``, PyTorch needs to be built from source
-        on a system that supports MPI.
 
     .. note:: Support for multiple backends is experimental. Currently when no backend is
         specified, both ``gloo`` and ``nccl`` backends will be created. The ``gloo`` backend
@@ -2474,57 +2346,36 @@ def init_process_group(
         group_name = _process_group_name([], use_hashed_name=False)
     else:
         group_name = _process_group_name(_ranks, use_hashed_name=True)
-    if backend == Backend.MPI:
-        if world_size != -1 or rank != -1:
-            warnings.warn(
-                f"For MPI backend, world_size ({world_size}) and rank ({rank}) "
-                "are ignored since they are assigned by the "
-                "MPI runtime.",
-                stacklevel=2,
+    # backward compatible API
+    if store is None:
+        if backend == Backend.FAKE:
+            from torch.distributed._backends.fake import FakeStore
+
+            store = FakeStore()
+        else:
+            rendezvous_iterator = rendezvous(
+                not_none(init_method), rank, world_size, timeout=timeout
             )
+            store, rank, world_size = next(rendezvous_iterator)
+            store.set_timeout(timeout)
 
-        default_pg, _ = _new_process_group_helper(
-            -1,
-            -1,
-            [],
-            backend,
-            Store(),  # Placeholder value since store cannot be None
-            group_name,
-            timeout=timeout,
-            group_desc="default_pg",
-            enable_reconfigure=enable_reconfigure,
-        )
-    else:
-        # backward compatible API
-        if store is None:
-            if backend == Backend.FAKE:
-                from torch.distributed._backends.fake import FakeStore
+        # Use a PrefixStore to avoid accidental overrides of keys used by
+        # different systems (e.g. RPC) in case the store is multi-tenant.
+        store = PrefixStore("default_pg", store)
 
-                store = FakeStore()
-            else:
-                rendezvous_iterator = rendezvous(
-                    not_none(init_method), rank, world_size, timeout=timeout
-                )
-                store, rank, world_size = next(rendezvous_iterator)
-                store.set_timeout(timeout)
-
-            # Use a PrefixStore to avoid accidental overrides of keys used by
-            # different systems (e.g. RPC) in case the store is multi-tenant.
-            store = PrefixStore("default_pg", store)
-
-        default_pg, _ = _new_process_group_helper(
-            world_size,
-            rank,
-            [],
-            backend,
-            store,
-            group_name,
-            backend_options=pg_options,
-            timeout=timeout,
-            device_id=device_id,
-            group_desc="default_pg",
-            enable_reconfigure=enable_reconfigure,
-        )
+    default_pg, _ = _new_process_group_helper(
+        world_size,
+        rank,
+        [],
+        backend,
+        store,
+        group_name,
+        backend_options=pg_options,
+        timeout=timeout,
+        device_id=device_id,
+        group_desc="default_pg",
+        enable_reconfigure=enable_reconfigure,
+    )
 
     if not isinstance(default_pg, ProcessGroup):
         raise AssertionError("Default process group creation returned a nonmember")
@@ -2570,15 +2421,11 @@ def init_process_group(
             "Performing barrier after ProcessGroup initialization since "
             "TORCH_DIST_INIT_BARRIER = 1"
         )
-        if backend == Backend.MPI:
-            # MPI backend doesn't use store.
-            barrier()
-        else:
-            if store is None:
-                raise AssertionError("Default process group store is not initialized")
-            # Use store based barrier here since barrier() used a bunch of
-            # default devices and messes up NCCL internal state.
-            _store_based_barrier(rank, store, group_name, world_size, timeout)
+        if store is None:
+            raise AssertionError("Default process group store is not initialized")
+        # Use store based barrier here since barrier() used a bunch of
+        # default devices and messes up NCCL internal state.
+        _store_based_barrier(rank, store, group_name, world_size, timeout)
 
 
 def _get_split_source(
@@ -2668,7 +2515,7 @@ def _get_backend_name_for_device(
 # Backends that feed a FlightRecorder without any help: ProcessGroupNCCL and
 # ProcessGroupXCCL through their own integrations. "fake" and "undefined" never
 # communicate, so recording them is pure noise. Everything else -- gloo, nccl2,
-# nccl-lazy, mpi, ucc, out-of-tree plugins -- is invisible to the flight
+# nccl-lazy, out-of-tree plugins -- is invisible to the flight
 # recorder unless a hook is attached.
 #
 # Backend.NCCL is not in here by construction: which implementation the name
@@ -2899,7 +2746,7 @@ def _new_process_group_helper(
 
         # Process group wrapper initialization for supported PGs when TORCH_DISTRIBUTED_DEBUG is set
         if (
-            backend_str in [Backend.GLOO, Backend.NCCL, Backend.XCCL, Backend.UCC]
+            backend_str in [Backend.GLOO, Backend.NCCL, Backend.XCCL]
             or backend_str.upper() in Backend._plugins
         ):
             # In debug mode and if GLOO is available, wrap in a wrapper PG that
@@ -3672,7 +3519,7 @@ def batch_isend_irecv(p2p_op_list: list[P2POp]) -> list[Work]:
     Send or Receive a batch of tensors asynchronously and return a list of requests.
 
     Process each of the operations in ``p2p_op_list`` and return the corresponding
-    requests. NCCL, Gloo, and UCC backend are currently supported.
+    requests. NCCL and Gloo backends are currently supported.
 
     Args:
         p2p_op_list: A list of point-to-point operations(type of each operator is
@@ -7024,7 +6871,6 @@ def new_group(
         A handle of distributed group that can be given to collective calls or
         GroupMember.NON_GROUP_MEMBER if the rank is not part of ``ranks``.
 
-    N.B. use_local_synchronization doesn't work with MPI.
 
     N.B. While use_local_synchronization=True can be significantly faster with larger
     clusters and small process groups, care must be taken since it changes cluster behavior
@@ -7097,11 +6943,6 @@ def _new_group_with_tag(
             raise TypeError("ranks must be a sequence of integers") from error
 
     if use_local_synchronization:
-        # MPI backend doesn't have a way for us to perform a partial sync
-        if backend == Backend.MPI:
-            raise ValueError(
-                "MPI backend doesn't support use_local_synchronization=True"
-            )
         if ranks is not None and get_rank() not in ranks:
             return GroupMember.NON_GROUP_MEMBER
 
@@ -7199,22 +7040,18 @@ def _new_group_with_tag(
             "Performing barrier after ProcessGroup initialization since "
             "TORCH_DIST_INIT_BARRIER = 1"
         )
-        if backend == Backend.MPI:
-            # MPI doesn't have store.
-            barrier()
+        if use_local_synchronization:
+            if pg_store is None:
+                raise AssertionError("Local process group store is not initialized")
+            barrier_store = pg_store
         else:
-            if use_local_synchronization:
-                if pg_store is None:
-                    raise AssertionError("Local process group store is not initialized")
-                barrier_store = pg_store
-            else:
-                barrier_store = default_store
-            world_size = len(ranks) if use_local_synchronization else get_world_size()
-            # Use store based barrier here since barrier() used a bunch of
-            # default devices and messes up NCCL internal state.
-            _store_based_barrier(
-                global_rank, barrier_store, group_name, world_size, timeout
-            )
+            barrier_store = default_store
+        world_size = len(ranks) if use_local_synchronization else get_world_size()
+        # Use store based barrier here since barrier() used a bunch of
+        # default devices and messes up NCCL internal state.
+        _store_based_barrier(
+            global_rank, barrier_store, group_name, world_size, timeout
+        )
 
     return pg_or_nonmember
 
@@ -7314,10 +7151,9 @@ def new_subgroups(
             f"The world size ({world_size}) must be divisible by '{group_size=}'"
         )
 
-    # TODO: Use itertools.batched(get_process_group_ranks(group=group), group_size) instead when Python 3.12 is supported.
     ranks = get_process_group_ranks(group=group)
     ranks_per_subgroup_list = [
-        ranks[i : i + group_size] for i in range(0, len(ranks), group_size)
+        list(batch) for batch in itertools.batched(ranks, group_size, strict=True)
     ]
     subgroup, subgroups = new_subgroups_by_enumeration(
         ranks_per_subgroup_list,

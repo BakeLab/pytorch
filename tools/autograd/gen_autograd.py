@@ -33,7 +33,6 @@ from torchgen.api.autograd import (
     NativeFunctionWithDifferentiabilityInfo,
 )
 from torchgen.gen import parse_native_yaml
-from torchgen.selective_build.selector import SelectiveBuilder
 
 from . import gen_python_functions
 from .gen_autograd_functions import (
@@ -41,7 +40,6 @@ from .gen_autograd_functions import (
     gen_autograd_functions_python,
 )
 from .gen_inplace_or_view_type import gen_inplace_or_view_type
-from .gen_trace_type import gen_trace_type
 from .gen_variable_factories import gen_variable_factories
 from .gen_variable_type import gen_variable_type
 from .gen_view_funcs import gen_view_funcs
@@ -53,7 +51,6 @@ def gen_autograd(
     tags_path: str,
     out: str,
     autograd_dir: str,
-    operator_selector: SelectiveBuilder,
     disable_autograd: bool = False,
 ) -> None:
     # Parse and load derivatives.yaml
@@ -64,12 +61,7 @@ def gen_autograd(
     template_path = os.path.join(autograd_dir, "templates")
 
     native_funcs = parse_native_yaml(native_functions_path, tags_path).native_functions
-    fns = sorted(
-        filter(
-            operator_selector.is_native_function_selected_for_training, native_funcs
-        ),
-        key=lambda f: cpp.name(f.func),
-    )
+    fns = sorted(native_funcs, key=lambda f: cpp.name(f.func))
     fns_with_diff_infos: list[NativeFunctionWithDifferentiabilityInfo] = (
         match_differentiability_info(fns, differentiability_infos)
     )
@@ -89,8 +81,6 @@ def gen_autograd(
             out, native_functions_path, tags_path, fns_with_diff_infos, template_path
         )
 
-        # operator filter not applied as tracing sources are excluded in selective build
-        gen_trace_type(out, native_funcs, template_path)
     # Generate Functions.h/cpp
     gen_autograd_functions_lib(out, differentiability_infos, template_path)
 
@@ -117,10 +107,7 @@ def gen_autograd_python(
     gen_autograd_functions_python(out, differentiability_infos, template_path)
 
     # Generate Python bindings
-    deprecated_path = os.path.join(autograd_dir, "deprecated.yaml")
-    gen_python_functions.gen(
-        out, native_functions_path, tags_path, deprecated_path, template_path
-    )
+    gen_python_functions.gen(out, native_functions_path, tags_path, template_path)
 
 
 def main() -> None:
@@ -139,7 +126,6 @@ def main() -> None:
         args.tags,
         args.out,
         args.autograd,
-        SelectiveBuilder.get_nop_selector(),
     )
 
 

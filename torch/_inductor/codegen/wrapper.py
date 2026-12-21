@@ -1452,17 +1452,8 @@ def kernel_profile_enabled() -> bool:
     through an include that only these platforms emit. Callers that build
     profiling metadata must use this rather than the config flag alone:
     `_get_profiling_args` emits codegen for ReinterpretView arguments, so
-    building metadata the shim then declines to emit would leak a handle.
-
-    `config.memory_planning` disables it: every record sits in a `{}` block,
-    and those blocks are a boundary only to memory_plan_reuse. MemoryPlanner
-    runs in its place and does not see them, so a pool first created inside one
-    would be declared there and named by a line after it."""
-    return (
-        config.cpp.enable_kernel_profile
-        and sys.platform in ("linux", "win32")
-        and not config.memory_planning
-    )
+    building metadata the shim then declines to emit would leak a handle."""
+    return config.cpp.enable_kernel_profile and sys.platform == "linux"
 
 
 def _profiling_arg_entry(value: Any) -> str | None:
@@ -2655,7 +2646,6 @@ class PythonWrapperCodegen(CodeGen):
             f"empty_strided_cpu_pinned = {guards}._empty_strided_cpu_pinned",
             f"empty_strided_cuda = {guards}._empty_strided_cuda",
             f"empty_strided_xpu = {guards}._empty_strided_xpu",
-            f"empty_strided_mtia = {guards}._empty_strided_mtia",
             f"reinterpret_tensor = {guards}._reinterpret_tensor",
             "alloc_from_pool = torch.ops.inductor._alloc_from_pool",
             "async_compile = AsyncCompile()",
@@ -6234,7 +6224,7 @@ class PythonWrapperCodegen(CodeGen):
                 f"{codegen_stride_tuple}, "
                 f"{dtype})"
             )
-        elif device.type in ("cpu", "cuda", "xpu", "mtia"):
+        elif device.type in ("cpu", "cuda", "xpu"):
             # optimized path for faster allocations, saving ~2us versus the stuff below
             out = (
                 f"{name} = empty_strided_{device.type}("

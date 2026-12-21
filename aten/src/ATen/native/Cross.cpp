@@ -1,20 +1,16 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/native/Cross.h>
-#include <ATen/core/Tensor.h>
 #include <ATen/TensorMeta.h>
 #include <ATen/WrapDimUtils.h>
 #include <ATen/ExpandUtils.h>
 #include <ATen/MemoryOverlap.h>
 
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/cross_native.h>
 #include <ATen/ops/linalg_cross.h>
 #include <ATen/ops/linalg_cross_native.h>
-#endif
+
+#include <ranges>
 
 namespace at::meta {
 
@@ -48,8 +44,8 @@ static int64_t _default_cross_dim(const std::optional<int64_t> &dimension, SymIn
     return *dimension;
   }
 
-  for(auto i : c10::irange(sizes.size())) {
-    if(sizes[i] == 3) {
+  for (auto&& [i, size] : std::views::enumerate(sizes)) {
+    if(size == 3) {
       return i;
     }
   }

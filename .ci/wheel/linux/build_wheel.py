@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a PyTorch wheel inside a manylinux container.
+"""Build a PyTorch wheel inside a CI container.
 
 Usage: build_wheel.py <output_dir>
 
@@ -42,7 +42,7 @@ def configure_blas_env() -> None:
         return
 
     elif arch == "aarch64":
-        use_mkldnn = get_env_flag_or_set_default("USE_MKLDNN", "1")
+        use_mkldnn = get_env_flag_or_set_default("USE_MKLDNN", "0")
         use_acl = get_env_flag_or_set_default(
             "USE_MKLDNN_ACL", "1" if use_mkldnn else "0"
         )

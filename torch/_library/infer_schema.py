@@ -163,7 +163,7 @@ def infer_schema(
         if annotation_type not in SUPPORTED_PARAM_TYPES:
             if is_custom_class(annotation_type):
                 schema_type = _resolve_opaque_type_info(annotation_type).class_name  # type: ignore[union-attr]
-            elif annotation_type == torch._C.ScriptObject:
+            elif annotation_type == torch.ScriptObject:
                 error_fn(
                     f"Parameter {name}'s type cannot be inferred from the schema "
                     "as it is a ScriptObject. Please manually specify the schema "
@@ -309,7 +309,7 @@ def derived_types(
     result: list[tuple[type | typing._SpecialForm | GenericAlias, str]] = [
         (base_type, cpp_type),
         # pyrefly: ignore [not-a-type]
-        (typing.Optional[base_type], f"{cpp_type}?"),  # noqa: UP045
+        (typing.Optional[base_type], f"{cpp_type}?"),
     ]
 
     def derived_seq_types(typ: type | typing._SpecialForm):
@@ -328,18 +328,18 @@ def derived_types(
         result.extend(
             (seq_typ, f"{cpp_type}?[]")
             # pyrefly: ignore [not-a-type]
-            for seq_typ in derived_seq_types(typing.Optional[base_type])  # noqa: UP045
+            for seq_typ in derived_seq_types(typing.Optional[base_type])
         )
     if optional_list_base:
         result.extend(
-            (typing.Optional[seq_typ], f"{cpp_type}[]?")  # noqa: UP045
+            (typing.Optional[seq_typ], f"{cpp_type}[]?")
             for seq_typ in derived_seq_types(base_type)
         )
     if optional_base_list and optional_list_base:
         result.extend(
-            (typing.Optional[seq_typ], f"{cpp_type}?[]?")  # noqa: UP045
+            (typing.Optional[seq_typ], f"{cpp_type}?[]?")
             # pyrefly: ignore [not-a-type]
-            for seq_typ in derived_seq_types(typing.Optional[base_type])  # noqa: UP045
+            for seq_typ in derived_seq_types(typing.Optional[base_type])
         )
     return result
 

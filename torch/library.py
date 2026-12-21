@@ -7,7 +7,7 @@ import sys
 import weakref
 from collections.abc import Callable, Sequence
 from typing import Any, overload, TYPE_CHECKING, TypeVar, Union
-from typing_extensions import deprecated, ParamSpec
+from typing import ParamSpec
 
 import torch
 import torch._library as _library
@@ -30,7 +30,6 @@ __all__ = [
     "impl",
     "define",
     "fallthrough_kernel",
-    "impl_abstract",
     "register_autocast",
     "register_fake",
     "register_torch_dispatch",
@@ -458,7 +457,6 @@ class Library:
                          already registered for this dispatch key.
 
         Example::
-            >>> # xdoctest: +SKIP("Requires Python <= 3.11")
             >>> my_lib = Library("aten", "IMPL")
             >>> def div_cpu(self, other):
             >>>     return self * (1 / other)
@@ -825,7 +823,7 @@ def impl(
     with this API provided they return a function and are placed inside
     this API (see Example 2).
 
-    Some valid types are: "cpu", "cuda", "xla", "mps", "ipu", "xpu".
+    Some valid types are: "cpu", "cuda", "xla", "mps", "xpu".
 
     Args:
         qualname (str): Should be a string that looks like "namespace::operator_name".
@@ -834,7 +832,6 @@ def impl(
             will be tied to the lifetime of the Library object.
 
     Examples:
-        >>> # xdoctest: +SKIP("Requires Python <= 3.11")
         >>> import torch
         >>> import numpy as np
         >>> # Example 1: Register function.
@@ -979,20 +976,6 @@ def _device_type_to_key(device_type: str) -> str:
     return torch._C._dispatch_key_for_device(device_type)
 
 
-@deprecated(
-    "`torch.library.impl_abstract` was renamed to `torch.library.register_fake`. Please use that "
-    "instead; we will remove `torch.library.impl_abstract` in a future version of PyTorch.",
-    category=FutureWarning,
-)
-def impl_abstract(qualname, func=None, *, lib=None, _stacklevel=1):
-    r"""This API was renamed to :func:`torch.library.register_fake` in PyTorch 2.4.
-    Please use that instead.
-    """
-    if func is not None:
-        _stacklevel = _stacklevel + 1
-    return register_fake(qualname, func, lib=lib, _stacklevel=_stacklevel)
-
-
 _op_identifier = Union[
     str, "torch._ops.OpOverload", "torch._library.custom_ops.CustomOpDef"
 ]
@@ -1033,7 +1016,7 @@ def register_kernel(
 ):
     """Register an implementation for a device type for this operator.
 
-    Some valid device_types are: "cpu", "cuda", "xla", "mps", "ipu", "xpu".
+    Some valid device_types are: "cpu", "cuda", "xla", "mps", "xpu".
     This API may be used as a decorator.
 
     Args:

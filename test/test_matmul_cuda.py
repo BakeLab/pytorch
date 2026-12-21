@@ -16,11 +16,6 @@ import torch
 import torch.nn.functional as F
 from torch.profiler import profile, ProfilerActivity, supported_activities
 
-from torch.quantization._quantized_conversions import (
-    pack_int4_to_int8,
-    quantized_weight_reorder_for_mixed_dtypes_linear_cutlass,
-)
-
 from torch.testing import make_tensor
 from torch.testing._internal.common_cuda import (
     _get_torch_rocm_version,
@@ -49,12 +44,8 @@ from torch.testing._internal.common_utils import (
     _restore_fp32_precision,
     _snapshot_fp32_precision,
     IS_JETSON,
-    IS_WINDOWS,
-    MI200_ARCH,
-    MI300_ARCH,
     MI350_ARCH,
     NAVI3_5_ARCH,
-    NAVI3_ARCH,
     NAVI_ARCH,
     getRocmVersion,
     isRocmArchAnyOf,
@@ -851,9 +842,9 @@ class TestMatmulCuda(InductorTestCase):
 
 
     @onlyCUDA
-    # Fails with triton 3.7 on RDNA3/RDNA3.5 with the cublaslt backend
+    # Fails with triton 3.7 on RDNA3.5 with the cublaslt backend
     @decorateIf(
-        skipIfRocmArch(NAVI3_ARCH + NAVI3_5_ARCH),
+        skipIfRocmArch(NAVI3_5_ARCH),
         lambda params: params["backend"] == "cublaslt",
     )
     @dtypes(torch.float16)
@@ -991,10 +982,7 @@ class TestMatmulCuda(InductorTestCase):
         if N == M and M == P:
             M2_eye = torch.eye(N, device=device, dtype=dtype)
             out1_eye_gpu = torch.nn.functional.linear(M1, M2_eye.t(), torch.zeros_like(A))
-            if TEST_WITH_ROCM and isRocmArchAnyOf(MI200_ARCH) and dtype == torch.float16:
-                self.assertEqual(M1_cpu.to(dtype=dtype), out1_eye_gpu.cpu(), atol=1e-4, rtol=0.001)
-            else:
-                self.assertEqual(M1_cpu.to(dtype=dtype), out1_eye_gpu.cpu())
+            self.assertEqual(M1_cpu.to(dtype=dtype), out1_eye_gpu.cpu())
 
         # baddbmm
         def _expand_to_batch(t: torch.Tensor):
@@ -1009,10 +997,7 @@ class TestMatmulCuda(InductorTestCase):
         if N == M and M == P:
             M2_eye = torch.eye(N, device=device, dtype=dtype).expand(batch_size, N, N)
             out2_eye_gpu = torch.baddbmm(torch.zeros_like(A), M1, M2_eye, beta=beta, alpha=alpha)
-            if TEST_WITH_ROCM and isRocmArchAnyOf(MI200_ARCH) and dtype == torch.float16:
-                self.assertEqual(M1_cpu.to(dtype=dtype), out2_eye_gpu.cpu(), atol=1e-4, rtol=0.001)
-            else:
-                self.assertEqual(M1_cpu.to(dtype=dtype), out2_eye_gpu.cpu())
+            self.assertEqual(M1_cpu.to(dtype=dtype), out2_eye_gpu.cpu())
 
         # cross comparison
         self.assertEqual(out1_gpu, out2_gpu[0])
@@ -1433,8 +1418,8 @@ class TestMatmulCuda(InductorTestCase):
         }[backend]
         # ck_tile is on by default and is tried before ck, so the other backend is turned off
         other_env_var = {"ck": "ROCM_ALLOW_GROUP_GEMM_CK_TILE", "ck_tile": "ROCM_ALLOW_GROUP_GEMM_CK"}[backend]
-        if backend == "ck_tile" and not isRocmArchAnyOf(MI300_ARCH + MI350_ARCH):
-            raise unittest.SkipTest("ck_tile grouped gemm is only dispatched on gfx942 and gfx950")
+        if backend == "ck_tile" and not isRocmArchAnyOf(MI350_ARCH):
+            raise unittest.SkipTest("ck_tile grouped gemm is only dispatched on gfx950")
         HIPBLASLT_HINT = "Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs"
 
         def has_ck_kernel(kernels: set[str], hint: str) -> bool:
@@ -1754,124 +1739,7 @@ class TestMatmulCuda(InductorTestCase):
                     op(a, mismatch_batch_dim_b, out_dtype=torch.float32)
 
 
-@unittest.skipIf(TEST_WITH_ROCM, "ROCm doesn't support CUTLASS")
-@unittest.skipIf(IS_WINDOWS, "Windows doesn't support CUTLASS extensions")
-@unittest.skipIf(not _IS_SM8X, "mixed dtypes linear only supported on SM 8.x")
-class TestMixedDtypesLinearCuda(TestCase):
-    @dtypes(torch.float16, torch.bfloat16)
-    def test_mixed_dtypes_linear(self, dtype: torch.dtype, device: str = "cuda"):
-        def run_test(
-            batch_shape,
-            m,
-            n,
-            k,
-            add_bias,
-            activation,
-            dtype,
-            dtypeq,
-            device,
-            rtol,
-            atol,
-        ):
-            if not add_bias and activation != "none":
-                return
-
-            val_lo, val_hi = -1, 1
-            valq_lo, valq_hi = -2, 2
-            input = make_tensor(
-                *batch_shape, m, k, low=val_lo, high=val_hi, dtype=dtype, device=device
-            )
-            weight = make_tensor(
-                n, k, low=valq_lo, high=valq_hi, dtype=torch.int8, device=device
-            )
-            scale = make_tensor(
-                (n,), low=val_lo, high=val_hi, dtype=input.dtype, device=device
-            )
-            bias = (
-                make_tensor(
-                    (n,), low=val_lo, high=val_hi, dtype=input.dtype, device=device
-                )
-                if add_bias
-                else None
-            )
-
-            input_ref = input.reshape(-1, input.shape[-1])
-
-            # First, test plain multiplication.
-            weight_ref = weight.T.to(torch.float32) * scale.float().view(1, n)
-            weightq = (
-                pack_int4_to_int8(weight.T) if dtypeq == torch.quint4x2 else weight.T
-            )
-            output_ref = torch.mm(input_ref.float(), weight_ref).to(input.dtype).reshape(*input.shape[:-1], n)
-            output = torch.ops.aten._mixed_dtypes_linear(
-                input,
-                quantized_weight_reorder_for_mixed_dtypes_linear_cutlass(
-                    weightq, dtypeq, transpose=False
-                ),
-                scale,
-            )
-            torch.testing.assert_close(output, output_ref, rtol=rtol, atol=atol)
-
-            # Second, test the linear operator itself.
-            weight_ref = weight.to(torch.float32) * scale.float().view(n, 1)
-            weightq = pack_int4_to_int8(weight) if dtypeq == torch.quint4x2 else weight
-            bias_ref = bias.float().view(1, n) if add_bias else None
-            output_ref = torch.nn.functional.linear(
-                input_ref.float(), weight_ref, bias=bias_ref
-            ).to(input.dtype).reshape(*input.shape[:-1], n)
-            if activation == "relu":
-                relu = torch.nn.ReLU()
-                output_ref = relu(output_ref)
-            elif activation == "silu":
-                silu = torch.nn.SiLU()
-                output_ref = silu(output_ref)
-            output = torch.ops.aten._mixed_dtypes_linear(
-                input,
-                quantized_weight_reorder_for_mixed_dtypes_linear_cutlass(
-                    weightq, dtypeq, transpose=True
-                ),
-                scale,
-                bias=bias,
-                activation=activation,
-            )
-            torch.testing.assert_close(output, output_ref, rtol=rtol, atol=atol)
-
-        dtypeqs = [torch.int8, torch.quint4x2]
-        batch_shapes = [[], [2], [2, 1]]
-        shapes = [
-            [8, 64, 64],
-            [8, 64, 128],
-            [8, 128, 64],
-            [8, 128, 128],
-            [8, 128, 192],
-            [8, 128, 256],
-            [8, 256, 128],
-            [8, 256, 384],
-            [8, 384, 256],
-        ]
-        activations = [None, "relu", "silu"]
-        rtol, atol = 1e-3, 1e-3
-        if dtype == torch.bfloat16:
-            rtol, atol = 1e-2, 1e-3
-        for dtypeq, batch_shape, (m, n, k), add_bias, activation in product(
-            dtypeqs, batch_shapes, shapes, (False, True), activations
-        ):
-            run_test(
-                batch_shape,
-                m,
-                n,
-                k,
-                add_bias,
-                activation,
-                dtype,
-                dtypeq,
-                device,
-                rtol,
-                atol,
-            )
-
 instantiate_device_type_tests(TestMatmulCuda, globals(), except_for="cpu", allow_xpu=True)
-instantiate_device_type_tests(TestMixedDtypesLinearCuda, globals(), except_for="cpu", allow_xpu=True)
 
 if __name__ == '__main__':
     TestCase._default_dtype_check_enabled = True

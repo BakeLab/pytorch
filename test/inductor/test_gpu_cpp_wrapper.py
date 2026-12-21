@@ -33,7 +33,6 @@ from torch.testing._internal.common_utils import (
     IS_FBCODE,
     IS_MACOS,
     IS_SANDCASTLE,
-    IS_WINDOWS,
     parametrize,
     skipIfXpu,
     slowTest,
@@ -71,40 +70,6 @@ except unittest.SkipTest:
 
 class GpuWrapperTemplate:
     pass
-
-
-def _register_fbcode_cpp_wrapper_arg_helper_op(m, device):
-    def impl(xs, dtype, device_arg, layout, memory_format):
-        if dtype != torch.float32:
-            raise AssertionError(f"Unexpected dtype: {dtype}")
-        if torch.device(device_arg).type != device:
-            raise AssertionError(f"Unexpected device: {device_arg}")
-        if layout != torch.strided:
-            raise AssertionError(f"Unexpected layout: {layout}")
-        if memory_format != torch.contiguous_format:
-            raise AssertionError(f"Unexpected memory_format: {memory_format}")
-        return (
-            xs[0]
-            .to(device=device_arg, dtype=dtype)
-            .contiguous(memory_format=memory_format)
-        )
-
-    def meta(xs, dtype, _device_arg, layout, memory_format):
-        return torch.empty_like(
-            xs[0],
-            dtype=dtype,
-            layout=layout,
-            memory_format=memory_format,
-        )
-
-    m.define(
-        "arg_helpers("
-        "Tensor[] xs, ScalarType dtype, Device device, "
-        "Layout layout, MemoryFormat memory_format"
-        ") -> Tensor"
-    )
-    m.impl("arg_helpers", impl, GPU_TYPE.upper())
-    m.impl("arg_helpers", meta, "Meta")
 
 
 class TestGpuWrapper(InductorTestCase):
@@ -460,34 +425,6 @@ class TestGpuWrapper(InductorTestCase):
         not config.is_fbcode(), "fbcode-only cpp_wrapper symbol visibility test"
     )
     @config.patch(implicit_fallbacks=True)
-    def test_fbcode_custom_op_fallback_python_arg_helpers(self):
-        if not RUN_GPU:
-            self.skipTest("GPU not available")
-        if not config.is_fbcode():
-            self.skipTest("fbcode-only cpp_wrapper symbol visibility test")
-
-        device = self.device
-        with torch.library._scoped_library(
-            "fbcode_cpp_wrapper_arg_helpers", "FRAGMENT"
-        ) as m:
-            _register_fbcode_cpp_wrapper_arg_helper_op(m, device)
-
-            def fn(x):
-                y = x.sin()
-                return torch.ops.fbcode_cpp_wrapper_arg_helpers.arg_helpers(
-                    [y],
-                    torch.float32,
-                    torch.device(device),
-                    torch.strided,
-                    torch.contiguous_format,
-                ).cos()
-
-            x = torch.randn(4, 4, device=device)
-            expected = fn(x)
-            actual = torch.compile(fullgraph=True, options={"cpp_wrapper": True})(fn)(x)
-            self.assertEqual(actual, expected)
-
-    @config.patch(implicit_fallbacks=True)
     def test_custom_op_fallback_symint_dispatch(self):
         # A custom op with a SymInt argument (e.g.
         # fbgemm::permute_2D_sparse_data_input1D) must not be routed to the
@@ -532,8 +469,6 @@ class TestGpuWrapper(InductorTestCase):
             self.skipTest("non-portable load_library call used in test")
         else:
             lib_path = find_library_location("libaoti_custom_ops.so")
-            if IS_WINDOWS:
-                lib_path = find_library_location("aoti_custom_ops.dll")
             if not os.path.exists(lib_path):
                 self.skipTest("libaoti_custom_ops not built")
             torch.ops.load_library(str(lib_path))
@@ -829,8 +764,10 @@ class TestGpuWrapper(InductorTestCase):
                 self.assertEqual(
                     xblocks,
                     [DEFAULT_COMBO_BLOCK_SIZE_1D],
-                    lambda msg: f"{msg}\n{name} got xblocks={xblocks}, "
-                    f"expected [{DEFAULT_COMBO_BLOCK_SIZE_1D}]",
+                    lambda msg: (
+                        f"{msg}\n{name} got xblocks={xblocks}, "
+                        f"expected [{DEFAULT_COMBO_BLOCK_SIZE_1D}]"
+                    ),
                 )
 
     def test_cudagraph_no_partition(self):
@@ -1159,7 +1096,9 @@ class TestCppWrapperStaticInitDeadlock(InductorTestCase):
         self.assertEqual(
             r.returncode,
             0,
-            lambda msg: f"{msg}\nSubprocess failed:\nstderr:\n{r.stderr[-2000:]}\nstdout:\n{r.stdout[-2000:]}",
+            lambda msg: (
+                f"{msg}\nSubprocess failed:\nstderr:\n{r.stderr[-2000:]}\nstdout:\n{r.stdout[-2000:]}"
+            ),
         )
 
 
@@ -1305,9 +1244,11 @@ class TestLazyTmaGlobalScratch(InductorTestCase):
         self.assertEqual(
             result.returncode,
             0,
-            lambda msg: f"{msg}\nlazy TMA scratch regression subprocess failed:\n"
-            f"returncode: {result.returncode}\n"
-            f"stderr tail:\n{stderr_tail}",
+            lambda msg: (
+                f"{msg}\nlazy TMA scratch regression subprocess failed:\n"
+                f"returncode: {result.returncode}\n"
+                f"stderr tail:\n{stderr_tail}"
+            ),
         )
 
 

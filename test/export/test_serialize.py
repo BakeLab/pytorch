@@ -40,8 +40,6 @@ from torch._export.serde.serialize import (
     serialize,
     SerializeError,
 )
-from torch._export.utils import wrap_method
-from torch._higher_order_ops.torchbind import enable_torchbind_tracing
 from torch._library.opaque_object import get_opaque_type_name, register_custom_class
 from torch._subclasses.fake_tensor import FakeTensorMode, is_fake_tensor
 from torch.export import Dim, export, load, save, unflatten
@@ -56,7 +54,6 @@ from torch.testing._internal.common_utils import (
     instantiate_parametrized_tests,
     IS_FBCODE,
     IS_MACOS,
-    IS_WINDOWS,
     parametrize,
     run_tests,
     TemporaryFileName,
@@ -64,6 +61,7 @@ from torch.testing._internal.common_utils import (
 )
 from torch.testing._internal.inductor_utils import HAS_TRITON
 from torch.testing._internal.torchbind_impls import init_torchbind_implementations
+from torch._export.utils import wrap_method
 
 
 try:
@@ -1124,7 +1122,6 @@ class _DeserializeGraphMixin:
             _check_graph(pre_dispatch=False)
 
 
-@unittest.skipIf(IS_WINDOWS, "Windows not supported for this test")
 @unittest.skipIf(not torchdynamo.is_dynamo_supported(), "dynamo doesn't support")
 @unittest.skipIf(IS_MACOS, "non-portable load_library call used in test")
 class TestDeserialize(_DeserializeGraphMixin, TestCase):
@@ -2265,7 +2262,6 @@ class TestSaveLoad(TestCase):
         self.assertIsInstance(result, dict)
         self.assertTrue(torch.equal(result["key"], torch.tensor([1, 2, 3])))
 
-    @unittest.skipIf(IS_WINDOWS, "Cannot modify file in windows")
     def test_save_file(self):
         class Foo(torch.nn.Module):
             def forward(self, x):
@@ -2321,7 +2317,7 @@ class TestSaveLoad(TestCase):
         self.assertEqual(extra_files["extra.txt"], "moo")
 
     @unittest.skipIf(
-        IS_FBCODE or IS_MACOS or IS_WINDOWS, "The file path is different in fbcode CI"
+        IS_FBCODE or IS_MACOS, "The file path is different in fbcode CI"
     )
     def test_version_error(self):
         class Foo(torch.nn.Module):
@@ -2630,8 +2626,7 @@ class TestSerializeCustomClass(TestCase):
             f = Foo()
 
         inputs = (torch.zeros(2, 3),)
-        with enable_torchbind_tracing():
-            ep = export(f, inputs, strict=False)
+        ep = export(f, inputs, strict=False)
 
         serialized_vals = serialize(ep)
         ep = deserialize(serialized_vals)
@@ -2650,8 +2645,7 @@ class TestSerializeCustomClass(TestCase):
             f = Foo()
 
         inputs = (torch.zeros(2, 3),)
-        with enable_torchbind_tracing():
-            ep = export(f, inputs, strict=False)
+        ep = export(f, inputs, strict=False)
 
         serialized_vals = serialize(ep)
         ep = deserialize(serialized_vals)
@@ -3163,7 +3157,6 @@ class TestSerializeAccelerator(TestCase):
         self.assertIsNotNone(triton_node)
 
 
-@unittest.skipIf(IS_WINDOWS, "Windows not supported for this test")
 @unittest.skipIf(not torchdynamo.is_dynamo_supported(), "dynamo doesn't support")
 @unittest.skipIf(IS_MACOS, "non-portable load_library call used in test")
 class TestDeserializeAccelerator(_DeserializeGraphMixin, TestCase):

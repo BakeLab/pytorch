@@ -204,7 +204,7 @@ We also assume that only one such accelerator can be available at once on a give
 us to use the current accelerator as the default device for relevant concepts such as pinned memory,
 Stream device_type, FSDP, etc.
 
-As of today, accelerator devices are (in no particular order) {doc}`"CUDA" <cuda>`, {doc}`"MTIA" <mtia>`,
+As of today, accelerator devices are (in no particular order) {doc}`"CUDA" <cuda>`,
 {doc}`"XPU" <xpu>`, {doc}`"MPS" <mps>`, "HPU", and PrivateUse1 (many device not in the PyTorch repo itself).
 
 Many tools in the PyTorch Ecosystem use fork to create subprocesses (for example dataloading
@@ -300,17 +300,6 @@ There are a few more in-place random sampling functions defined on Tensors as we
 - {func}`torch.Tensor.normal_` - in-place version of {func}`torch.normal`
 - {func}`torch.Tensor.random_` - numbers sampled from the discrete uniform distribution
 - {func}`torch.Tensor.uniform_` - numbers sampled from the continuous uniform distribution
-
-### Quasi-random sampling
-
-```{eval-rst}
-.. autosummary::
-    :toctree: generated
-    :nosignatures:
-    :template: sobolengine.rst
-
-    quasirandom.SobolEngine
-```
 
 ## Serialization
 
@@ -617,7 +606,6 @@ False
     mode
     norm
     norm_except_dim
-    nuclear_norm
     nansum
     prod
     quantile
@@ -896,15 +884,12 @@ False
     dot
     dsmm
     geqrf
-    ger
     hsmm
     inner
     inverse
     det
     logdet
     slogdet
-    lu
-    lu_solve
     lu_unpack
     matmul
     matrix_power
@@ -917,7 +902,6 @@ False
     pinverse
     saddmm
     spmm
-    svd
     svd_lowrank
     pca_lowrank
     lobpcg
@@ -945,11 +929,7 @@ during migration, we recommend using the public APIs.
     autocast_increment_nesting
     clear_autocast_cache
     compiled_with_cxx11_abi
-    get_autocast_cpu_dtype
     get_autocast_dtype
-    get_autocast_gpu_dtype
-    get_autocast_ipu_dtype
-    get_autocast_xla_dtype
     get_device
     get_device_module
     import_ir_module
@@ -957,10 +937,7 @@ during migration, we recommend using the public APIs.
     is_anomaly_check_nan_enabled
     is_anomaly_enabled
     is_autocast_cache_enabled
-    is_autocast_cpu_enabled
     is_autocast_enabled
-    is_autocast_ipu_enabled
-    is_autocast_xla_enabled
     is_distributed
     is_vulkan_available
     merge_type_from_type_comment
@@ -972,15 +949,8 @@ during migration, we recommend using the public APIs.
     promote_types
     set_anomaly_enabled
     set_autocast_cache_enabled
-    set_autocast_cpu_dtype
-    set_autocast_cpu_enabled
     set_autocast_dtype
     set_autocast_enabled
-    set_autocast_gpu_dtype
-    set_autocast_ipu_dtype
-    set_autocast_ipu_enabled
-    set_autocast_xla_dtype
-    set_autocast_xla_enabled
     use_deterministic_algorithms
     are_deterministic_algorithms_enabled
     is_deterministic_algorithms_warn_only_enabled
@@ -1102,16 +1072,6 @@ This feature is a prototype and may have compatibility breaking changes in the f
 ```
 
 ```{eval-rst}
-.. py:module:: torch.utils.model_dump
-
-.. warning::
-    ``torch.utils.model_dump`` is deprecated and will be removed in a future
-    release. It is unsafe to use on untrusted models: inspecting a model can
-    execute arbitrary code stored in it. See the
-    `security policy <https://github.com/pytorch/pytorch/blob/main/SECURITY.md#torchscript-models>`_.
-```
-
-```{eval-rst}
 .. currentmodule:: torch.utils.model_dump
 ```
 
@@ -1129,7 +1089,6 @@ This feature is a prototype and may have compatibility breaking changes in the f
 ```
 
 ```{eval-rst}
-.. py:module:: torch.quasirandom
 ```
 
 ```{eval-rst}

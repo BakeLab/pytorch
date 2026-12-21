@@ -1017,8 +1017,6 @@ class TestModuleCPUOnly(TestCase):
                 assert_metadata_eq(self.assertEqual, p_meta, p_cpu)
 
 
-
-
 instantiate_device_type_tests(TestModule, globals(), allow_mps=True, allow_xpu=True)
 instantiate_device_type_tests(TestModuleCPUOnly, globals(), only_for="cpu")
 

@@ -19,9 +19,11 @@ from torchgen.api.types import (
     ConstRefCType,
     CType,
     DispatcherSignature,
+    generatorT,
     intArrayRefT,
     longT,
     OptionalCType,
+    storageT,
     symIntArrayRefT,
     SymIntT,
     tensorT,
@@ -38,18 +40,83 @@ from torchgen.model import (
 from torchgen.utils import FileManager
 
 from .context import with_native_function_with_differentiability_info
-from .gen_trace_type import (
-    get_return_value,
-    MANUAL_AUTOGRAD,
-    tie_return_values,
-    type_wrapper_name,
-)
+
+
+# Note [Manual Backend kernels]
+# For these ops, we want to manually register to dispatch key Backend and
+# skip codegen-ed registration to all keys before Backend.
+# For codegen this means:
+#   - op set below must match ops with manual_kernel_registration=True in native_functions.yaml
+#     where we skip codegen backend kernels
+#   - all ops below are part of MANUAL_AUTOGRAD to skip codegen Autograd kernel registration
+# You can find the manual registration in torch/csrc/autograd/VariableTypeManual.cpp
+MANUAL_BACKEND = {
+    "options",
+    "data",
+    "set_data",
+    "is_leaf",
+    "output_nr",
+    "_version",
+    "retain_grad",
+    "_backward",
+    "requires_grad_",
+}
+
+# For these ops we want to skip the codegen-ed registration to both Autograd and Tracer keys.
+# You can find the manual registration in torch/csrc/autograd/VariableTypeManual.cpp
+MANUAL_AUTOGRAD_AND_TRACER = {
+    "resize_",
+    "resize_as_",
+    "detach",
+    "detach_",
+    "copy_",
+    "_fw_primal",
+    "_make_dual",
+}
+
+# Currently MANUAL_AUTOGRAD and MANUAL_TRACER share the same set of ops:
+#   union(MANUAL_BACKEND, MANUAL_AUTOGRAD_AND_TRACER)
+# You can find the manual registration in torch/csrc/autograd/VariableTypeManual.cpp
+MANUAL_AUTOGRAD = MANUAL_BACKEND | MANUAL_AUTOGRAD_AND_TRACER
+
+def tie_return_values(f: NativeFunction) -> str:
+    if len(f.func.returns) == 1:
+        return f"auto {f.func.returns[0].name or 'result'}"
+    names = cpp.return_names(f)
+    return f"auto [{', '.join(names)}]"
+
+
+def get_return_value(f: NativeFunction) -> str:
+    names = cpp.return_names(f)
+    if len(f.func.returns) == 1:
+        return names[0]
+    if f.func.kind() == SchemaKind.out:
+        return f"std::forward_as_tuple({', '.join(names)})"
+    else:
+        moved = ", ".join(f"std::move({name})" for name in names)
+        return f"std::make_tuple({moved})"
+
+def type_wrapper_name(f: NativeFunction, key: str = "Default") -> str:
+    if f.func.name.overload_name:
+        name = f"{cpp.name(f.func)}_{f.func.name.overload_name}"
+    else:
+        name = cpp.name(f.func)
+
+    # The key argument is only used in gen_variable_type where we need fns per autograd dispatch key.
+    # In gen_inplace_view_type where only one fn per native_fn must be generated,
+    # the key argument should not be passed.
+    # We do not append key if it is Default so that generated functions from
+    # before per-dispatch-key derivatives were added retain the same names.
+    if key != "Default":
+        name = name + f"_{key}"
+    return name
+
 
 
 # See NOTE [ Autograd View Variables ] in variable.h for details.
 # If you update list VIEW_FUNCTIONS or RETURNS_VIEWS_OF_INPUT,
 # you **MUST** also update the public list of view ops accordingly in
-# docs/source/tensor_view.rst. Note not all ATen functions are exposed to public,
+# docs/source/tensor_view.md. Note not all ATen functions are exposed to public,
 # e.g alias & sparse_coo_tensor_with_dims_and_tensors.
 #
 # A map: function name => name of the argument that all outputs are view of
@@ -270,15 +337,6 @@ auto${ref} ${arg_name}_ = unpack${suffix}(${arg_name}, "${arg_name}", ${arg_pos}
 
 def unpacked_name(arg_name: str) -> str:
     return arg_name + "_"
-
-
-# e.g. select.int -> select_copy_int_inverse()
-def inverse_view_name(f: NativeFunction) -> str:
-    copy_variant = f"{f.root_name}_copy"
-    overload = f"{f.func.name.overload_name}"
-    if overload != "":
-        overload = "_" + overload
-    return f"{copy_variant}{overload}_inverse"
 
 
 def extract_bindings(f: NativeFunction) -> list[Binding]:
@@ -523,6 +581,19 @@ def modifies_arguments(f: NativeFunction) -> bool:
     return f.func.kind() in [SchemaKind.inplace, SchemaKind.out]
 
 
+# The by-value types the dispatcher hands over that own something -- a refcount,
+# a heap buffer -- so copying them is not free. Reference types are excluded by
+# the BaseCType test, and the by-value types not listed here (IntArrayRef,
+# TensorList, the trivially copyable scalars) gain nothing from a move.
+OWNING_BY_VALUE_TYPES = {SymIntT, storageT, generatorT}
+
+
+def owns_by_value(t: CType) -> bool:
+    if isinstance(t, OptionalCType):
+        t = t.elem
+    return isinstance(t, BaseCType) and t.type in OWNING_BY_VALUE_TYPES
+
+
 @with_native_function_with_differentiability_info
 def emit_inplace_or_view_body(fn: NativeFunctionWithDifferentiabilityInfo) -> list[str]:
     f = fn.func
@@ -534,11 +605,20 @@ def emit_inplace_or_view_body(fn: NativeFunctionWithDifferentiabilityInfo) -> li
     # code-generated ADInplaceOrView kernels plumb and recompute dispatch keys directly through the kernel for performance.
     # See Note [Plumbing Keys Through The Dispatcher] for details.
     dispatch_key_set = "ks & c10::after_ADInplaceOrView_keyset"
-    redispatch_args = ", ".join([dispatch_key_set] + [a.expr for a in dispatcher_exprs])
 
     # Note that this calls the slow, dispatching variants of manual_cpp_binding ops.
     # We could probably work harder to ensure that the fast variants are called instead, but the perf benefit would be minimal.
     if modifies_arguments(f):  # inplace op
+        # The redispatch is the last read of the by-value arguments here --
+        # everything after it touches the out references -- so the ones that own
+        # a refcount or a buffer are moved into the call.
+        redispatch_args = ", ".join(
+            [dispatch_key_set]
+            + [
+                f"std::move({a.expr})" if owns_by_value(a.type.type) else a.expr
+                for a in dispatcher_exprs
+            ]
+        )
         inplace_view_body.append(
             INPLACE_REDISPATCH.substitute(
                 unambiguous_name=f.func.name.unambiguous_name(),
@@ -550,6 +630,11 @@ def emit_inplace_or_view_body(fn: NativeFunctionWithDifferentiabilityInfo) -> li
     else:
         if get_view_info(f) is None:
             raise AssertionError("Expected view info to be non-None")
+        # No moves on this path: emit_view_body reads the same arguments again
+        # after the call, to build the ViewFunc.
+        redispatch_args = ", ".join(
+            [dispatch_key_set] + [a.expr for a in dispatcher_exprs]
+        )
         inplace_view_body.append(
             VIEW_REDISPATCH.substitute(
                 assign_return_values="auto " + TMP_VAR + " = ",
@@ -673,4 +758,5 @@ def gen_inplace_or_view_type(
             "inplace_or_view_method_definitions",
             "inplace_or_view_wrapper_registrations",
         },
+        dedup_keys={"ops_headers"},
     )

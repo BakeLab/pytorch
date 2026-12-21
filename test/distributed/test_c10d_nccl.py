@@ -98,8 +98,6 @@ from torch.testing._internal.common_utils import (
     instantiate_parametrized_tests,
     IS_LINUX,
     IS_SANDCASTLE,
-    isRocmArchAnyOf,
-    MI200_ARCH,
     MI350_ARCH,
     parametrize,
     retry_on_connect_failures,
@@ -1226,9 +1224,7 @@ class ProcessGroupNCCLGroupTest(MultiProcessTestCase):
         pg.allreduce(torch.rand(10).to(f"{device_type}:{self.rank}"))
         dist.set_timeout(timedelta(seconds=252), pg)
         self._check_nccl_timeout(timedelta(seconds=252))
-        # the deprecated `_set_pg_timeout` alias still works
-        with self.assertWarnsRegex(FutureWarning, "_set_pg_timeout"):
-            c10d.distributed_c10d._set_pg_timeout(timedelta(seconds=99), pg)
+        dist.set_timeout(timedelta(seconds=99), pg)
         self._check_nccl_timeout(timedelta(seconds=99))
         # Tear down explicitly so the nccl2 watchdog is stopped before
         # interpreter shutdown unloads CUDA (avoids a teardown race).
@@ -1586,7 +1582,7 @@ class ProcessGroupNCCLGroupTest(MultiProcessTestCase):
     @skip_but_pass_in_sandcastle_if(not TEST_MULTIACCELERATOR, "Need 2+ accelerators")
     @xfailIf(TEST_XPU)  # XCCL does not support splitting: #torch-xpu-ops/5385
     def test_comm_split_group_backend_filter(self):
-        # Hybrid parent (cpu:gloo + cuda:nccl-legacy); request only cuda:nccl-legacy in the
+        # Hybrid parent (cpu:gloo + cuda:nccl); request only cuda:nccl in the
         # child via the new `backend` arg. The child should only have the cuda
         # backend, and the gloo backend should not be split.
         store = c10d.FileStore(self.file_name, self.world_size)
@@ -1655,7 +1651,7 @@ class ProcessGroupNCCLGroupTest(MultiProcessTestCase):
         )
         pg = c10d.distributed_c10d._get_default_group()
 
-        # Backend name mismatch (parent has cuda:nccl-legacy, request cuda:gloo).
+        # Backend name mismatch (parent has cuda:nccl, request cuda:gloo).
         with self.assertRaisesRegex(ValueError, "Backend mismatch"):
             c10d.split_group(pg, [[0, 1]], backend="cuda:gloo")
 
@@ -3502,12 +3498,6 @@ class DistributedDataParallelTest(
                         opt_ddp = torch.optim.SGD(m_ddp.parameters(), lr=0.1)
                         has_half = any(p.dtype is torch.half for p in m.parameters())
                         tol = 3.0e-3 if has_half else 1.0e-5
-                        if has_half and TEST_WITH_ROCM and isRocmArchAnyOf(MI200_ARCH):
-                            # MIOpen picks fp16 implicit-GEMM group conv solvers on
-                            # gfx90a that lose intermediate precision, and the DDP vs
-                            # full-batch accumulation order difference amplifies it.
-                            # https://github.com/ROCm/rocm-libraries/issues/11938
-                            tol = 8.0e-3
                     except BaseException:
                         # Prints case-specific debugging info to narrow down failing case.
                         print(

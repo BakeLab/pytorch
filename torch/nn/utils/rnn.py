@@ -1,4 +1,3 @@
-import warnings
 from collections.abc import Callable, Iterable
 from typing import Any, NamedTuple, Self, TypeVar
 
@@ -299,14 +298,6 @@ def pack_padded_sequence(
         a :class:`PackedSequence` object
     """
     if not isinstance(lengths, torch.Tensor):
-        if torch._C._get_tracing_state():
-            warnings.warn(
-                "pack_padded_sequence has been called with a Python list of "
-                "sequence lengths. The tracer cannot track the data flow of Python "
-                "values, and it will treat them as constants, likely rendering "
-                "the trace incorrect for any other combination of lengths.",
-                stacklevel=2,
-            )
         lengths = torch.as_tensor(lengths, dtype=torch.int64, device="cpu")
     else:
         lengths = lengths.to(dtype=torch.int64)
@@ -442,14 +433,12 @@ def pad_sequence(
         Tensor of size ``T x B x *`` if :attr:`batch_first` is ``False``.
         Tensor of size ``B x T x *`` otherwise
     """
-    if not (torch.jit.is_tracing() or torch.jit.is_scripting()):
-        # JIT doesn't support `Iterable`
-        if not isinstance(sequences, Iterable):
-            msg = (
-                "pad_sequence: Expected iterable for input sequences, but got arg of type: "
-                f"{type(sequences)}"
-            )
-            raise RuntimeError(msg)
+    if not isinstance(sequences, Iterable):
+        msg = (
+            "pad_sequence: Expected iterable for input sequences, but got arg of type: "
+            f"{type(sequences)}"
+        )
+        raise RuntimeError(msg)
 
         # In JIT context this leads to,
         # RuntimeError: cannot statically infer the expected size of a list in this context

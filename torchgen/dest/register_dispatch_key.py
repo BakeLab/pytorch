@@ -41,20 +41,12 @@ from torchgen.model import (
 from torchgen.utils import mapMaybe, Target
 
 
-if TYPE_CHECKING:
-    from torchgen.selective_build.selector import SelectiveBuilder
-
-
 def gen_registration_headers(
     backend_index: BackendIndex,
-    per_operator_headers: bool,
     rocm: bool,
     has_native_aot: bool = False,
 ) -> list[str]:
-    if per_operator_headers:
-        headers = ["#include <ATen/ops/as_strided_native.h>"]
-    else:
-        headers = ["#include <ATen/NativeFunctions.h>"]
+    headers = ["#include <ATen/ops/as_strided_native.h>"]
 
     if backend_index.dispatch_key in (DispatchKey.CPU, DispatchKey.Meta):
         headers.append("#include <ATen/EmptyTensor.h>")
@@ -75,15 +67,13 @@ def gen_registration_headers(
         headers.append("#include <ATen/xpu/EmptyTensor.h>")
     elif backend_index.dispatch_key == DispatchKey.MTIA:
         headers.append("#include <ATen/native/mtia/EmptyTensor.h>")
-    elif per_operator_headers:
+    else:
         headers += [
             "#include <ATen/ops/empty.h>",
             "#include <ATen/ops/empty_strided.h>",
             "#include <ATen/ops/_copy_from_and_resize.h>",
             "#include <ATen/ops/_copy_from.h>",
         ]
-    else:
-        headers.append("#include <ATen/Functions.h>")
 
     headers.append("#include <c10/macros/Macros.h>")
     return headers
@@ -251,10 +241,6 @@ class RegisterDispatchKey:
         Target.REGISTRATION,
     ]
 
-    # Selector object to determine which operators to generate
-    # registration code for.
-    selector: SelectiveBuilder
-
     # Whether or not we are actually code-genning for ROCm
     rocm: bool
 
@@ -399,7 +385,6 @@ class RegisterDispatchKey:
         structured_gen = StructuredRegisterDispatchKey(
             self.backend_index,
             self.target,
-            self.selector,
             self.rocm,
             self.symint,
             self.class_method_name,
@@ -439,12 +424,6 @@ class RegisterDispatchKey:
                 else:
                     return None
             if f.manual_kernel_registration:
-                return None
-
-            if (
-                self.target is Target.REGISTRATION
-                and not self.selector.is_native_function_selected(f)
-            ):
                 return None
 
             sig = self.wrapper_kernel_sig(f)
@@ -783,12 +762,6 @@ resize_out(out, sizes, strides, options);
             raise AssertionError(
                 f"Function {f.func.name} has manual_kernel_registration=True"
             )
-
-        if (
-            self.target is Target.REGISTRATION
-            and not self.selector.is_native_function_selected(f)
-        ):
-            return None
 
         # TODO: Now, there is something interesting going on here.  In the code below,
         # we generate CompositeExplicitAutogradNonFunctional implementations of functional and inplace

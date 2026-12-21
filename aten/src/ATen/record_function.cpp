@@ -1,7 +1,6 @@
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <ATen/record_function.h>
 #include <c10/macros/Macros.h>
-#include <c10/util/ThreadLocal.h>
 #include <c10/util/overloaded.h>
 
 #include <algorithm>
@@ -40,7 +39,7 @@ RecordFunctionCallbacks::iterator findCallback(
     RecordFunctionCallbacks& entries,
     CallbackHandle handle) {
   auto match_handle = [handle](const auto& el) { return el.handle_ == handle; };
-  return std::find_if(entries.begin(), entries.end(), match_handle);
+  return std::ranges::find_if(entries, match_handle);
 }
 
 std::optional<RecordFunctionCallback> extractCallback(
@@ -367,13 +366,8 @@ int CacheEntry::sampleTries(double p) const {
 // == LocalCallbackManager: Implementation ====================================
 // ============================================================================
 LocalCallbackManager& LocalCallbackManager::get() {
-#if defined(C10_PREFER_CUSTOM_THREAD_LOCAL_STORAGE)
-  static c10::ThreadLocal<LocalCallbackManager> manager;
-  return manager.get();
-#else // defined(C10_PREFER_CUSTOM_THREAD_LOCAL_STORAGE)
   static thread_local LocalCallbackManager manager;
   return manager;
-#endif // defined(C10_PREFER_CUSTOM_THREAD_LOCAL_STORAGE)
 }
 
 LocalCallbackManager::LocalCallbackManager() {
@@ -642,7 +636,7 @@ void set_record_function_tls_(const RecordFunctionTLS& tls) {
 
 namespace {
 bool anyEnabled(const RecordFunctionCallbacks& callbacks) {
-  return std::any_of(callbacks.begin(), callbacks.end(), [](const auto& cb) {
+  return std::ranges::any_of(callbacks, [](const auto& cb) {
     return cb.enabled_;
   });
 }

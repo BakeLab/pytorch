@@ -36,8 +36,7 @@ of lexicographic instead of co-lexicographic as implemented in the original layo
 """
 
 from itertools import chain
-from typing import Self, TypeAlias
-from typing_extensions import TypeIs
+from typing import Self, TypeAlias, TypeIs
 
 from .int_tuple import (
     crd2idx,

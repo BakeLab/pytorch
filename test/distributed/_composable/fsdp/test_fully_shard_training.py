@@ -67,8 +67,6 @@ from torch.testing._internal.common_fsdp import (
 from torch.testing._internal.common_utils import (
     device_sleep,
     get_cycles_per_ms,
-    instantiate_parametrized_tests,
-    parametrize,
     run_tests,
     skipIfRocm,
     skipIfTorchInductor,
@@ -88,6 +86,7 @@ c10d_ops = torch.ops.c10d
 funcol = torch.ops.c10d_functional
 
 from torch.testing._internal.common_fsdp import get_devtype
+from torch.testing._internal.common_utils import instantiate_parametrized_tests, parametrize
 
 
 device_type = torch.device(get_devtype())

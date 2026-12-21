@@ -20,7 +20,7 @@ from torch._export.utils import _is_cia_op
 from torch._ops import DispatchKey
 from torch._subclasses import FakeTensorMode
 from torch.testing import make_tensor
-from torch.testing._internal.common_cuda import SM70OrLater, TEST_CUDA, tf32_off
+from torch.testing._internal.common_cuda import tf32_off
 from torch.testing._internal.common_device_type import (
     dtypes,
     instantiate_device_type_tests,
@@ -1838,7 +1838,6 @@ class DecompOneOffTests(TestCase):
             self.assertEqual(o_ref.dtype, o.dtype)
 
     @onlyAccelerator
-    @unittest.skipIf(TEST_CUDA and not SM70OrLater, "triton requires CUDA with SM>=7.0")
     def test_rms_norm_decomp_cuda(self, device):
         @torch.compile
         def rms_norm_sinh(a, b, c):
@@ -2023,15 +2022,10 @@ class HasDecompTest(TestCase):
                 op = getattr(packet, overload_name)
                 yield op
 
-        # This is for operators that are only registered in some CI
-        # configurations, so would cause the test to fail
-        allow_list = {aten.get_gradients.default}
-
         overloads_wanting_decomp = {
             op for op in all_aten_overloads() if self._can_appear_in_trace(op)
         }
         ops_missing_decomp = overloads_wanting_decomp - decomposition_table.keys()
-        ops_missing_decomp -= allow_list
         self.assertExpected(
             "".join(sorted(op.name() + "\n" for op in ops_missing_decomp))
         )

@@ -3,7 +3,6 @@
 #include <c10/core/SymInt.h>
 #include <c10/core/SymNodeImpl.h>
 #include <c10/util/intrusive_ptr.h>
-#include <c10/util/safe_numerics.h>
 
 namespace c10 {
 
@@ -136,16 +135,11 @@ SymInt operator-(const SymInt& s) {
     // But on many platforms it equals to self + setting Carry/Overflow flags
     // Which in optimized code affects results of `check_range` condition
     // Workaround by using ternary that avoids alterning the flags
-#if C10_HAS_BUILTIN_OVERFLOW()
     std::decay_t<decltype(val)> out = 0;
     if (__builtin_sub_overflow(out, val, &out)) [[unlikely]] {
       return SymInt(val);
     }
     return SymInt(out);
-#else
-    constexpr auto val_min = std::numeric_limits<decltype(val)>::min();
-    return SymInt(val != val_min ? -val : val_min);
-#endif
   } else {
     return SymInt(s.toSymNodeImplUnowned()->neg());
   }
@@ -171,110 +165,5 @@ std::ostream& operator<<(std::ostream& os, const SymInt& s) {
   }
   return os;
 }
-
-// This template lets us not do a refcount bump when we do an
-// identity conversion
-template <typename T>
-struct Convert {};
-
-template <>
-struct Convert<SymInt> {
-  const SymInt& operator()(const SymInt& a) {
-    return a;
-  }
-};
-
-template <>
-struct Convert<SymFloat> {
-  SymFloat operator()(const SymInt& a) {
-    return a;
-  }
-};
-
-#define DEFINE_SYMINT_OP_INTONLY(scalar_t, RetTy) \
-  RetTy operator%(const SymInt& a, scalar_t b) {  \
-    return Convert<RetTy>()(a) % RetTy(b);        \
-  }                                               \
-  RetTy operator%(scalar_t a, const SymInt& b) {  \
-    return RetTy(a) % Convert<RetTy>()(b);        \
-  }
-
-#define DEFINE_SYMINT_OP(scalar_t, RetTy)        \
-  RetTy operator+(const SymInt& a, scalar_t b) { \
-    return Convert<RetTy>()(a) + RetTy(b);       \
-  }                                              \
-  RetTy operator-(const SymInt& a, scalar_t b) { \
-    return Convert<RetTy>()(a) - RetTy(b);       \
-  }                                              \
-  RetTy operator*(const SymInt& a, scalar_t b) { \
-    return Convert<RetTy>()(a) * RetTy(b);       \
-  }                                              \
-  RetTy operator/(const SymInt& a, scalar_t b) { \
-    return Convert<RetTy>()(a) / RetTy(b);       \
-  }                                              \
-  RetTy operator+(scalar_t a, const SymInt& b) { \
-    return RetTy(a) + Convert<RetTy>()(b);       \
-  }                                              \
-  RetTy operator-(scalar_t a, const SymInt& b) { \
-    return RetTy(a) - Convert<RetTy>()(b);       \
-  }                                              \
-  RetTy operator*(scalar_t a, const SymInt& b) { \
-    return RetTy(a) * Convert<RetTy>()(b);       \
-  }                                              \
-  RetTy operator/(scalar_t a, const SymInt& b) { \
-    return RetTy(a) / Convert<RetTy>()(b);       \
-  }                                              \
-  bool operator==(const SymInt& a, scalar_t b) { \
-    return Convert<RetTy>()(a) == RetTy(b);      \
-  }                                              \
-  bool operator!=(const SymInt& a, scalar_t b) { \
-    return Convert<RetTy>()(a) != RetTy(b);      \
-  }                                              \
-  bool operator<(const SymInt& a, scalar_t b) {  \
-    return Convert<RetTy>()(a) < RetTy(b);       \
-  }                                              \
-  bool operator<=(const SymInt& a, scalar_t b) { \
-    return Convert<RetTy>()(a) <= RetTy(b);      \
-  }                                              \
-  bool operator>(const SymInt& a, scalar_t b) {  \
-    return Convert<RetTy>()(a) > RetTy(b);       \
-  }                                              \
-  bool operator>=(const SymInt& a, scalar_t b) { \
-    return Convert<RetTy>()(a) >= RetTy(b);      \
-  }                                              \
-  bool operator==(scalar_t a, const SymInt& b) { \
-    return RetTy(a) == Convert<RetTy>()(b);      \
-  }                                              \
-  bool operator!=(scalar_t a, const SymInt& b) { \
-    return RetTy(a) != Convert<RetTy>()(b);      \
-  }                                              \
-  bool operator<(scalar_t a, const SymInt& b) {  \
-    return RetTy(a) < Convert<RetTy>()(b);       \
-  }                                              \
-  bool operator<=(scalar_t a, const SymInt& b) { \
-    return RetTy(a) <= Convert<RetTy>()(b);      \
-  }                                              \
-  bool operator>(scalar_t a, const SymInt& b) {  \
-    return RetTy(a) > Convert<RetTy>()(b);       \
-  }                                              \
-  bool operator>=(scalar_t a, const SymInt& b) { \
-    return RetTy(a) >= Convert<RetTy>()(b);      \
-  }
-
-DEFINE_SYMINT_OP_INTONLY(int64_t, SymInt)
-DEFINE_SYMINT_OP_INTONLY(int32_t, SymInt)
-DEFINE_SYMINT_OP_INTONLY(uint64_t, SymInt)
-DEFINE_SYMINT_OP_INTONLY(uint32_t, SymInt)
-DEFINE_SYMINT_OP(int64_t, SymInt)
-DEFINE_SYMINT_OP(int32_t, SymInt) // make sure constants work
-DEFINE_SYMINT_OP(uint64_t, SymInt)
-DEFINE_SYMINT_OP(uint32_t, SymInt)
-DEFINE_SYMINT_OP(double, SymFloat)
-DEFINE_SYMINT_OP(float, SymFloat) // just for completeness
-
-#if defined(__APPLE__)
-DEFINE_SYMINT_OP_INTONLY(size_t, SymInt) // needed for osx
-DEFINE_SYMINT_OP(size_t, SymInt) // needed for osx
-#endif
 
 } // namespace c10

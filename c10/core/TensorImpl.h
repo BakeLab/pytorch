@@ -45,22 +45,6 @@
 #include <utility>
 #include <vector>
 
-// A global boolean variable to control whether we free memory when a Tensor
-// is shrunk to a smaller size. As a result, a Tensor is always going to
-// keep the memory allocated for its maximum capacity reshaped to so far.
-//
-// This parameter is respected "upper-case" methods which call Resize()
-// (e.g., CopyFrom, ResizeLike); it is NOT respected by Tensor::resize_
-// or ShrinkTo, both of which guarantee to never to free memory.
-C10_DECLARE_bool(caffe2_keep_on_shrink);
-
-// Since we can have high variance in blob memory allocated across different
-// inputs in the same run, we will shrink the blob only if the memory gain
-// is larger than this flag in bytes.  This only applies to functions which
-// respect caffe2_keep_on_shrink.
-C10_DECLARE_int64(caffe2_max_keep_on_shrink_memory);
-
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-default")
 
 namespace at {
 class Tensor;
@@ -395,9 +379,6 @@ struct C10_API VariableVersion {
   bool unique() const {
     return version_counter_ ? 1 == version_counter_.use_count() : true;
   }
-  // NOTE: As of C++11 and 14, default-constructing a std::atomic variable
-  // leaves it in a persistently undefined state. See
-  // https://cplusplus.github.io/LWG/issue2334.
   VariableVersion(uint32_t version)
       : version_counter_(c10::make_intrusive<VersionCounter>(version)) {}
   VariableVersion(Disabled /*unused*/ = DISABLED) {}
@@ -464,11 +445,10 @@ struct C10_API TensorImpl;
 /**
  * NOTE: Some TensorImpl methods are small and not overridden in the
  * PyTorch codebase itself, but may theoretically need to be
- * overridden by third-party TensorImpl subclasses. This macro allows
+ * overridden by out-of-tree TensorImpl subclasses. This macro allows
  * users that need maximum performance and don't need these extension
- * points to disable them with a build-time flag. (In particular,
- * XLA's XLATensorImpl currently overrides these methods, so we can't
- * enable this flag by default.)
+ * points to disable them with a build-time flag. This is only appropriate
+ * when out-of-tree implementations do not depend on overriding these methods.
  */
 #ifdef C10_DISABLE_TENSORIMPL_EXTENSIBILITY
 #define TENSORIMPL_MAYBE_VIRTUAL
@@ -512,20 +492,12 @@ struct C10_API TensorImpl;
  *
  *      - A tensor may be STORAGE UNINITIALIZED.  A tensor of this form
  *        has non-zero size, but has a storage with a null data pointer.
- *        This situation most frequently arises when a user calls
- *        Resize() or FreeMemory().  This is because Caffe2 historically
- *        does lazy allocation: allocation of data doesn't occur until
+ *        Allocation of the data is lazy: it does not happen until
  *        mutable_data<T>() is invoked.  A tensor with zero size is
  *        always storage initialized, because no allocation is necessary
  *        in this case.
  *
  *    All combinations of these two uninitialized states are possible.
- *    Consider the following transcript in idiomatic Caffe2 API:
- *
- *      Tensor x(CPU); // x is storage-initialized, dtype-UNINITIALIZED
- *      x.Resize(4); // x is storage-UNINITIALIZED, dtype-UNINITIALIZED
- *      x.mutable_data<float>(); // x is storage-initialized, dtype-initialized
- *      x.FreeMemory(); // x is storage-UNINITIALIZED, dtype-initialized.
  *
  *    All other fields on tensor are always initialized.  In particular,
  *    size is always valid. (Historically, a tensor declared as Tensor x(CPU)
@@ -535,7 +507,7 @@ struct C10_API TensorImpl;
  *    Uninitialized storages MUST be uniquely owned, to keep our model
  *    simple.  Thus, we will reject operations which could cause an
  *    uninitialized storage to become shared (or a shared storage to
- *    become uninitialized, e.g., from FreeMemory).
+ *    become uninitialized).
  *
  *    In practice, tensors which are storage-UNINITIALIZED and
  *    dtype-UNINITIALIZED are *extremely* ephemeral: essentially,
@@ -1204,41 +1176,6 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
     return device_opt_.has_value() && device_opt_->type() == kXPU;
   }
 
-  bool is_ipu() const {
-    if (device_policy_) [[unlikely]] {
-      return device_custom().is_ipu();
-    }
-    return device_opt_.has_value() && device_opt_->type() == kIPU;
-  }
-
-  bool is_xla() const {
-    if (device_policy_) [[unlikely]] {
-      return device_custom().is_xla();
-    }
-    return device_opt_.has_value() && device_opt_->type() == kXLA;
-  }
-
-  bool is_mtia() const {
-    if (device_policy_) [[unlikely]] {
-      return device_custom().is_mtia();
-    }
-    return device_opt_.has_value() && device_opt_->type() == kMTIA;
-  }
-
-  bool is_hpu() const {
-    if (device_policy_) [[unlikely]] {
-      return device_custom().is_hpu();
-    }
-    return device_opt_.has_value() && device_opt_->type() == kHPU;
-  }
-
-  bool is_lazy() const {
-    if (device_policy_) [[unlikely]] {
-      return device_custom().is_lazy();
-    }
-    return device_opt_.has_value() && device_opt_->type() == kLazy;
-  }
-
   bool is_hip() const {
     // NB: This method is not virtual and avoid dispatches for performance
     // reasons.
@@ -1246,15 +1183,6 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
       return device_custom().is_hip();
     }
     return device_opt_.has_value() && device_opt_->type() == kHIP;
-  }
-
-  bool is_ve() const {
-    // NB: This method is not virtual and avoid dispatches for performance
-    // reasons.
-    if (device_policy_) [[unlikely]] {
-      return device_custom().is_ve();
-    }
-    return device_opt_.has_value() && device_opt_->type() == kVE;
   }
 
   bool is_privateuseone() const {
@@ -1270,32 +1198,11 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
     return key_set_.has_all(c10::mkldnn_ks);
   }
 
-  bool is_vulkan() const {
-    if (device_policy_) [[unlikely]] {
-      return device_custom().is_vulkan();
-    }
-    return device_opt_.has_value() && device_opt_->type() == kVulkan;
-  }
-
-  bool is_metal() const {
-    if (device_policy_) [[unlikely]] {
-      return device_custom().is_metal();
-    }
-    return device_opt_.has_value() && device_opt_->type() == kMetal;
-  }
-
   bool is_mps() const {
     if (device_policy_) [[unlikely]] {
       return device_custom().is_mps();
     }
     return device_opt_.has_value() && device_opt_->type() == kMPS;
-  }
-
-  bool is_maia() const {
-    if (device_policy_) [[unlikely]] {
-      return device_custom().is_maia();
-    }
-    return device_opt_.has_value() && device_opt_->type() == kMAIA;
   }
 
   bool is_nested() const {
@@ -1437,10 +1344,7 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
    * This is used in autograd to perform inplace update on view Tensors.
    * See Note [View + Inplace update for base tensor] and
    * [View + Inplace update for view tensor] for details.
-   * Note this method only returns true for XLA backend, where it
-   * simulates strided Tensor to support most view ops, but it cannot
-   * fully support general `as_strided` case.
-   * It can be expanded as needed in the future, e.g sparse Tensor.
+   * Nested tensors and functional tensors do not support arbitrary strides.
    */
   inline bool support_as_strided() const {
     if (is_nested()) {
@@ -1787,10 +1691,12 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
         "If you're using Caffe2, Caffe2 uses a lazy allocation, so you will need to call "
         "mutable_data() or raw_mutable_data() to actually allocate memory.");
     // Caller does the type check.
-    // Note: storage_offset_ can be non-null even for zero-elements tensors
-    // (for example if created as `torch.empty(5)[10:]`) that triggers
-    // applying non-zero offset to null pointer in UBSan
-    return get_data() + storage_offset_;
+    T* const data = get_data();
+    // storage_initialized() above admits a null pointer when numel_ is zero,
+    // and storage_offset_ can still be non-zero there (`torch.empty(5)[10:]`).
+    // Offsetting a null pointer is undefined, so leave it alone: nothing may
+    // dereference the result of a zero-element tensor anyway.
+    return data == nullptr ? data : data + storage_offset_;
   }
 
  public:
@@ -2179,7 +2085,7 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
    * One TensorImpl can be copied to another TensorImpl if
    * - They have the same DispatchKeySet.
    * - Or both have DispatchKey::Dense and a supported dense backend
-   *   (CPU, CUDA, MPS, HIP, XPU, HPU, MTIA)
+   *   (CPU, CUDA, MPS, HIP, XPU)
    * - Or both have DispatchKey::Sparse and a supported sparse backend
    *   (CPU, CUDA, MPS, HIP, XPU)
    * - Or both have DispatchKey::SparseCsr
@@ -2194,9 +2100,7 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
            BackendComponent::CUDABit,
            BackendComponent::MPSBit,
            BackendComponent::HIPBit,
-           BackendComponent::XPUBit,
-           BackendComponent::HPUBit,
-           BackendComponent::MTIABit});
+           BackendComponent::XPUBit});
       constexpr auto dense_k = DispatchKeySet(DispatchKey::Dense);
       return ts.has_any(dense_k) && ts.has_any(dense_backends);
     };
@@ -2321,89 +2225,6 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
   }
 
   /**
-   * @brief Extends the outer-most dimension of this tensor by num elements,
-   * preserving the existing data.
-   *
-   * The underlying data may be reallocated in order to accommodate the new
-   * elements, in which case this tensors' capacity is grown at a factor of
-   * growthPct. This ensures that Extend runs on an amortized O(1) time
-   * complexity.
-   *
-   * This op is auto-asynchronous if the underlying device (CUDA) supports it.
-   */
-  void Extend(int64_t num, float growthPct);
-
-  /**
-   * @brief Reserve space for the underlying tensor.
-   *
-   * This must be called after Resize(), since we only specify the first
-   * dimension This does not copy over the old data to the newly allocated space
-   */
-  void ReserveSpace(int64_t outer_dim);
-
-  /**
-   * @brief Resizes a tensor.
-   *
-   * Resize takes in a vector of ints specifying the dimensions of the tensor.
-   * You can pass in an empty vector to specify that it is a scalar (i.e.
-   * containing one single item).
-   *
-   * The underlying storage may be deleted after calling Resize: if the new
-   * shape leads to a different number of items in the tensor, the old memory
-   * is deleted and new memory will be allocated next time you call
-   * mutable_data(). However, if the shape is different but the total number of
-   * items is the same, the underlying storage is kept.
-   *
-   * This method respects caffe2_keep_on_shrink.  Consult the internal logic
-   * of this method to see exactly under what circumstances this flag matters.
-   */
-  template <typename... Ts>
-  void Resize(Ts... dim_source) {
-    bool size_changed = SetDims(dim_source...);
-    if (size_changed) {
-      HandleResize();
-    }
-  }
-
-  template <typename T>
-  void Resize(const std::vector<T>& dim_source) {
-    Resize(ArrayRef<T>(dim_source));
-  }
-
-  /**
-   * Resizes the tensor without touching underlying storage.
-   * This requires the total size of the tensor to remains constant.
-   */
-  void Reshape(const std::vector<int64_t>& dims);
-
-  /**
-   * Release whatever memory the tensor was holding but keep size and type
-   * information. Subsequent call to mutable_data will trigger new memory
-   * allocation.
-   */
-  void FreeMemory();
-
-  /**
-   * @brief Shares the data with another tensor.
-   *
-   * To share data between two tensors, the sizes of the two tensors must be
-   * equal already. The reason we do not implicitly do a Resize to make the two
-   * tensors have the same shape is that we want to allow tensors of different
-   * shapes but the same number of items to still be able to share data. This
-   * allows one to e.g. have a n-dimensional Tensor and a flattened version
-   * sharing the same underlying storage.
-   *
-   * The source tensor should already have its data allocated.
-   */
-  // To be deprecated
-  void ShareData(const TensorImpl& src);
-
-  void ShareExternalPointer(
-      DataPtr&& data_ptr,
-      const caffe2::TypeMeta data_type,
-      size_t size_bytes);
-
-  /**
    * Returns a mutable raw pointer of the underlying storage. Since we will need
    * to know the type of the data for allocation, a TypeMeta object is passed in
    * to specify the necessary information. This is conceptually equivalent of
@@ -2487,8 +2308,7 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
   }
 
   /**
-   * True if a tensor is storage initialized.  A tensor may become
-   * storage UNINITIALIZED after a Resize() or FreeMemory()
+   * True if a tensor is storage initialized.
    */
   bool storage_initialized() const {
     TORCH_CHECK(
@@ -2635,74 +2455,6 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
   }
 
  private:
-  void HandleResize();
-
-  // The Caffe2 Resize() method supports being called both as Resize({2,2}) as
-  // well as variadic with Resize(2, 2).  These overloads provide all of the
-  // supported calling configurations, while being overloads (and not templates)
-  // so that implicit conversions still work.
-  //
-  // SetDims on ArrayRef is internally implemented as a template, so we can
-  // handle both ArrayRefs of different types (there are some uses of
-  // Resize in Caffe2 which pass in int, not int64_t.)
-
-  template <
-      typename T,
-      typename = typename std::enable_if_t< // NOLINT(modernize-use-constraints)
-          std::is_integral_v<T>>>
-  bool SetDimsTemplate(ArrayRef<T> src) {
-    TORCH_CHECK(
-        !has_symbolic_sizes_strides_,
-        "SetDims() called on tensor with symbolic shape")
-
-    auto old_numel = numel_;
-    sizes_and_strides_.resize(src.size());
-    int64_t new_numel = 1;
-    for (const auto i : c10::irange(src.size())) {
-      new_numel *= src[i];
-      sizes_and_strides_.size_at_unchecked(i) = src[i];
-    }
-    numel_ = new_numel;
-    empty_tensor_restride(MemoryFormat::Contiguous);
-    return numel_ != old_numel;
-  }
-
-  bool SetDims(ArrayRef<int64_t> s) {
-    return SetDimsTemplate(s);
-  }
-
-  bool SetDims(ArrayRef<int> s) {
-    return SetDimsTemplate(s);
-  }
-
-  bool SetDims(ArrayRef<size_t> s) {
-    return SetDimsTemplate(s);
-  }
-
-  bool SetDims() {
-    return SetDims(IntArrayRef{});
-  }
-
-  bool SetDims(const int64_t d0) {
-    return SetDims(IntArrayRef{d0});
-  }
-
-  bool SetDims(const int64_t d0, const int64_t d1) {
-    return SetDims(IntArrayRef{d0, d1});
-  }
-
-  bool SetDims(const int64_t d0, const int64_t d1, const int64_t d2) {
-    return SetDims(IntArrayRef{d0, d1, d2});
-  }
-
-  bool SetDims(
-      const int64_t d0,
-      const int64_t d1,
-      const int64_t d2,
-      const int64_t d3) {
-    return SetDims(IntArrayRef{d0, d1, d2, d3});
-  }
-
   /**
    * Compute the number of elements based on the sizes of a tensor.
    */
@@ -2711,12 +2463,7 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
   // should never get called
   int64_t compute_numel() const {
     TORCH_INTERNAL_ASSERT_DEBUG_ONLY(!has_symbolic_sizes_strides_);
-#if C10_HAS_BUILTIN_OVERFLOW()
-    // Use overflow checks if supported by the compiler
     return safe_compute_numel();
-#else
-    return c10::multiply_integers(sizes_and_strides_.sizes_arrayref());
-#endif
   }
 
   /**
@@ -3189,14 +2936,12 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
 
 namespace detail {
 
-#ifndef C10_MOBILE
 template <class T>
 struct TargetTraits<
     T,
     std::enable_if_t<std::is_base_of_v<c10::TensorImpl, std::remove_cv_t<T>>>> {
   static constexpr bool can_have_pyobject = true;
 };
-#endif
 
 } // namespace detail
 
@@ -3425,5 +3170,3 @@ static_assert(
 #undef C10_GCC_VERSION_MINOR
 
 } // namespace c10
-
-C10_DIAGNOSTIC_POP()

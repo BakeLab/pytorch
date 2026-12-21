@@ -19,7 +19,6 @@ import warnings
 from unittest import mock
 
 import torch
-import torch.utils.data.datapipes as dp
 from torch import multiprocessing as mp
 from torch._utils import ExceptionWrapper
 from torch.testing._internal.common_device_type import (
@@ -36,12 +35,10 @@ from torch.testing._internal.common_utils import (
     IS_LINUX,
     IS_MACOS,
     IS_SANDCASTLE,
-    IS_WINDOWS,
     load_tests,
     parametrize,
     run_tests,
     skipIfCppFakeTensor,
-    skipIfNoDill,
     skipIfRocm,
     skipIfXpu,
     slowTest,
@@ -58,13 +55,11 @@ from torch.utils.data import (
     dataloader,
     Dataset,
     IterableDataset,
-    IterDataPipe,
     StackDataset,
     Subset,
     TensorDataset,
 )
 from torch.utils.data._utils import MP_STATUS_CHECK_INTERVAL
-from torch.utils.data.datapipes.iter import IterableWrapper
 from torch.utils.data.dataset import random_split
 
 
@@ -674,10 +669,9 @@ class TestConcatDataset(TestCase):
 # takes in dummy var so this can also be used as a `worker_init_fn`
 def set_faulthander_if_available(_=None):
     faulthandler.enable(sys.__stderr__)
-    if not IS_WINDOWS:
-        # windows does not have faulthandler.register
-        # chain=False prevents the default behavior of killing the process
-        faulthandler.register(signal.SIGUSR1, file=sys.__stderr__, chain=False)
+    # windows does not have faulthandler.register
+    # chain=False prevents the default behavior of killing the process
+    faulthandler.register(signal.SIGUSR1, file=sys.__stderr__, chain=False)
 
 
 set_faulthander_if_available()
@@ -685,13 +679,8 @@ set_faulthander_if_available()
 
 # Process `pid` must have called `set_faulthander_if_available`
 def print_traces_of_all_threads(pid):
-    if not IS_WINDOWS:
-        # use the custom signal if available
-        os.kill(pid, signal.SIGUSR1)
-    else:
-        # otherwise we can still use the handler given by faulthandler.enable()
-        # at the cost of killing the process.
-        os.kill(pid, signal.SIGSEGV)
+    # use the custom signal if available
+    os.kill(pid, signal.SIGUSR1)
 
     # wait in parent process to give subprocess some time to print
     time.sleep(5)
@@ -1235,14 +1224,6 @@ class CustomDict(dict):
     pass
 
 
-def row_processor(row):
-    return np.add(row, 1)
-
-
-def filter_len(row):
-    return len(row) == 4
-
-
 @unittest.skipIf(
     TEST_WITH_TSAN,
     "Fails with TSAN with the following error: starting new threads after multi-threaded "
@@ -1355,7 +1336,6 @@ class TestDataLoader(TestCase):
             pass
 
     @unittest.skipIf(IS_SANDCASTLE, "subprocess doesn't work in FB internal CI")
-    @unittest.skipIf(IS_WINDOWS, "No 'resource' module on Windows")
     def test_fd_limit_exceeded(self):
         # See NOTE [ DataLoader on Linux and open files limit ]
         import subprocess
@@ -1464,15 +1444,11 @@ except RuntimeError as e:
         try:
             self.assertFalse(p.is_alive())
             self.assertNotEqual(p.exitcode, 0)
-            if IS_WINDOWS:
-                self.assertIsInstance(p.exception, OSError)
-                self.assertRegex(str(p.exception), r"access violation reading ")
-            else:
-                self.assertIsInstance(p.exception, RuntimeError)
-                self.assertRegex(
-                    str(p.exception),
-                    r"DataLoader worker \(pid \d+\) is killed by signal: ",
-                )
+            self.assertIsInstance(p.exception, RuntimeError)
+            self.assertRegex(
+                str(p.exception),
+                r"DataLoader worker \(pid \d+\) is killed by signal: ",
+            )
         finally:
             p.terminate()
 
@@ -1481,7 +1457,6 @@ except RuntimeError as e:
     # After forking, set_num_threads(1) in the child process entails handling some inherited data-structures
     # of the Caffe2 thread-pool of the parent process, culminating in a segfault.
     # Reference: https://github.com/pytorch/pytorch/issues/54752
-    @unittest.skipIf(IS_WINDOWS, "Needs fork")
     def test_no_segfault(self):
         p = ErrorTrackingProcess(target=_test_no_segfault)
         p.start()
@@ -1972,7 +1947,7 @@ except RuntimeError as e:
             self.assertEqual(12345, batch[1])
 
     @unittest.skipIf(
-        IS_WINDOWS or IS_MACOS,
+        IS_MACOS,
         "`ValueError: cannot find context for 'forkserver'` in Windows",
     )
     def test_worker_init_fn_forkserver(self):
@@ -2541,7 +2516,6 @@ except RuntimeError as e:
         self.assertIn("__getitem__", error_message)
         self.assertIn("__getitems__", error_message)
 
-    @unittest.skipIf(IS_WINDOWS, "FIXME: stuck test")
     def test_partial_workers(self):
         r"""Check that workers exit even if the iterator is not exhausted."""
         if TEST_PIN_MEMORY:
@@ -2594,7 +2568,7 @@ except RuntimeError as e:
             # not be called before process end. It is important to see that the
             # processes still exit in both cases.
 
-            if pin_memory and (not TEST_PIN_MEMORY or IS_WINDOWS):
+            if pin_memory and not TEST_PIN_MEMORY:
                 # This test runs in a subprocess, which can only initialize the
                 # accelerator with spawn. DataLoader with pin_memory=True initializes
                 # the accelerator when its iterator is constructed.
@@ -3133,67 +3107,6 @@ class TestDataLoaderDevice(TestCase):
                 self.assertTrue(sample.is_pinned())
 
 
-class IntegrationTestDataLoaderDataPipe(TestCase):
-    r"""
-    Verify the behavior of a certain ``DataPipes`` with ``DataLoader``
-    """
-
-    hw_classification = HardwareClassification.GENERIC
-
-    def test_shuffler_iterdatapipe(self):
-        r"""
-        Verify ``IterDataPipe.shuffle`` is controlled by ``DataLoader``
-        to generate different seeds deterministically per epoch.
-        """
-        exp = list(range(100))
-
-        def _create_dp(buffer_size):
-            input_ds = dp.iter.IterableWrapper(exp)
-            return input_ds.shuffle(buffer_size=buffer_size).sharding_filter()
-
-        for bs in (5, 20, 33):
-            # Test Deterministic
-            for num_workers, pw in itertools.product((0, 1, 2), (True, False)):
-                if num_workers == 0 and pw:
-                    continue
-
-                shuffle_dp = _create_dp(bs)
-
-                mp_ctx = "spawn" if num_workers > 0 else None
-                dl = DataLoader(
-                    shuffle_dp,
-                    num_workers=num_workers,
-                    shuffle=True,
-                    multiprocessing_context=mp_ctx,
-                    persistent_workers=pw,
-                )
-
-                # No seed
-                dl_res_ns = list(dl)
-                self.assertEqual(sorted(dl_res_ns), exp)
-
-                # Same seeds
-                dl_res = []
-                for _epoch in range(2):
-                    torch.manual_seed(123)
-                    dl_res.append(list(dl))
-                self.assertEqual(dl_res[0], dl_res[1])
-                self.assertEqual(sorted(dl_res[0]), exp)
-
-                # Different seeds
-                torch.manual_seed(321)
-                dl_res.append(list(dl))
-
-                self.assertEqual(len(dl_res[0]), len(dl_res[2]))
-                self.assertNotEqual(dl_res[0], dl_res[2])
-                self.assertEqual(sorted(dl_res[0]), sorted(dl_res[2]))
-
-                if dl._iterator is not None:
-                    dl._iterator._shutdown_workers()
-                    dl._iterator = None
-                del dl
-
-
 class StringDataset(Dataset):
     def __init__(self) -> None:
         self.s = "12345"
@@ -3347,7 +3260,6 @@ class TestDataLoaderPersistentWorkers(TestDataLoader):
         self.persistent_workers = True
 
     @unittest.skipIf(IS_SANDCASTLE, "subprocess doesn't work in FB internal CI")
-    @unittest.skipIf(IS_WINDOWS, "No 'resource' module on Windows")
     def test_fd_limit_exceeded(self):
         # See NOTE [ DataLoader on Linux and open files limit ]
         import subprocess
@@ -3513,7 +3425,6 @@ except RuntimeError as e:
                 dataset.start = i
 
     @unittest.skipIf(IS_SANDCASTLE, "subprocess doesn't work in FB internal CI")
-    @unittest.skipIf(IS_WINDOWS, "Needs fork")
     def test_early_exit(self):
         import subprocess
 
@@ -3603,70 +3514,49 @@ class TestDataLoaderMultiProcessing(TestCase):
             del loader1_it
             del loader2_it
 
-    def _test_multiprocessing_iterdatapipe(self, with_dill, persistent_workers):
-        # Testing to make sure that function from global scope (e.g. imported from library) can be serialized
-        # and used with multiprocess DataLoader
-
+    @unittest.skipIf(not TEST_CUDA_IPC, "CUDA IPC not available")
+    def test_multiprocessing_contexts(self):
         reference = [
-            torch.as_tensor([[2, 3, 4, 5]], dtype=torch.int64),
-            torch.as_tensor([[2, 3, 4, 5]], dtype=torch.int64),
+            torch.arange(3),
+            torch.arange(3, 6),
+            torch.arange(6, 9),
+            torch.arange(9, 11),
         ]
-        datapipe: IterDataPipe = IterableWrapper([[1, 2, 3, 4], [1, 2, 3, 4, 5, 6]])
-        datapipe = datapipe.map(row_processor)
-        datapipe = (
-            datapipe.filter(lambda row: len(row) == 4)
-            if with_dill
-            else datapipe.filter(filter_len)
-        )
-
-        dl_common_args = dict(
-            num_workers=2,
-            batch_size=2,
-            shuffle=True,
-            pin_memory=False,
-            persistent_workers=persistent_workers,
-        )
+        counting_ds_n = 11
+        dl_common_args = dict(num_workers=3, batch_size=3, pin_memory=False)
         for ctx in supported_multiprocessing_contexts:
+            # windows and jetson devices don't support sharing cuda tensor; ROCm does not yet fully support IPC
+            if (
+                ctx in ["spawn", "forkserver"]
+                and TEST_CUDA
+                and not IS_JETSON
+            ):
+                ds_cls = CUDACountingDataset
+            else:
+                ds_cls = CountingDataset
             self.assertEqual(
                 reference,
-                [
-                    t.type(torch.int64)
-                    for t in DataLoader(
-                        datapipe, multiprocessing_context=ctx, **dl_common_args
+                list(
+                    self._get_data_loader(
+                        ds_cls(counting_ds_n),
+                        multiprocessing_context=ctx,
+                        **dl_common_args,
                     )
-                ],
+                ),
             )
             if ctx is not None:
                 # test ctx object
                 ctx = mp.get_context(ctx)
                 self.assertEqual(
                     reference,
-                    [
-                        t.type(torch.int64)
-                        for t in DataLoader(
-                            datapipe, multiprocessing_context=ctx, **dl_common_args
+                    list(
+                        self._get_data_loader(
+                            ds_cls(counting_ds_n),
+                            multiprocessing_context=ctx,
+                            **dl_common_args,
                         )
-                    ],
+                    ),
                 )
-
-    @parametrize("persistent_workers", [False, True])
-    @skipIfNoNumpy
-    @unittest.skipIf(IS_JETSON, "Not working on Jetson")
-    def test_multiprocessing_iterdatapipe(self, persistent_workers):
-        self._test_multiprocessing_iterdatapipe(
-            with_dill=False, persistent_workers=persistent_workers
-        )
-
-    @parametrize("persistent_workers", [False, True])
-    @unittest.expectedFailure
-    @skipIfNoNumpy
-    @unittest.skipIf(IS_JETSON, "Not working on Jetson")
-    @skipIfNoDill
-    def test_multiprocessing_iterdatapipe_with_dill(self, persistent_workers):
-        self._test_multiprocessing_iterdatapipe(
-            with_dill=True, persistent_workers=persistent_workers
-        )
-
 
 @unittest.skipIf(
     TEST_WITH_TSAN,
@@ -3858,7 +3748,7 @@ class TestIndividualWorkerQueue(TestCase):
                 current_worker_idx = 0
 
     @unittest.skipIf(
-        IS_WINDOWS or IS_MACOS,
+        IS_MACOS,
         "Flaky on Windows and MacOS https://github.com/pytorch/pytorch/issues/68643",
     )
     def test_ind_worker_queue(self):
@@ -3928,7 +3818,6 @@ class ConvDataset(Dataset):
         return torch.nn.functional.conv1d(self.x, torch.ones(1, 1, 2))
 
 
-@unittest.skipIf(IS_WINDOWS, "Needs fork")
 class TestConvAfterFork(TestCase):
     hw_classification = HardwareClassification.GENERIC
 

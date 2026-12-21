@@ -10,10 +10,9 @@ import re
 import sys
 import textwrap
 import time
-import typing_extensions
 from collections import defaultdict
 from contextlib import contextmanager
-from typing import Any, cast, Literal, NoReturn, TYPE_CHECKING
+from typing import Any, Literal, NoReturn, TYPE_CHECKING, cast, override
 
 import sympy
 from sympy import Expr
@@ -130,7 +129,6 @@ from .utils import (
     normalize_name,
     should_assume_input_aligned,
     should_fallback_by_default,
-    SUPPORTED_MKLDNN_DEVICES,
     ValueWithLineMap,
 )
 from .virtualized import NullHandler, V
@@ -161,18 +159,13 @@ aten = torch.ops.aten
 
 _post_grad_graph_counter = itertools.count()
 
-if config.is_fbcode():
-    from torch._inductor.fb.triton_kernel_metadata import (
-        save_triton_kernel_perf_artifact,
-    )
-    from torch._inductor.fb.utils import log_module_code
-else:
 
-    def log_module_code(*args: Any, **kwargs: Any) -> None:
-        pass
+def log_module_code(*args: Any, **kwargs: Any) -> None:
+    pass
 
-    def save_triton_kernel_perf_artifact(*args: Any, **kwargs: Any) -> None:
-        pass
+
+def save_triton_kernel_perf_artifact(*args: Any, **kwargs: Any) -> None:
+    pass
 
 
 def may_get_constant_buffer_dtype(constant_buffer: sympy.Expr) -> torch.dtype | None:
@@ -198,7 +191,7 @@ def may_get_constant_buffer_dtype(constant_buffer: sympy.Expr) -> torch.dtype | 
 
 def getattr_recursive(
     obj: GraphModule, target: str
-) -> Tensor | torch._C.ScriptObject | GraphModule:
+) -> Tensor | torch.ScriptObject | GraphModule:
     target_atoms = target.split(".")
     attr_itr = obj
     for i, atom in enumerate(target_atoms):
@@ -351,27 +344,6 @@ def mark_nodes_dislike_padding(
                 cur.meta["dislike_padding"] = True
 
 
-def is_mkldnn_conv(node: Node) -> bool:
-    # When mkldnn_fusion is enabled, conv will be replaced by the lowering pattern function.
-    # See _register_unary_fusion_lowering in torch/_inductor/fx_passes/mkldnn_fusion.py.
-    if (
-        getattr(torch.ops, "mkldnn", None) is not None
-        and getattr(torch.ops.mkldnn, "_convolution_pointwise", None) is not None
-        and isinstance(node.target, functools.partial)
-        and len(node.target.args) > 0
-        and hasattr(node.target.args[0], "targets")
-    ):
-        for target in node.target.args[0].targets:
-            if target.fns[0] in [
-                torch.ops.mkldnn._convolution_pointwise.default,
-                torch.ops.mkldnn._convolution_pointwise.binary,
-                torch.ops.mkldnn._convolution_pointwise_.binary,
-            ]:
-                return True
-
-    return False
-
-
 def _realize_efficient_zerotensor_output(r: ir.IRNode, fx_node: object) -> ir.IRNode:
     if (
         isinstance(fx_node, torch.fx.Node)
@@ -423,7 +395,7 @@ class GraphLowering(torch.fx.Interpreter):
         const_output_index: dict[str, int] | None = None,
         const_wrapper_code: str | None = None,
         const_kernel_code: str | None = None,
-        const_module: GraphLowering | None = None,
+        const_module: "GraphLowering" | None = None,
         name: str | None = None,
         inputs_to_check: Sequence[int] | None = None,
         fx_wrapper: bool = False,
@@ -517,11 +489,9 @@ class GraphLowering(torch.fx.Interpreter):
         self.named_parameters: dict[str, torch.Tensor] = (
             const_module.named_parameters if const_module else {}
         )
-        self.torchbind_constants: dict[
-            str, torch._C.ScriptObject | FakeScriptObject
-        ] = {}
+        self.torchbind_constants: dict[str, torch.ScriptObject | FakeScriptObject] = {}
         self.torchbind_replay_objects: dict[
-            str, torch._C.ScriptObject | FakeScriptObject
+            str, torch.ScriptObject | FakeScriptObject
         ] = {}
         self.opaque_value_type_classes: dict[str, type] = {}
         self.seen_subgraphs: dict[str, ir.Subgraph] = {}
@@ -548,9 +518,7 @@ class GraphLowering(torch.fx.Interpreter):
         from torch._inductor.extern_node_serializer import extern_node_json_serializer
 
         self.extern_node_serializer: Callable[[list[ir.ExternKernelNode]], Any] = (
-            extern_node_serializer
-            if config.is_fbcode() and extern_node_serializer
-            else extern_node_json_serializer
+            extern_node_json_serializer
         )
 
         self.current_node: torch.fx.Node = None  # type: ignore[assignment]
@@ -855,26 +823,10 @@ class GraphLowering(torch.fx.Interpreter):
             )
         ]
 
-        for n in gm.graph.nodes:
-            if is_mkldnn_conv(n):
-                conv_nodes.append(n)
-
         nconv = len(conv_nodes)
 
         if nconv == 0:
             return False
-
-        # For cpu backend and mkldnn enabled, we always use channels_last for better performance.
-        if (
-            torch.backends.mkldnn.enabled  # pyrefly: ignore [unbound-name]
-            and torch.backends.mkldnn.is_available()  # pyrefly: ignore [unbound-name]
-            and all(
-                val.device.type in SUPPORTED_MKLDNN_DEVICES
-                for n in conv_nodes
-                for val in get_conv_input_weight_vals(n)
-            )
-        ):
-            return True
 
         # Following models are skipped due to this:
         # jx_nest_base
@@ -1009,7 +961,7 @@ class GraphLowering(torch.fx.Interpreter):
         gm: torch.fx.GraphModule,
         example_inputs: list[torch.Tensor],
         subgraph_name: str,
-    ) -> SubgraphLowering:
+    ) -> "SubgraphLowering":
         """
         Make a subgraph of the current graph with all inherited parts, except
         the graph module (`gm`) and `example_inputs`.  The subgraphs are lowered
@@ -1061,9 +1013,6 @@ class GraphLowering(torch.fx.Interpreter):
                     last_conv = n
                 continue
             if n.target in nodes_cannot_propagate:
-                continue
-            if is_mkldnn_conv(n):
-                output_set.add(n)
                 continue
             for user in n.users:
                 if user in output_set:
@@ -1380,7 +1329,7 @@ class GraphLowering(torch.fx.Interpreter):
 
             return non_dup_const_name
 
-    @typing_extensions.override
+    @override
     def placeholder(  # pyrefly: ignore [bad-override]
         self,
         target: str,  # type: ignore[override]
@@ -1486,7 +1435,7 @@ class GraphLowering(torch.fx.Interpreter):
                 self.unaligned_buffers.add(target)
         return tensor
 
-    @typing_extensions.override
+    @override
     def call_function(self, target: Callable, args: Any, kwargs: dict[str, Any]) -> Any:  # type: ignore[type-arg]
         if target is operator.getitem and isinstance(args[0], (list, tuple, dict)):
             return super().call_function(target, args, kwargs)
@@ -1687,7 +1636,7 @@ class GraphLowering(torch.fx.Interpreter):
             self.seen_subgraphs[target] = out
             return out
 
-        if isinstance(value, torch._C.ScriptObject):
+        if isinstance(value, torch.ScriptObject):
             self.torchbind_constants[target] = value
             self.constant_reprs[target] = ""
             return TorchBindObject(name=target, value=value)
@@ -1729,7 +1678,7 @@ class GraphLowering(torch.fx.Interpreter):
 
         return self.add_tensor_constant(value, target)
 
-    @typing_extensions.override
+    @override
     def call_module(
         self,
         target: torch.fx.node.Target,
@@ -1738,7 +1687,7 @@ class GraphLowering(torch.fx.Interpreter):
     ) -> NoReturn:
         raise AssertionError
 
-    @typing_extensions.override
+    @override
     def call_method(
         self,
         target: torch.fx.node.Target,
@@ -1747,7 +1696,7 @@ class GraphLowering(torch.fx.Interpreter):
     ) -> NoReturn:
         raise AssertionError
 
-    @typing_extensions.override
+    @override
     def output(
         self,
         target: torch.fx.node.Target,
@@ -2267,26 +2216,8 @@ class GraphLowering(torch.fx.Interpreter):
                         need_fixed_channels_last_layout = []
                         if not self.layout_opt:
                             need_fixed_layout.append(torch.ops.aten.convolution.default)
-                        if torch._C._has_mkldnn:
-                            need_fixed_layout += [
-                                torch.ops.mkldnn._linear_pointwise.default,
-                                torch.ops.mkldnn._linear_pointwise.binary,
-                                torch.ops.aten.mkldnn_rnn_layer.default,
-                                torch.ops.onednn.qlinear_pointwise.default,
-                                torch.ops.onednn.qlinear_pointwise.tensor,
-                                torch.ops.onednn.qlinear_pointwise.binary,
-                                torch.ops.onednn.qlinear_pointwise.binary_tensor,
-                            ]
-                            need_fixed_channels_last_layout += [
-                                torch.ops.mkldnn._convolution_pointwise.default,
-                                torch.ops.mkldnn._convolution_pointwise.binary,
-                                torch.ops.mkldnn._convolution_pointwise_.binary,
-                                torch.ops.mkldnn._convolution_transpose_pointwise.default,
-                                torch.ops.onednn.qconv_pointwise.default,
-                                torch.ops.onednn.qconv2d_pointwise.binary,
-                            ]
-                            if torch._C.has_mkl:
-                                need_fixed_layout += [torch.ops.mkl._mkl_linear.default]
+                        if torch._C.has_mkl:
+                            need_fixed_layout += [torch.ops.mkl._mkl_linear.default]
                         if user.target in need_fixed_layout:
                             result = ir.ExternKernel.require_stride_order(
                                 result,
@@ -2544,7 +2475,7 @@ class GraphLowering(torch.fx.Interpreter):
         if config.disable_cpp_codegen:
             raise CppWrapperCodegenError("C++ codegen is disabled")
 
-        if sys.platform not in ("linux", "darwin", "win32"):
+        if sys.platform not in ("linux", "darwin"):
             raise CppWrapperCodegenError(f"Unsupported platform {sys.platform}")
 
         graph_module = cast(torch.fx.GraphModule, self.module)
@@ -3123,7 +3054,7 @@ class GraphLowering(torch.fx.Interpreter):
             self.wrapper_code.pop_codegened_graph()
             return result
 
-    def codegen_subgraph(self, parent_graph: GraphLowering) -> None:
+    def codegen_subgraph(self, parent_graph: "GraphLowering") -> None:
         """
         This is a more compact version of the `codegen()` above
         where we codegen this graph as a subgraph of some parent
@@ -3336,7 +3267,7 @@ class SubgraphLowering(GraphLowering):
     init_wrapper_code with the subgraph related arguments.
     """
 
-    def __init__(self, parent: GraphLowering, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, parent: "GraphLowering", *args: Any, **kwargs: Any) -> None:
         self.parent = parent
         super().__init__(*args, **kwargs)
         # Donation indices use the parent graph's placeholder ordering, not ours.

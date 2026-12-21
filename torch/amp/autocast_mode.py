@@ -150,32 +150,6 @@ class autocast:
                 # Runs the forward pass with autocasting.
                 output = model(input)
 
-    CPU Inference Example with Jit Trace::
-
-        class TestModel(nn.Module):
-            def __init__(self, input_size, num_classes):
-                super().__init__()
-                self.fc1 = nn.Linear(input_size, num_classes)
-
-            def forward(self, x):
-                return self.fc1(x)
-
-
-        input_size = 2
-        num_classes = 2
-        model = TestModel(input_size, num_classes).eval()
-
-        # For now, we suggest to disable the Jit Autocast Pass,
-        # As the issue: https://github.com/pytorch/pytorch/issues/75956
-        torch._C._jit_set_autocast_mode(False)
-
-        with torch.cpu.amp.autocast(cache_enabled=False):
-            model = torch.jit.trace(model, torch.randn(1, input_size))
-        model = torch.jit.freeze(model)
-        # Models Run
-        for _ in range(3):
-            model(torch.randn(1, input_size))
-
     Type mismatch errors *in* an autocast-enabled region are a bug; if this is what you observe,
     please file an issue.
 
@@ -235,12 +209,6 @@ class autocast:
         self.fast_dtype = (
             torch.get_autocast_dtype(device_type) if dtype is None else dtype
         )
-        if torch._jit_internal.is_scripting():
-            self._enabled = enabled
-            self.device = device_type
-            if self.fast_dtype is None:
-                raise AssertionError("fast_dtype must not be None in scripting mode")
-            return
         self.device = device_type
         if not is_autocast_available(self.device):
             raise RuntimeError(
@@ -283,7 +251,7 @@ class autocast:
         if enabled:
             # Special case for CUDA AMP and bfloat16 support
             if self.device == "cuda":
-                if torch.cuda.amp.common.amp_definitely_not_available():
+                if torch.amp.common.amp_definitely_not_available():
                     warnings.warn(
                         "CUDA is not available or torch_xla is imported. Disabling autocast.",
                         stacklevel=2,
@@ -308,11 +276,6 @@ class autocast:
         self._enabled = enabled
 
     def __enter__(self):
-        if torch._jit_internal.is_scripting():
-            if self.fast_dtype is None:
-                raise AssertionError("fast_dtype must not be None in scripting mode")
-            return self
-
         self.prev_cache_enabled = torch.is_autocast_cache_enabled()
         self.prev = torch.is_autocast_enabled(self.device)
         self.prev_fastdtype = torch.get_autocast_dtype(self.device)
@@ -349,9 +312,6 @@ class autocast:
         return self
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any):  # type: ignore[override]
-        if torch._jit_internal.is_scripting():
-            return
-
         # Drop the cache when we exit to a nesting level that's outside any instance of autocast.
         if torch.autocast_decrement_nesting() == 0:
             torch.clear_autocast_cache()
@@ -390,8 +350,6 @@ class autocast:
         return False
 
     def __call__(self, func):
-        if torch._jit_internal.is_scripting():
-            return func
         if not callable(func):
             raise TypeError(
                 f"autocast()(func) requires a callable, but got {type(func).__name__}. "

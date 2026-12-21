@@ -19,7 +19,7 @@
 #ifdef HAS_CUPTI_PM_SAMPLING
 #include "CuptiPMSamplingProfiler.h"
 #endif
-#ifdef HAS_ROCTRACER
+#ifdef HAS_ROCPROFILER
 #include "RocprofLogger.h"
 #endif
 #ifdef HAS_XPUPTI
@@ -83,7 +83,7 @@ void libkineto_init(bool cpuOnly, [[maybe_unused]] bool logOnError) {
     }
 #endif // HAS_CUPTI
 
-#ifdef HAS_ROCTRACER
+#ifdef HAS_ROCPROFILER
     // rocprofiler-sdk must be configured before the HSA runtime creates its
     // queues, or it never sees their kernel dispatches. So unlike PTI below,
     // the tool registers here, even in a process that only profiles the CPU.

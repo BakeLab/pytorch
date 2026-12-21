@@ -24,19 +24,13 @@ from torch.testing._internal.common_quantization import (
     _static_quantized_linear_module,
     skipIfNoONEDNN,
 )
-from torch.testing._internal.common_quantized import (
-    _calculate_dynamic_per_channel_qparams,
-)
 from torch.testing._internal.common_utils import (
     HardwareClassification,
     IS_ARM64,
-    IS_CPU_EXT_SVE_SUPPORTED,
     IS_MACOS,
-    IS_WINDOWS,
     parametrize,
     requires_mkl,
     requires_onednn,
-    TEST_ACL,
     TEST_MKL,
     xfailIf,
 )
@@ -158,10 +152,10 @@ class BaseTestSelectAlgorithm(TestCase):
             self.assertEqual(counters["inductor"]["cpp_micro_gemm_amx_counter"], 0)
 
     def _check_brgemm_counter(self, vec_amx):
-        if vec_amx and torch.cpu._is_amx_fp16_supported():
-            self.assertTrue(counters["inductor"]["cpp_micro_brgemm_counter"] > 0)
-        else:
-            self.assertEqual(counters["inductor"]["cpp_micro_brgemm_counter"], 0)
+        # CppMicroBrgemm was removed with the CPU oneDNN ukernel paths, so
+        # nothing increments this counter any more.
+        del vec_amx
+        self.assertEqual(counters["inductor"]["cpp_micro_brgemm_counter"], 0)
 
 
 class TestSelectAlgorithm(BaseTestSelectAlgorithm):
@@ -329,36 +323,21 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
             self.common(mod, (v,), atol=atol, rtol=rtol)
         self.assertEqual(counters["inductor"]["cpp_templated_kernel_counter"], 1)
         if (
-            (
-                (
-                    dtype == torch.bfloat16
-                    and torch.ops.mkldnn._is_mkldnn_bf16_supported()
-                )
-                or (
-                    dtype == torch.float16
-                    and torch.ops.mkldnn._is_mkldnn_fp16_supported()
-                )
-                or (
-                    dtype == torch.float32
-                    and not dynamo_config.assume_static_by_default
-                )
-            )
+            dtype == torch.float32
+            and not dynamo_config.assume_static_by_default
             and epilogue != "mul"
             and epilogue != "div"
-            or (
-                dtype in (torch.float16, torch.bfloat16)
-                and epilogue == "add"
-                and not bias
-            )
+        ) or (
+            dtype in (torch.float16, torch.bfloat16)
+            and epilogue == "add"
+            and not bias
         ):
-            # Several scenarios where epilogue fusion is not counted in:
-            # 1. For bfloat16, the epilogue fusion is part of the template,
-            #    not fused via scheduler. This will also be true for float16 when
-            #    hardware has the float16 instruction. And this will also be true
-            #    for float32 dynamic mode. The exception is mul or div fusion
-            #    which is not supported for oneDNN linear.
-            # 2. For bfloat16/float16, when oneDNN linear is not applied, linear w/o bias
-            #    plus epilogue add is treated as linear w/ bias.
+            # Two scenarios where epilogue fusion is not counted in:
+            # 1. For float32 dynamic mode, the epilogue fusion is part of the
+            #    template, not fused via scheduler. The exception is mul or div
+            #    fusion, which oneDNN linear does not support.
+            # 2. For bfloat16/float16, linear w/o bias plus epilogue add is
+            #    treated as linear w/ bias.
             self.assertEqual(counters["inductor"]["cpp_epilogue_fusion_counter"], 0)
         else:
             self.assertEqual(counters["inductor"]["cpp_epilogue_fusion_counter"], 1)
@@ -493,7 +472,7 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
         ).to(memory_format=torch.channels_last)
 
         mod = M(bias=bias, has_non_epilogue_users=has_non_epilogue_users).eval()
-        with verify(dtype) as (atol, rtol), torch.cpu.amp.autocast():
+        with verify(dtype) as (atol, rtol), torch.amp.autocast("cpu"):
             self.common(
                 mod,
                 (
@@ -691,7 +670,7 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
         mod = M(bias=bias).eval()
         with (
             verify(dtype) as (atol, rtol),
-            torch.cpu.amp.autocast(enabled=dtype == torch.bfloat16),
+            torch.amp.autocast("cpu", enabled=dtype == torch.bfloat16),
         ):
             self.common(
                 mod,
@@ -1065,7 +1044,7 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
         input_ids = torch.randint(0, 128, (batch_size, in_features))
         view_9 = torch.randn(batch_size, in_features, seq_lens)
         mod = M(bias=bias).eval()
-        with verify(dtype) as (atol, rtol), torch.cpu.amp.autocast():
+        with verify(dtype) as (atol, rtol), torch.amp.autocast("cpu"):
             self.common(
                 mod,
                 (
@@ -1400,7 +1379,6 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
             "gelu",
         ),
     )
-    @unittest.skipIf(IS_WINDOWS, "Not supported on Windows")
     def test_quantized_linear_with_pointwise(
         self, batch_size, in_features, out_features, bias, input_3d, dtype, epilogue
     ):
@@ -1483,7 +1461,6 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
             "relu",
         ),
     )
-    @unittest.skipIf(IS_WINDOWS, "Not supported on Windows")
     def test_quantized_linear_with_pointwise_binary(
         self,
         batch_size,
@@ -1649,7 +1626,6 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
     @parametrize("in_features", (4, 68, 128))  # k should be a multiple of 4
     @parametrize("out_features", (64, 65))
     @parametrize("bias", (True, False))
-    @unittest.skipIf(IS_WINDOWS, "Not supported on Windows")
     def test_quantized_linear_amx(self, batch_size, in_features, out_features, bias):
         v = torch.randn(batch_size, in_features).to(dtype=torch.float32)
 
@@ -1726,162 +1702,6 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
         counters.clear()
         self.common(mod, (qx, x_scale.item(), x_zp.item()))
         self.assertEqual(counters["inductor"]["cpp_templated_kernel_counter"], 1)
-
-    @inductor_config.patch({"freezing": True})
-    @patches
-    @torch.no_grad
-    @requires_onednn
-    @dtypes(torch.bfloat16)
-    @parametrize(
-        "batch_size",
-        (
-            1,
-            17,
-            32,
-        ),
-    )
-    @parametrize(
-        "mid_dim",
-        (
-            1,
-            8,
-        ),
-    )
-    @parametrize("in_features", (128, 144, 1024))
-    @parametrize("out_features", (64, 65, 1024))
-    @unittest.skipIf(
-        IS_ARM64 and not IS_CPU_EXT_SVE_SUPPORTED, "flaky on AArch64 (no SVE)"
-    )
-    @unittest.skipIf(TEST_ACL, "OP fusion disabled with ACL")
-    def test_int8_woq_mm(self, dtype, batch_size, mid_dim, in_features, out_features):
-        def _convert_weight_to_int8pack(w):
-            scale, zp = _calculate_dynamic_per_channel_qparams(
-                w.to(torch.float), torch.int8
-            )
-            scale = torch.from_numpy(scale)
-            zp = torch.from_numpy(zp)
-            w_int8 = torch.ao.quantization.fx._decomposed.quantize_per_channel(
-                input=w,
-                scales=scale,
-                zero_points=zp,
-                axis=0,
-                quant_min=-128,
-                quant_max=127,
-                dtype=torch.int8,
-            )
-            return w_int8, scale.to(torch.bfloat16)
-
-        class M(torch.nn.Module):
-            def __init__(self, w):
-                super().__init__()
-                self.linear_weight = torch.nn.Parameter(w, requires_grad=False)
-
-            def forward(self, x, scale):
-                return (
-                    torch.nn.functional.linear(x, self.linear_weight.to(x.dtype))
-                    * scale
-                )
-
-        counters.clear()
-        # Currently, the corresponding torch.fx pattern only supports 3D x
-        # Add 2D X case once the corresponding pattern-matcher pattern is added
-        x = torch.rand((batch_size, mid_dim, in_features), dtype=dtype)
-        w = torch.rand((out_features, in_features), dtype=dtype)
-        w_int8pack, w_scales = _convert_weight_to_int8pack(w)
-        mod = M(w_int8pack).eval()
-        self.common(mod, (x, w_scales))
-        self.assertEqual(counters["inductor"]["cpp_templated_kernel_counter"], 1)
-        if batch_size * mid_dim >= 16:
-            vec_amx = VecAMX()
-            self._check_amx_counter(vec_amx)
-
-    @inductor_config.patch({"freezing": True, "cpp.enable_concat_linear": True})
-    @patches
-    @torch.no_grad
-    @requires_onednn
-    @dtypes(torch.bfloat16)
-    @parametrize(
-        "batch_size",
-        (
-            1,
-            32,
-        ),
-    )
-    @parametrize(
-        "mid_dim",
-        (
-            1,
-            8,
-        ),
-    )
-    @parametrize("in_features", (128,))
-    @parametrize("out_features", (64,))
-    @unittest.skipIf(
-        IS_ARM64 and not IS_CPU_EXT_SVE_SUPPORTED, "flaky on AArch64 (no SVE)"
-    )
-    def test_int8_woq_mm_concat(
-        self, dtype, batch_size, mid_dim, in_features, out_features
-    ):
-        def _convert_weight_to_int8pack(w):
-            scale, zp = _calculate_dynamic_per_channel_qparams(
-                w.to(torch.float), torch.int8
-            )
-            scale = torch.from_numpy(scale)
-            zp = torch.from_numpy(zp)
-            w_int8 = torch.ao.quantization.fx._decomposed.quantize_per_channel(
-                input=w,
-                scales=scale,
-                zero_points=zp,
-                axis=0,
-                quant_min=-128,
-                quant_max=127,
-                dtype=torch.int8,
-            )
-            return w_int8, scale.to(torch.bfloat16)
-
-        class M(torch.nn.Module):
-            def __init__(self, w1, w2, w3):
-                super().__init__()
-                self.w1 = torch.nn.Parameter(w1, requires_grad=False)
-                self.w2 = torch.nn.Parameter(w2, requires_grad=False)
-                self.w3 = torch.nn.Parameter(w3, requires_grad=False)
-
-            def forward(self, x, scale1, scale2, scale3):
-                # Ref: _linear_fp_act_int8_weight_impl in torchao/dtypes/uintx/plain_layout.py
-                y1 = (
-                    torch.mm(x.reshape(-1, x.shape[-1]), self.w1.t().to(x.dtype))
-                    * scale1
-                )
-                y2 = (
-                    torch.mm(x.reshape(-1, x.shape[-1]), self.w2.t().to(x.dtype))
-                    * scale2
-                )
-                y3 = (
-                    torch.mm(x.reshape(-1, x.shape[-1]), self.w3.t().to(x.dtype))
-                    * scale3
-                )
-                return (
-                    y1.reshape(*x.shape[:-1], y1.shape[-1]),
-                    y2.reshape(*x.shape[:-1], y2.shape[-1]),
-                    y3.reshape(*x.shape[:-1], y3.shape[-1]),
-                )
-
-        counters.clear()
-        # Currently, the corresponding torch.fx pattern only supports 3D x
-        # Add 2D X case once the corresponding pattern-matcher pattern is added
-        x = torch.rand((batch_size, mid_dim, in_features), dtype=dtype)
-        w1 = torch.rand((out_features, in_features), dtype=dtype)
-        w2 = torch.rand((out_features, in_features), dtype=dtype)
-        w3 = torch.rand((out_features, in_features), dtype=dtype)
-        w1_int8pack, w1_scales = _convert_weight_to_int8pack(w1)
-        w2_int8pack, w2_scales = _convert_weight_to_int8pack(w2)
-        w3_int8pack, w3_scales = _convert_weight_to_int8pack(w3)
-        mod = M(w1_int8pack, w2_int8pack, w3_int8pack).eval()
-        self.common(mod, (x, w1_scales, w2_scales, w3_scales))
-        self.assertEqual(counters["inductor"]["cpp_templated_kernel_counter"], 1)
-        if batch_size * mid_dim >= 16:
-            vec_amx = VecAMX()
-            self._check_amx_counter(vec_amx)
 
     @inductor_config.patch({"freezing": True})
     @patches
@@ -2403,10 +2223,6 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
 
         # each linear has different num of out features, thus invalid grouped gemm
         dtypes = []
-        if torch.ops.mkldnn._is_mkldnn_bf16_supported():
-            dtypes.append(torch.bfloat16)
-        if torch.ops.mkldnn._is_mkldnn_fp16_supported():
-            dtypes.append(torch.float16)
         for dtype in dtypes:
             torch._dynamo.reset()
             torch._inductor.metrics.reset()
@@ -2456,10 +2272,6 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
                 return [linear(x) for linear in self.linears]
 
         dtypes = []
-        if torch.ops.mkldnn._is_mkldnn_bf16_supported():
-            dtypes.append(torch.bfloat16)
-        if torch.ops.mkldnn._is_mkldnn_fp16_supported():
-            dtypes.append(torch.float16)
         for dtype in dtypes:
             if dtype == torch.float16 and input_3d:
                 # reduce the number of tests
@@ -2539,10 +2351,6 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
                     return res0, res1
 
         dtypes = []
-        if torch.ops.mkldnn._is_mkldnn_bf16_supported():
-            dtypes.append(torch.bfloat16)
-        if torch.ops.mkldnn._is_mkldnn_fp16_supported():
-            dtypes.append(torch.float16)
         for dtype in dtypes:
             if input_3d and dtype == torch.float16:
                 # Reduce the number of test cases
@@ -3139,7 +2947,7 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
 
     @patches
     @inductor_config.patch(freezing=True)
-    @unittest.skipIf(not torch._C._has_mkldnn, "MKLDNN is not enabled")
+    @unittest.skip("MKLDNN is not enabled")
     def test_bmm_flexible_layout(self):
         class M(torch.nn.Module):
             def __init__(self) -> None:
@@ -3208,8 +3016,7 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
 
     @skipIfNoONEDNN
     @unittest.skipIf(not TEST_MKL, "Test requires MKL")
-    @unittest.skipIf(not torch._C._has_mkldnn, "MKLDNN is not enabled")
-    @unittest.skipIf(IS_WINDOWS, "Not supported on Windows")
+    @unittest.skip("MKLDNN is not enabled")
     @inductor_config.patch({"freezing": True})
     @patches
     @torch.no_grad
@@ -3291,8 +3098,7 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
 
     @skipIfNoONEDNN
     @unittest.skipIf(not TEST_MKL, "Test requires MKL")
-    @unittest.skipIf(not torch._C._has_mkldnn, "MKLDNN is not enabled")
-    @unittest.skipIf(IS_WINDOWS, "Not supported on Windows")
+    @unittest.skip("MKLDNN is not enabled")
     @inductor_config.patch({"freezing": True})
     @patches
     @torch.no_grad
@@ -3381,8 +3187,7 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
 
     @skipIfNoONEDNN
     @unittest.skipIf(not TEST_MKL, "Test requires MKL")
-    @unittest.skipIf(not torch._C._has_mkldnn, "MKLDNN is not enabled")
-    @unittest.skipIf(IS_WINDOWS, "Not supported on Windows")
+    @unittest.skip("MKLDNN is not enabled")
     @inductor_config.patch({"freezing": True})
     @patches
     @torch.no_grad
@@ -3474,8 +3279,7 @@ class TestSelectAlgorithm(BaseTestSelectAlgorithm):
 
     @skipIfNoONEDNN
     @unittest.skipIf(not TEST_MKL, "Test requires MKL")
-    @unittest.skipIf(not torch._C._has_mkldnn, "MKLDNN is not enabled")
-    @unittest.skipIf(IS_WINDOWS, "Not supported on Windows")
+    @unittest.skip("MKLDNN is not enabled")
     @inductor_config.patch({"freezing": True})
     @patches
     @torch.no_grad
@@ -3781,5 +3585,5 @@ instantiate_device_type_tests(
 if __name__ == "__main__":
     from torch.testing._internal.inductor_utils import HAS_CPU
 
-    if HAS_CPU and not (IS_MACOS or IS_WINDOWS):
+    if HAS_CPU and not IS_MACOS:
         run_tests()

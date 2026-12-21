@@ -59,7 +59,6 @@
 /// ```
 
 #include <ATen/core/op_registration/infer_schema.h>
-#include <ATen/core/op_registration/op_allowlist.h>
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <c10/core/DispatchKey.h>
 #include <torch/csrc/jit/frontend/function_schema_parser.h>
@@ -69,21 +68,6 @@
 #include <ATen/core/op_registration/op_registration.h>
 
 namespace torch {
-
-/**
- * The NoInferSchemaTag is a type name used to indicate that this call to the
- * CppFunction constructor should not trigger schema inference from functor.
- * Schema inference from functor utilizes template meta-programming, and is
- * costly from a size perspective. Ideally, one would expect that the schema
- * inference would require very little binary size since most of the
- * computation can be done by the compiler at build time, but that isn't
- * necessarily the case.
- *
- * The tag can be used when the schema is supplied separately. Mobile
- * Library::impl registrations use it implicitly to avoid that overhead.
- *
- */
-struct NoInferSchemaTag {};
 
 #define HAS_PT2_COMPLIANT_TAG
 
@@ -150,56 +134,6 @@ class TORCH_API CppFunction final {
                 std::decay_t<Lambda>>())
         {}
 
-  /// This overload accepts function pointers, e.g., `CppFunction(&add_impl,
-  /// NoInferSchemaTag())`
-  template <typename Func>
-  explicit CppFunction(
-      Func* f,
-      NoInferSchemaTag,
-      std::enable_if_t<
-          c10::guts::is_function_type<Func>::value,
-          std::nullptr_t> = nullptr)
-      : func_(c10::KernelFunction::makeFromUnboxedRuntimeFunction(f)),
-        cpp_signature_(c10::impl::CppSignature::make<Func>())
-        // TODO: Don't go through WrapRuntimeKernelFunctor
-        ,
-        schema_(nullptr),
-        debug_() {}
-
-  /// This overload accepts compile time function pointers, e.g.,
-  /// `CppFunction(TORCH_FN(add_impl), NoInferSchemaTag())`
-  template <typename FuncPtr>
-  explicit CppFunction(
-      FuncPtr f,
-      NoInferSchemaTag,
-      std::enable_if_t<
-          c10::is_compile_time_function_pointer<FuncPtr>::value,
-          std::nullptr_t> = nullptr)
-      : func_(c10::KernelFunction::makeFromUnboxedFunction(f)),
-        cpp_signature_(
-            c10::impl::CppSignature::make<typename FuncPtr::FuncType>())
-        // TODO: Don't go through WrapRuntimeKernelFunctor
-        ,
-        schema_(nullptr),
-        debug_() {}
-
-  /// This overload accepts lambdas, e.g., `CppFunction([](const Tensor& self) {
-  /// ... }. NoInferSchemaTag())`
-  template <typename Lambda>
-  explicit CppFunction(
-      Lambda&& f,
-      NoInferSchemaTag,
-      std::enable_if_t<
-          c10::guts::is_functor<std::decay_t<Lambda>>::value,
-          std::nullptr_t> = nullptr)
-      : func_(c10::KernelFunction::makeFromUnboxedLambda(
-            std::forward<Lambda>(f))),
-        cpp_signature_(c10::impl::CppSignature::make<Lambda>())
-        // TODO: Don't go through WrapRuntimeKernelFunctor
-        ,
-        schema_(nullptr),
-        debug_() {}
-
   ~CppFunction();
 
   CppFunction(const CppFunction&) = delete;
@@ -263,11 +197,8 @@ class TORCH_API CppFunction final {
   /// Create a function from an unboxed kernel function.
   /// This is typically used to register common operators.
   template <
-      typename FuncPtr,
-      std::enable_if_t<
-          c10::guts::is_function_type<FuncPtr>::value,
-          std::nullptr_t> = nullptr>
-  static CppFunction makeFromUnboxedFunction(FuncPtr* f) {
+      typename FuncPtr>
+  static CppFunction makeFromUnboxedFunction(FuncPtr* f) requires c10::guts::is_function_type<FuncPtr>::value {
     return CppFunction(f);
   }
 
@@ -276,11 +207,8 @@ class TORCH_API CppFunction final {
   /// Compile time function pointers can be used to allow the compiler
   /// to optimize (e.g. inline) calls to it.
   template <
-      typename FuncPtr,
-      std::enable_if_t<
-          c10::is_compile_time_function_pointer<FuncPtr>::value,
-          std::nullptr_t> = nullptr>
-  static CppFunction makeFromUnboxedFunction(FuncPtr f) {
+      typename FuncPtr>
+  static CppFunction makeFromUnboxedFunction(FuncPtr f) requires c10::is_compile_time_function_pointer<FuncPtr>::value {
     return CppFunction(f);
   }
 
@@ -341,19 +269,12 @@ inline CppFunction dispatch(c10::DispatchKey k, Func&& raw_f) {
 template <typename Func>
 inline CppFunction dispatch(c10::DeviceType type, Func&& raw_f) {
   auto deviceTypeToDispatchKey = [](c10::DeviceType t) {
-    C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-enum")
     switch (t) {
       // This list is synchronized with the k-constants in c10/core/DeviceType.h
       case c10::DeviceType::CPU:
         return c10::DispatchKey::CPU;
       case c10::DeviceType::CUDA:
         return c10::DispatchKey::CUDA;
-      case c10::DeviceType::IPU:
-        return c10::DispatchKey::IPU;
-      case c10::DeviceType::XLA:
-        return c10::DispatchKey::XLA;
-      case c10::DeviceType::Lazy:
-        return c10::DispatchKey::Lazy;
       case c10::DeviceType::XPU:
         return c10::DispatchKey::XPU;
       case c10::DeviceType::MPS:
@@ -362,12 +283,6 @@ inline CppFunction dispatch(c10::DeviceType type, Func&& raw_f) {
         return c10::DispatchKey::Meta;
       case c10::DeviceType::HIP:
         return c10::DispatchKey::HIP;
-      case c10::DeviceType::MAIA:
-        return c10::DispatchKey::MAIA;
-      case c10::DeviceType::HPU:
-        return c10::DispatchKey::HPU;
-      case c10::DeviceType::MTIA:
-        return c10::DispatchKey::MTIA;
       case c10::DeviceType::PrivateUse1:
         return c10::DispatchKey::PrivateUse1;
       default:
@@ -378,7 +293,6 @@ inline CppFunction dispatch(c10::DeviceType type, Func&& raw_f) {
             " cannot be overloaded at dispatch time, "
             "please file a bug report explaining what you were trying to do.");
     }
-    C10_DIAGNOSTIC_POP()
   };
   return dispatch(deviceTypeToDispatchKey(type), std::forward<Func>(raw_f));
 }
@@ -446,65 +360,13 @@ class TorchLibraryInit;
 
 } // namespace detail
 
-// Note [Selective build]
-// ~~~~~~~~~~~~~~~~~~~~~~
-// In some settings, especially mobile, it is important to avoid compiling any
-// references to functions that you aren't actually going to use, so that they
-// can be eliminated by the linker.  We call this capability "selective build".
-//
-// A very easy way to implement selective build which results in a lot of
-// boilerplate is to just add ifdef's around every registration call, but this
-// means you have to write a lot of extra lines of code at every registration
-// site, and it also means you have to define some munging scheme to map
-// operators to macros.
-//
-// Instead of doing this, we have a different mechanism centered around the
-// concept of a SelectiveStr.  A selective name is like a const char* string,
-// except it also carries at compile time a boolean saying whether or not a
-// registration should actually happen or not.  We then have extra overloads
-// which bypass registration entirely if a selective name is disabled.  We do a
-// constexpr test to see if an operator should be enabled or not; this is
-// currently implemented in ATen/core/op_registration/op_allowlist.h
-
-namespace detail {
-
-// dummy class for non selected custom torchbind classes
-class ClassNotSelected {
- public:
-  ClassNotSelected& def_pickle(...) {
-    return *this;
-  }
-  ClassNotSelected& def(...) {
-    return *this;
-  }
-};
-
-// A SelectiveStr is like a const char*, except that it also comes
-// with a type brand that says whether or not the name is enabled or
-// not.  If the string is disabled, then (at compile time) we DON'T generate
-// a registration call for it.  This class is not intended to be called
-// directly; use TORCH_SELECTIVE_NAME or TORCH_SELECTIVE_SCHEMA macros below
-// to create it.
-template <bool enabled>
-class SelectiveStr {
- public:
-  constexpr explicit SelectiveStr(const char* name) : name_(name) {}
-  constexpr operator const char*() {
-    return name_;
-  }
-
- private:
-  const char* name_;
-};
-
-#define TORCH_SELECTIVE_CLASS(n) \
-  torch::detail::SelectiveStr<c10::impl::custom_class_allowlist_check(n)>(n)
-#define TORCH_SELECTIVE_NAME(n) \
-  torch::detail::SelectiveStr<c10::impl::op_allowlist_check(n)>(n)
-#define TORCH_SELECTIVE_SCHEMA(n) \
-  torch::detail::SelectiveStr<c10::impl::schema_allowlist_check(n)>(n)
-
-} // namespace detail
+// Kept as no-ops so the registration macros in this tree, and out-of-tree code
+// written against them, need not change. There is nothing left to select: the
+// allowlist these consulted was driven by TORCH_OPERATOR_WHITELIST and friends,
+// which nothing defines.
+#define TORCH_SELECTIVE_CLASS(n) (n)
+#define TORCH_SELECTIVE_NAME(n) (n)
+#define TORCH_SELECTIVE_SCHEMA(n) (n)
 
 /// This object provides the API for defining operators and providing
 /// implementations at dispatch keys.  Typically, a torch::Library
@@ -684,17 +546,8 @@ class TORCH_API Library final {
       _RegisterOrVerify rv = _RegisterOrVerify::REGISTER) & {
     // TODO: need to raise an error when you impl a function that has a
     // catch all def
-    if constexpr (std::is_same_v<std::decay_t<Func>, CppFunction>) {
-      CppFunction f(std::forward<Func>(raw_f));
-      return _impl(name, std::move(f), rv);
-    } else {
-#if defined C10_MOBILE
-      CppFunction f(std::forward<Func>(raw_f), NoInferSchemaTag());
-#else
-      CppFunction f(std::forward<Func>(raw_f));
-#endif
-      return _impl(name, std::move(f), rv);
-    }
+    CppFunction f(std::forward<Func>(raw_f));
+    return _impl(name, std::move(f), rv);
   }
 
   // Helper for getting an OperatorName for a const char*.  You probably
@@ -714,73 +567,6 @@ class TORCH_API Library final {
 
   template <typename Name, typename Func>
   Library& impl_UNBOXED(Name /*name*/, Func* /*raw_f*/) & {
-    static_assert(
-        c10::guts::false_t<Func>(),
-        ".impl_UNBOXED(...) was removed. Please use .impl(...) instead.");
-    return *this;
-  }
-
-  // These overloads cover cases when a SelectiveStr (see Note [Selective
-  // build]) has been disabled at compile time.  In that case, don't generate
-  // any code referencing the passed in functions at all.
-  Library& def(detail::SelectiveStr<false> /*unused*/, const std::vector<at::Tag>& tags [[maybe_unused]] = {}) & {
-    return *this;
-  }
-  Library& def(detail::SelectiveStr<true> raw_schema, const std::vector<at::Tag>& tags = {}) & {
-    return def(raw_schema.operator const char*(), tags);
-  }
-  template <typename Func>
-  Library& def(detail::SelectiveStr<false> /*unused*/, Func&& /*raw_f*/, const std::vector<at::Tag>& tags [[maybe_unused]] = {}) & {
-    return *this;
-  }
-  template <typename Func>
-  Library& def(detail::SelectiveStr<true> raw_name_or_schema, Func&& raw_f, const std::vector<at::Tag>& tags = {}) & {
-    return def(
-        raw_name_or_schema.operator const char*(), std::forward<Func>(raw_f), tags);
-  }
-
-  template <typename Func>
-  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
-  Library& impl(detail::SelectiveStr<false> /*unused*/, Func&& /*raw_f*/) & {
-    return *this;
-  }
-  template <typename Dispatch, typename Func>
-  Library& impl(
-      detail::SelectiveStr<false> /*unused*/,
-      // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
-      Dispatch&& /*key*/,
-      // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
-      Func&& /*raw_f*/) & {
-    return *this;
-  }
-  template <typename Func>
-  Library& impl_UNBOXED(
-      detail::SelectiveStr<false> /*name*/,
-      Func* /*raw_f*/) & {
-    static_assert(
-        c10::guts::false_t<Func>(),
-        ".impl_UNBOXED(...) was removed. Please use .impl(...) instead.");
-    return *this;
-  }
-
-  template <typename Func>
-  Library& impl(detail::SelectiveStr<true> name, Func&& raw_f) & {
-    return impl(name.operator const char*(), std::forward<Func>(raw_f));
-  }
-  template <typename Dispatch, typename Func>
-  Library& impl(
-      detail::SelectiveStr<true> name,
-      Dispatch&& key,
-      Func&& raw_f) & {
-    return impl(
-        name.operator const char*(),
-        std::forward<Dispatch>(key),
-        std::forward<Func>(raw_f));
-  }
-  template <typename Func>
-  Library& impl_UNBOXED(
-      detail::SelectiveStr<true> /*name*/,
-      Func* /*raw_f*/) & {
     static_assert(
         c10::guts::false_t<Func>(),
         ".impl_UNBOXED(...) was removed. Please use .impl(...) instead.");
@@ -821,16 +607,6 @@ class TORCH_API Library final {
   template <class CurClass>
   inline torch::class_<CurClass> class_(const std::string& className);
 
-  // These overloads enable the use of selective build on classes registered
-  // within a library. The API is the same as before with 1 minor change.
-  // Instead of m.class_<foo>("foo") you instead do
-  // m.class_<foo>(TORCH_SELECTIVE_CLASS("foo"))
-  template <class CurClass>
-  inline torch::class_<CurClass> class_(detail::SelectiveStr<true> className);
-
-  template <class CurClass>
-  inline detail::ClassNotSelected class_(detail::SelectiveStr<false> className);
-
   // De-registers all registrations created with this Library
   void reset();
 
@@ -866,48 +642,8 @@ class TORCH_API Library final {
   at::OperatorName _parseNameForLib(const char* name_str) const;
 };
 
-#if defined(TORCH_LIBRARY_THREAD_UNSAFE_LAZY_INIT)
-void initialize_torch_libraries();
-#endif
-
 namespace detail {
 
-#if defined(TORCH_LIBRARY_THREAD_UNSAFE_LAZY_INIT)
-// This is an experimental feature to defer TorchLibraryInit cost to run either
-// at model load time, or when a client application explicitly calls
-// torch::initialize_torch_libraries().
-//
-// This is not thread safe, the client is required to ensure that libraries
-// containing TORCH_LIBRARY initializers are loaded in a thread safe manner.
-extern std::vector<TorchLibraryInit*> torch_library_initializers;
-class TorchLibraryInit final {
-    private:
-      using InitFn = void(Library&);
-      Library::Kind kind;
-      InitFn* init_function;
-      const char* ns;
-      std::optional<c10::DispatchKey> key;
-      const char* file;
-      uint32_t line;
-      std::unique_ptr<Library> lib = nullptr;
-
-    public:
-      TorchLibraryInit(
-            Library::Kind kind,
-            InitFn* fn,
-            const char* ns,
-            std::optional<c10::DispatchKey> k,
-            const char* file,
-            uint32_t line) : kind(kind), init_function(fn), ns(ns), key(k), file(file), line(line) {
-              torch_library_initializers.push_back(this);
-            }
-
-      void initialize() {
-        lib = std::make_unique<Library>(kind, ns, key, file, line);
-        init_function(*lib);
-      }
-};
-#else
 class TorchLibraryInit final {
  private:
   using InitFn = void(Library&);
@@ -925,7 +661,6 @@ class TorchLibraryInit final {
     fn(lib_);
   }
 };
-#endif
 
 } // namespace detail
 

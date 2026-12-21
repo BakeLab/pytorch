@@ -41,7 +41,6 @@ from functorch import grad, grad_and_value, jacfwd, jvp, vjp, vmap
 from functorch.experimental import chunk_vmap
 from torch import Tensor
 from torch._C._functorch import reshape_dim_into, reshape_dim_outof
-from torch._functorch.make_functional import functional_init_with_buffers
 from torch._functorch.vmap import restore_vmap
 from torch.nn.attention import sdpa_kernel, SDPBackend
 from torch.testing._internal.autograd_function_db import autograd_function_db
@@ -68,7 +67,6 @@ from torch.testing._internal.common_methods_invocations import op_db
 from torch.testing._internal.common_utils import (
     HardwareClassification,
     instantiate_parametrized_tests,
-    IS_WINDOWS,
     markDynamoStrictTest,
     parametrize,
     run_tests,
@@ -2479,7 +2477,6 @@ class TestVmapOperators(Namespace.TestVmapBase):
         self.assertEqual(vmap(foo)(float_tensor), torch.tensor([1, 1, 1]))
         self.assertEqual(vmap(foo)(long_tensor), torch.tensor([0, 0, 0]))
 
-    @unittest.skipIf(IS_WINDOWS, reason="Windows not yet supported for torch.compile")
     def test_is_contiguous(self):
         def foo(x):
             if x.is_contiguous():
@@ -4816,7 +4813,6 @@ class TestVmapOperatorsOpInfoDevice(TestCase):
                 xfail("jiterator_binary", device_type=("cuda", "xpu")),
                 xfail("jiterator_4inputs_with_extra_args", device_type=("cuda", "xpu")),
                 xfail("_segment_reduce", "lengths"),
-                xfail("lu_solve", ""),
                 xfail("special.hermite_polynomial_he"),
                 xfail("nn.functional.dropout3d", ""),
                 xfail("as_strided_scatter", ""),
@@ -5416,8 +5412,16 @@ class TestVmapOperatorsOpInfoDevice(TestCase):
         ensemble_size = 10
         hidden_dim = 3
 
-        weights, buffers, _, _, _ = functional_init_with_buffers(BN, [ensemble_size])(
-            hidden_dim, affine=affine, track_running_stats=track_running_stats
+        models = [
+            BN(hidden_dim, affine=affine, track_running_stats=track_running_stats)
+            for _ in range(ensemble_size)
+        ]
+        params, buffer_dict = torch.func.stack_module_state(models)
+        weights = (params["weight"], params["bias"]) if affine else ()
+        buffers = (
+            (buffer_dict["running_mean"], buffer_dict["running_var"], None)
+            if track_running_stats
+            else ()
         )
 
         inputs = [torch.randn(ensemble_size, 32, hidden_dim, 16, 16, device=device)]
@@ -5466,12 +5470,11 @@ class TestVmapOperatorsOpInfoDevice(TestCase):
                 vmap(torch.topk, (0, None, None))(t, 1, 0), torch.return_types.topk
             )
         )
-        if not (TEST_WITH_ROCM and not torch.cuda.has_magma):
-            self.assertTrue(
-                isinstance(
-                    vmap(torch.linalg.eig, (0))(t), torch.return_types.linalg_eig
-                )
+        self.assertTrue(
+            isinstance(
+                vmap(torch.linalg.eig, (0))(t), torch.return_types.linalg_eig
             )
+        )
 
     def test_namedtuple_returns(self, device):
         Point = namedtuple("Point", ["x", "y"])

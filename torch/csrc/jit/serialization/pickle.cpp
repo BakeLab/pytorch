@@ -12,20 +12,11 @@ namespace {
 
 c10::StrongTypePtr customClassResolver(const c10::QualifiedName& qn) {
   at::TypePtr type = nullptr;
-  if (c10::QualifiedName("__torch__").isPrefixOf(qn)) {
-    type = torch::getCustomClass(qn.qualifiedName());
-  } else {
-    // This is a regular type, fall back to the default type parser
+  {
+    // Fall back to the default type parser
     torch::jit::ScriptTypeParser parser;
     type = parser.parseType(qn.qualifiedName());
     return c10::StrongTypePtr(nullptr, std::move(type));
-  }
-  if (type == nullptr) {
-    TORCH_CHECK(
-        false,
-        "Couldn't resolve type '",
-        qn.qualifiedName(),
-        "', did you forget to add its build dependency?");
   }
   // Passing nullptr is a little bit sus, but should be fine:
   // 1. The lifetime of the class type is not tied to a specific
@@ -63,8 +54,6 @@ std::vector<char> pickle(
   return data;
 }
 
-// This has to live here instead of the C++ API to mirror torch.save since the
-// mobile build excludes the C++ API
 std::vector<char> pickle_save(const at::IValue& ivalue) {
   // Pickle the IValue into an array of bytes
   std::vector<char> pickle_data;
@@ -143,57 +132,6 @@ c10::IValue pickle_load_obj(std::string_view data) {
       /*obj_loader=*/torch::jit::ObjLoaderFunc,
       /*device=*/std::nullopt,
       reader);
-}
-
-IValue unpickle(
-    std::function<size_t(char*, size_t)> reader,
-    TypeResolver type_resolver,
-    c10::ArrayRef<at::Tensor> tensor_table,
-    c10::TypePtr (*type_parser)(const std::string&),
-    ObjLoader obj_loader) {
-  Unpickler unpickler(
-      std::move(reader),
-      std::move(type_resolver),
-      tensor_table,
-      std::move(obj_loader),
-      type_parser);
-  return unpickler.parse_ivalue();
-}
-
-IValue unpickle(
-    const char* data,
-    size_t size,
-    TypeResolver type_resolver,
-    c10::ArrayRef<at::Tensor> tensor_table,
-    c10::TypePtr (*type_parser)(const std::string&)) {
-  return unpickle(
-      data, size, nullptr, std::move(type_resolver), tensor_table, type_parser);
-}
-
-IValue unpickle(
-    const char* data,
-    size_t size,
-    ObjLoader obj_loader,
-    TypeResolver type_resolver,
-    c10::ArrayRef<at::Tensor> tensor_table,
-    c10::TypePtr (*type_parser)(const std::string&)) {
-  size_t bytes_read = 0;
-  return unpickle(
-      [&](char* buffer, size_t len) -> size_t {
-        if (bytes_read >= size) {
-          return 0;
-        }
-        len = std::min(size - bytes_read, len);
-        // Copy len bytes into buffer
-        const char* start = data + bytes_read;
-        std::memcpy(buffer, start, len);
-        bytes_read += len;
-        return len;
-      },
-      std::move(type_resolver),
-      tensor_table,
-      type_parser,
-      std::move(obj_loader));
 }
 
 } // namespace torch::jit

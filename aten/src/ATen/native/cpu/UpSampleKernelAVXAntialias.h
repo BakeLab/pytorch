@@ -15,7 +15,7 @@ Like PIL, Pillow is licensed under the open source HPND License
 // https://github.com/uploadcare/pillow-simd/blob/simd/master/src/libImaging/Resample.c
 
 #pragma once
-#ifdef CPU_CAPABILITY_AVX2
+#ifdef __AVX2__
 // TODO: This file only supports AVX2. We could split the AVX kernels into
 // smaller logical blocks in order to port them into the Vec.h logic. This would
 // allow to support other vectorization architectures and perhaps also support
@@ -26,11 +26,7 @@ Like PIL, Pillow is licensed under the open source HPND License
 #include <ATen/cpu/vec/intrinsics.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/empty.h>
-#endif
 
 
 namespace {
@@ -71,7 +67,7 @@ at::Tensor unpack_rgb(const at::Tensor& packed_tensor) {
   auto num_channels = packed_tensor.size(0);
 
   constexpr int rgba_size = 4;
-  auto unpacked_tensor = at::empty({rgba_size, packed_tensor.size(1), packed_tensor.size(2)}, at::CPU(at::kByte));
+  auto unpacked_tensor = at::empty({rgba_size, packed_tensor.size(1), packed_tensor.size(2)}, at::kByte);
   uint8_t* unpacked = (uint8_t*) unpacked_tensor.data_ptr<uint8_t>();
 
   auto stride_i = packed_tensor.stride(2);
@@ -1379,4 +1375,4 @@ void ImagingResampleVerticalConvolution8u(
 }
 
 } // anonymous namespace
-#endif // CPU_CAPABILITY_AVX2
+#endif // __AVX2__

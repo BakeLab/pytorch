@@ -1,7 +1,5 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/native/Resize.h>
-#include <ATen/native/xnnpack/Engine.h>
 #include <ATen/WrapDimUtilsMulti.h>
 #include <ATen/TensorOperators.h>
 #include <c10/util/env.h>
@@ -11,10 +9,6 @@
 #include <c10/util/MaybeOwned.h>
 #include <ATen/TensorSubclassLikeUtils.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_trilinear.h>
 #include <ATen/ops/_trilinear_native.h>
 #include <ATen/ops/_unsafe_view.h>
@@ -26,15 +20,14 @@
 #include <ATen/ops/einsum_native.h>
 #include <ATen/ops/linear_native.h>
 #include <ATen/ops/matmul.h>
-#include <ATen/ops/mkldnn_linear.h>
 #include <ATen/ops/mm.h>
 #include <ATen/ops/mul.h>
 #include <ATen/ops/tensordot_native.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 #include <cctype>
 #include <deque>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,7 +47,7 @@ static inline Tensor _flatten_nd_linear(const Tensor& input, const Tensor& weigh
   const auto input_sizes = input.sym_sizes();
 
   const auto result_flattened = [&]() -> Tensor {
-    const auto input_ncols = input_sizes.back();
+    const auto& input_ncols = input_sizes.back();
     const auto input_flattened_nrows = [&]() -> c10::SymInt {
       // can't use -1 in reshape because it errors when a dimension is 0
       auto flattened_nrows = c10::SymInt{1};
@@ -99,14 +92,6 @@ Tensor linear(const Tensor& input, const Tensor& weight, const std::optional<Ten
   auto bias = bias_opt.has_value()
     ? c10::MaybeOwned<Tensor>::borrowed(*bias_opt)
     : c10::MaybeOwned<Tensor>::owned(std::in_place);
-  if (input.is_mkldnn()) {
-    return at::mkldnn_linear(input, weight, *bias);
-  }
-#if defined(C10_MOBILE)
-  if (xnnpack::use_linear(input, weight, *bias)) {
-    return xnnpack::linear(input, weight, *bias);
-  }
-#endif
   if (input_dim == 2 && bias->defined()) {
     // Fused op is marginally faster.
     return at::addmm(*bias, input, weight.t());
@@ -122,9 +107,7 @@ Tensor linear(const Tensor& input, const Tensor& weight, const std::optional<Ten
       // flattening optimization.
       ((bias->dim() == 1 || bias->squeeze().dim() == 1) && bias->is_contiguous_or_false())
   );
-  if (is_bias_likely_fusable && !input.is_xla()) {
-    // Also hit the fused path for contiguous nD input, if not using xla
-    // backend. Reshaping/flattening has some performance implications on xla.
+  if (is_bias_likely_fusable) {
     if (input.is_contiguous_or_false()) {
       return _flatten_nd_linear(input, weight, *bias);
     } else if (parseLinearFlatten3d()) {
@@ -234,14 +217,14 @@ static Tensor sumproduct_pair(const Tensor& left_, const Tensor& right_, IntArra
   for (auto& d : ro) out_size.push_back(right.sym_size(d));
 
   std::vector<int64_t> lpermutation(lro);
-  lpermutation.insert(lpermutation.end(), lo.begin(), lo.end());
-  lpermutation.insert(lpermutation.end(), sum_dims_.begin(), sum_dims_.end());
-  lpermutation.insert(lpermutation.end(), ro.begin(), ro.end());
+  lpermutation.append_range(lo);
+  lpermutation.append_range(sum_dims_);
+  lpermutation.append_range(ro);
 
   std::vector<int64_t> rpermutation(lro);
-  rpermutation.insert(rpermutation.end(), sum_dims_.begin(), sum_dims_.end());
-  rpermutation.insert(rpermutation.end(), ro.begin(), ro.end());
-  rpermutation.insert(rpermutation.end(), lo.begin(), lo.end());
+  rpermutation.append_range(sum_dims_);
+  rpermutation.append_range(ro);
+  rpermutation.append_range(lo);
 
   std::vector<int64_t> opermutation(out_num_dim, -1);
   {
@@ -389,7 +372,7 @@ Tensor einsum(std::string_view equation, TensorList operands, at::OptionalIntArr
   // to compute the number of dimensions covered by ellipsis.
   for(const auto i : c10::irange(num_ops)) {
     const auto& operand = operands[i];
-    const auto labels = op_labels[i];
+    const auto& labels = op_labels[i];
     const auto ndims = operand.dim();
     int64_t nlabels = static_cast<int64_t>(labels.size());
     bool has_ellipsis = false;
@@ -664,7 +647,7 @@ Tensor einsum(std::string_view equation, TensorList operands, at::OptionalIntArr
       return ops[0].view_symint(sizes);
     } else {
       std::vector<int64_t> sum_dims(perm_index - out_num_dim);
-      std::iota(sum_dims.begin(), sum_dims.end(), out_num_dim);
+      std::ranges::iota(sum_dims, out_num_dim);
       return ops[0].sum(sum_dims);
     }
   }

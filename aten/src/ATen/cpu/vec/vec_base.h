@@ -1,10 +1,4 @@
 #pragma once
-#if defined(__GNUC__) && __GNUC__ == 10 && __GNUC_MINOR__ <= 2 && \
-    defined(__ARM_FEATURE_SVE)
-// Workaround for https: //gcc.gnu.org/bugzilla/show_bug.cgi?id=117161
-#pragma GCC optimize("no-tree-vectorize")
-#endif
-
 // DO NOT DEFINE STATIC DATA IN THIS HEADER!
 // See Note [Do not compile initializers with AVX]
 //
@@ -21,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <climits>
 #include <cmath>
@@ -34,19 +29,17 @@
 #include <ATen/native/Math.h>
 #include <ATen/native/cpu/zmath.h>
 #include <c10/macros/Macros.h>
-#include <c10/util/BFloat16-math.h>
-#include <c10/util/BFloat16.h>
+#include <torch/headeronly/util/BFloat16-math.h>
+#include <torch/headeronly/util/BFloat16.h>
 #include <c10/util/Half.h>
-#include <c10/util/Load.h>
-#include <c10/util/MathConstants.h>
+#include <torch/headeronly/util/Load.h>
+#include <torch/headeronly/util/MathConstants.h>
 #include <c10/util/TypeCast.h>
-#include <c10/util/copysign.h>
+#include <torch/headeronly/util/copysign.h>
 #include <c10/util/irange.h>
 
 #if defined(__GNUC__)
 #define __FORCE_INLINE __attribute__((always_inline)) inline
-#elif defined(_MSC_VER)
-#define __FORCE_INLINE __forceinline
 #endif
 
 #if defined(_MSC_FULL_VER)
@@ -59,41 +52,88 @@ Windows llvm will not have this definition.
 #endif
 
 // These macros helped us unify vec_base.h
-#ifdef CPU_CAPABILITY_AVX512
+#ifdef __AVX512F__
 #if defined(__GNUC__)
 #define __at_align__ __attribute__((aligned(64)))
-#elif defined(_WIN32)
-#define __at_align__ __declspec(align(64))
 #else
 #define __at_align__
 #endif
 #define VECTOR_WIDTH 64
 #define int_vector __m512i
-#elif (defined(__aarch64__) && !defined(CPU_CAPABILITY_SVE256)) || \
-    defined(CPU_CAPABILITY_ZVECTOR) // CPU_CAPABILITY_AVX512
-// SVE code expects 256-vectors; leave that set for SVE?
+#elif defined(__aarch64__)
 #if defined(__GNUC__)
 #define __at_align__ __attribute__((aligned(16)))
-#elif defined(_WIN32)
-#define __at_align__ __declspec(align(16))
 #else
 #define __at_align__
 #endif
 #define VECTOR_WIDTH 16
-#else // CPU_CAPABILITY_AVX512
+#else // __AVX512F__
 #if defined(__GNUC__)
 #define __at_align__ __attribute__((aligned(32)))
-#elif defined(_WIN32)
-#define __at_align__ __declspec(align(32))
 #else
 #define __at_align__
 #endif
 #define VECTOR_WIDTH 32
 #define int_vector __m256i
-#endif // CPU_CAPABILITY_AVX512
+#endif // __AVX512F__
 
 // See Note [CPU_CAPABILITY namespace]
 namespace at::vec::inline CPU_CAPABILITY {
+
+// Vectorized<T> covers the real scalar types and c10::complex alike, and the
+// element functions live in two places: the real overloads in std, the complex
+// ones at global scope alongside c10::complex. This namespace holds both sets so
+// map() can pick by the element type. It has to be named at the call sites --
+// unqualified lookup inside Vectorized<T>::acos() finds the member and stops.
+namespace elementwise {
+using std::acos;
+using std::acosh;
+using std::asin;
+using std::asinh;
+using std::atan;
+using std::atanh;
+using std::cos;
+using std::cosh;
+using std::erf;
+using std::erfc;
+using std::exp;
+using std::expm1;
+using std::lgamma;
+using std::log;
+using std::log10;
+using std::log1p;
+using std::log2;
+using std::sin;
+using std::sinh;
+using std::sqrt;
+using std::tan;
+using std::tanh;
+using std::pow;
+using ::acos;
+using ::acosh;
+using ::asin;
+using ::asinh;
+using ::atan;
+using ::atanh;
+using ::cos;
+using ::cosh;
+using ::erf;
+using ::erfc;
+using ::exp;
+using ::expm1;
+using ::lgamma;
+using ::log;
+using ::log10;
+using ::log1p;
+using ::log2;
+using ::sin;
+using ::sinh;
+using ::sqrt;
+using ::tan;
+using ::tanh;
+using ::pow;
+} // namespace elementwise
+
 // at::Half and at::BFloat16 should be treated as floating point
 template <typename T>
 struct is_floating_point
@@ -156,11 +196,7 @@ using int_same_size_t = typename int_of_size<sizeof(T)>::type;
  * point types directly if they're supported, or convert through float
  * if not.
  */
-#if defined(__s390x__)
-template <class T, class TEMP = void>
-#else
 template <typename T>
-#endif
 struct is_vec_specialized_for : std::bool_constant<false> {
 };
 
@@ -182,11 +218,7 @@ using VecBool = typename VecBoolType<T>::type;
 // that type.
 
 // emulates Vectorized types
-#if defined(__s390x__)
-template <class T, class TEMP = void>
-#else
 template <class T>
-#endif
 struct Vectorized {
  private:
   __at_align__ std::array<T, VECTOR_WIDTH / sizeof(T)> values{};
@@ -236,15 +268,8 @@ struct Vectorized {
     }
     return vector;
   }
-// Workaround for https: //gcc.gnu.org/bugzilla/show_bug.cgi?id=117001
-#if __GNUC__ <= 12 && !defined(__clang__) && defined(__ARM_FEATURE_SVE)
-  static Vectorized<T> __attribute__((optimize("-fno-tree-loop-vectorize")))
-  blendv(
-      const Vectorized<T>& a,
-#else
   static Vectorized<T> blendv(
       const Vectorized<T>& a,
-#endif
       const Vectorized<T>& b,
       const VecBool<T>& mask) {
     Vectorized vector;
@@ -338,22 +363,6 @@ struct Vectorized {
     }
     return false;
   }
-// MSVC versions between 14.36 and 14.42 has a loop unrolling bug on Windows
-// Arm64
-//       See
-//       https://developercommunity.visualstudio.com/t/MSVC-loop-unrolling-problem-194033813-/10720692
-#if defined(_WIN32) && defined(__aarch64__) && \
-    ((_MSVC_VER >= 1936) && (_MSVC_VER <= 1942))
-  Vectorized<T> map(T (*const f)(T)) const {
-    Vectorized<T> ret;
-    for (int64_t i = 0; i < size(); i++) {
-      ret[i] = f(values[i]);
-      if (++i < size())
-        ret[i] = f(values[i]);
-    }
-    return ret;
-  }
-#else
   Vectorized<T> map(T (*const f)(T)) const {
     Vectorized<T> ret;
     for (int64_t i = 0; i != size(); i++) {
@@ -361,21 +370,10 @@ struct Vectorized {
     }
     return ret;
   }
-#endif
-  Vectorized<T> map(T (*const f)(const T&)) const {
-    Vectorized<T> ret;
-    for (int64_t i = 0; i != size(); i++) {
-      ret[i] = f(values[i]);
-    }
-    return ret;
-  }
-  // Seeded with lane 0 rather than an identity element, so that `op` need not
-  // have one.
-  template <typename Op>
-  T reduce(Op op) const {
+  T reduce(T (*const f)(T, T)) const {
     T ret = values[0];
     for (int64_t i = 1; i != size(); i++) {
-      ret = op(ret, values[i]);
+      ret = f(ret, values[i]);
     }
     return ret;
   }
@@ -421,7 +419,7 @@ struct Vectorized {
     // complex_t_abs is for SFINAE and clarity. Make sure it is not changed.
     static_assert(std::is_same_v<complex_t_abs, T>, "complex_t_abs must be T");
     // Specifically map() does not perform the type conversion needed by abs.
-    return map([](T x) { return static_cast<T>(std::abs(x)); });
+    return map([](T x) { return static_cast<T>(::abs(x)); });
   }
 
   template <
@@ -449,7 +447,7 @@ struct Vectorized {
     // complex_t_angle is for SFINAE and clarity. Make sure it is not changed.
     static_assert(
         std::is_same_v<complex_t_angle, T>, "complex_t_angle must be T");
-    return map([](T x) { return static_cast<T>(std::arg(x)); });
+    return map([](T x) { return static_cast<T>(::arg(x)); });
   }
   template <
       typename other_t_real = T,
@@ -503,25 +501,25 @@ struct Vectorized {
     // complex_t_conj is for SFINAE and clarity. Make sure it is not changed.
     static_assert(
         std::is_same_v<complex_t_conj, T>, "complex_t_conj must be T");
-    return map([](T x) { return static_cast<T>(std::conj(x)); });
+    return map([](T x) { return static_cast<T>(::conj(x)); });
   }
   Vectorized<T> acos() const {
-    return map(std::acos);
+    return map(elementwise::acos);
   }
   Vectorized<T> acosh() const {
-    return map(std::acosh);
+    return map(elementwise::acosh);
   }
   Vectorized<T> asin() const {
-    return map(std::asin);
+    return map(elementwise::asin);
   }
   Vectorized<T> asinh() const {
-    return map(std::asinh);
+    return map(elementwise::asinh);
   }
   Vectorized<T> atan() const {
-    return map(std::atan);
+    return map(elementwise::atan);
   }
   Vectorized<T> atanh() const {
-    return map(std::atanh);
+    return map(elementwise::atanh);
   }
   Vectorized<T> atan2(const Vectorized<T>& exp) const {
     Vectorized<T> ret;
@@ -541,28 +539,28 @@ struct Vectorized {
     return ret;
   }
   Vectorized<T> erf() const {
-    return map(std::erf);
+    return map(elementwise::erf);
   }
   Vectorized<T> erfc() const {
-    return map(std::erfc);
+    return map(elementwise::erfc);
   }
   Vectorized<T> erfinv() const {
     return map(calc_erfinv);
   }
   Vectorized<T> exp() const {
-    return map(std::exp);
+    return map(elementwise::exp);
   }
   Vectorized<T> exp2() const {
     return map(exp2_impl);
   }
   Vectorized<T> expm1() const {
-    return map(std::expm1);
+    return map(elementwise::expm1);
   }
   Vectorized<T> exp_u20() const {
-    return map(std::exp);
+    return map(elementwise::exp);
   }
   Vectorized<T> fexp_u20() const {
-    return map(std::exp);
+    return map(elementwise::exp);
   }
   Vectorized<T> frac() const {
     return *this - this->trunc();
@@ -580,13 +578,13 @@ struct Vectorized {
     return ret;
   }
   Vectorized<T> log() const {
-    return map(std::log);
+    return map(elementwise::log);
   }
   Vectorized<T> log10() const {
-    return map(std::log10);
+    return map(elementwise::log10);
   }
   Vectorized<T> log1p() const {
-    return map(std::log1p);
+    return map(elementwise::log1p);
   }
   template <
       typename other_t_log2 = T,
@@ -594,7 +592,7 @@ struct Vectorized {
   Vectorized<T> log2() const {
     // other_t_log2 is for SFINAE and clarity. Make sure it is not changed.
     static_assert(std::is_same_v<other_t_log2, T>, "other_t_log2 must be T");
-    return map(std::log2);
+    return map(elementwise::log2);
   }
   template <
       typename complex_t_log2 = T,
@@ -605,16 +603,16 @@ struct Vectorized {
     static_assert(
         std::is_same_v<complex_t_log2, T>, "complex_t_log2 must be T");
     constexpr auto log_2 = c10::ln_2<T>;
-    return Vectorized(map(std::log)) / Vectorized(log_2);
+    return Vectorized(map(elementwise::log)) / Vectorized(log_2);
   }
   Vectorized<T> ceil() const {
     return map(at::native::ceil_impl);
   }
   Vectorized<T> cos() const {
-    return map(std::cos);
+    return map(elementwise::cos);
   }
   Vectorized<T> cosh() const {
-    return map(std::cosh);
+    return map(elementwise::cosh);
   }
   Vectorized<T> floor() const {
     return map(at::native::floor_impl);
@@ -668,36 +666,36 @@ struct Vectorized {
     return map(at::native::round_impl);
   }
   Vectorized<T> sin() const {
-    return map(std::sin);
+    return map(elementwise::sin);
   }
   Vectorized<T> sinh() const {
-    return map(std::sinh);
+    return map(elementwise::sinh);
   }
   Vectorized<T> tan() const {
-    return map(std::tan);
+    return map(elementwise::tan);
   }
   Vectorized<T> tanh() const {
-    return map(std::tanh);
+    return map(elementwise::tanh);
   }
   Vectorized<T> trunc() const {
     return map(at::native::trunc_impl);
   }
   Vectorized<T> lgamma() const {
-    return map(std::lgamma);
+    return map(elementwise::lgamma);
   }
   Vectorized<T> sqrt() const {
-    return map(std::sqrt);
+    return map(elementwise::sqrt);
   }
   Vectorized<T> reciprocal() const {
     return map([](T x) { return (T)1 / x; });
   }
   Vectorized<T> rsqrt() const {
-    return map([](T x) { return (T)1 / std::sqrt(x); });
+    return map([](T x) { return (T)1 / elementwise::sqrt(x); });
   }
   Vectorized<T> pow(const Vectorized<T>& exp) const {
     Vectorized<T> ret;
     for (const auto i : c10::irange(size())) {
-      ret[i] = std::pow(values[i], exp[i]);
+      ret[i] = elementwise::pow(values[i], exp[i]);
     }
     return ret;
   }
@@ -708,7 +706,7 @@ struct Vectorized {
   // be carried explicitly: every comparison against it is false, so the naive
   // ternary would let the next lane displace it.
   T reduce_max() const {
-    return reduce([](T x, T y) -> T { return (_isnan(x) || x > y) ? x : y; });
+    return reduce([](T x, T y) -> T { return std::max(x, y); });
   }
 
  private:
@@ -1030,31 +1028,31 @@ VECTORIZED_SUPPORT_SCALARS_FOR_BINARY_FUNC(clamp_min)
 
 struct Vectorizedi;
 
-#if defined(CPU_CAPABILITY_AVX2) || defined(CPU_CAPABILITY_AVX512)
+#if defined(__AVX2__) || defined(__AVX512F__)
 template <class T, typename Op>
 static inline Vectorized<T> bitwise_binary_op(
     const Vectorized<T>& a,
     const Vectorized<T>& b,
     Op op) {
   int_vector buffer;
-#if defined(CPU_CAPABILITY_AVX2)
-  int_vector a_buffer =
-      _mm256_load_si256(reinterpret_cast<const int_vector*>((const T*)a));
-  int_vector b_buffer =
-      _mm256_load_si256(reinterpret_cast<const int_vector*>((const T*)b));
-#elif defined(CPU_CAPABILITY_AVX512)
+#if defined(__AVX512F__)
   int_vector a_buffer =
       _mm512_load_si512(reinterpret_cast<const int_vector*>((const T*)a));
   int_vector b_buffer =
       _mm512_load_si512(reinterpret_cast<const int_vector*>((const T*)b));
+#elif defined(__AVX2__)
+  int_vector a_buffer =
+      _mm256_load_si256(reinterpret_cast<const int_vector*>((const T*)a));
+  int_vector b_buffer =
+      _mm256_load_si256(reinterpret_cast<const int_vector*>((const T*)b));
 #endif
   buffer = op(a_buffer, b_buffer);
   __at_align__ std::array<T, Vectorized<T>::size()> results{};
 
-#if defined(CPU_CAPABILITY_AVX2)
-  _mm256_store_si256(reinterpret_cast<int_vector*>(results.data()), buffer);
-#elif defined(CPU_CAPABILITY_AVX512)
+#if defined(__AVX512F__)
   _mm512_store_si512(reinterpret_cast<int_vector*>(results.data()), buffer);
+#elif defined(__AVX2__)
+  _mm256_store_si256(reinterpret_cast<int_vector*>(results.data()), buffer);
 #endif
   return Vectorized<T>::loadu(results.data());
 }
@@ -1066,12 +1064,12 @@ template <
 inline Vectorized<T> operator&(const Vectorized<T>& a, const Vectorized<T>& b) {
   // We enclose _mm512_and_si512 or _mm256_and_si256 with lambda because it is
   // always_inline
-#if defined(CPU_CAPABILITY_AVX2)
-  return bitwise_binary_op(
-      a, b, [](int_vector a, int_vector b) { return _mm256_and_si256(a, b); });
-#elif defined(CPU_CAPABILITY_AVX512)
+#if defined(__AVX512F__)
   return bitwise_binary_op(
       a, b, [](int_vector a, int_vector b) { return _mm512_and_si512(a, b); });
+#elif defined(__AVX2__)
+  return bitwise_binary_op(
+      a, b, [](int_vector a, int_vector b) { return _mm256_and_si256(a, b); });
 #endif
 }
 template <
@@ -1081,12 +1079,12 @@ template <
 inline Vectorized<T> operator|(const Vectorized<T>& a, const Vectorized<T>& b) {
   // We enclose _mm512_or_si512 or _mm256_or_si256 with lambda because it is
   // always_inline
-#if defined(CPU_CAPABILITY_AVX2)
-  return bitwise_binary_op(
-      a, b, [](int_vector a, int_vector b) { return _mm256_or_si256(a, b); });
-#elif defined(CPU_CAPABILITY_AVX512)
+#if defined(__AVX512F__)
   return bitwise_binary_op(
       a, b, [](int_vector a, int_vector b) { return _mm512_or_si512(a, b); });
+#elif defined(__AVX2__)
+  return bitwise_binary_op(
+      a, b, [](int_vector a, int_vector b) { return _mm256_or_si256(a, b); });
 #endif
 }
 template <
@@ -1096,12 +1094,12 @@ template <
 inline Vectorized<T> operator^(const Vectorized<T>& a, const Vectorized<T>& b) {
   // We enclose _mm512_xor_si512 or _mm256_xor_si256 with lambda because it is
   // always_inline
-#if defined(CPU_CAPABILITY_AVX2)
-  return bitwise_binary_op(
-      a, b, [](int_vector a, int_vector b) { return _mm256_xor_si256(a, b); });
-#elif defined(CPU_CAPABILITY_AVX512)
+#if defined(__AVX512F__)
   return bitwise_binary_op(
       a, b, [](int_vector a, int_vector b) { return _mm512_xor_si512(a, b); });
+#elif defined(__AVX2__)
+  return bitwise_binary_op(
+      a, b, [](int_vector a, int_vector b) { return _mm256_xor_si256(a, b); });
 #endif
 }
 
@@ -1166,7 +1164,7 @@ inline Vectorized<T> operator^(const Vectorized<T>& a, const Vectorized<T>& b) {
   return bitwise_binary_op(a, b, std::bit_xor<>());
 }
 
-#endif // defined(CPU_CAPABILITY_AVX2) || defined(CPU_CAPABILITY_AVX512)
+#endif // defined(__AVX2__) || defined(__AVX512F__)
 
 VECTORIZED_SUPPORT_SCALARS_FOR_BINARY_OP(&)
 VECTORIZED_SUPPORT_SCALARS_FOR_BINARY_OP(|)
@@ -1178,7 +1176,7 @@ template <
         enable_if_t<!std::is_base_of_v<Vectorizedi, Vectorized<T>>, int> = 0>
 inline Vectorized<T> operator~(const Vectorized<T>& a) {
   using int_t = int_same_size_t<T>;
-  Vectorized<T> ones(c10::bit_cast<T>((int_t)(~(int_t)0))); // All bits are 1
+  Vectorized<T> ones(std::bit_cast<T>((int_t)(~(int_t)0))); // All bits are 1
   return a ^ ones;
 }
 
@@ -1343,11 +1341,14 @@ Vectorized<T> inline operator&&(
 
 VECTORIZED_SUPPORT_SCALARS_FOR_BINARY_OP(&&)
 
+template <int64_t scale>
+concept gather_scale = (scale == 1 || scale == 2 || scale == 4 || scale == 8);
+
 template <int64_t scale = 1, typename T = void>
-std::enable_if_t<
-    scale == 1 || scale == 2 || scale == 4 || scale == 8,
-    Vectorized<
-        T>> inline gather(T const* base_addr, const Vectorized<int_same_size_t<T>>& vindex) {
+  requires gather_scale<scale>
+inline Vectorized<T> gather(
+    T const* base_addr,
+    const Vectorized<int_same_size_t<T>>& vindex) {
   static constexpr int size = Vectorized<T>::size();
   std::array<int_same_size_t<T>, size> index_arr{};
   vindex.store(index_arr.data());
@@ -1359,8 +1360,8 @@ std::enable_if_t<
 }
 
 template <int64_t scale = 1, typename T = void>
-std::
-    enable_if_t<scale == 1 || scale == 2 || scale == 4 || scale == 8, Vectorized<T>> inline mask_gather(
+  requires gather_scale<scale>
+inline Vectorized<T> mask_gather(
         const Vectorized<T>& src,
         T const* base_addr,
         const Vectorized<int_same_size_t<T>>& vindex,
@@ -1527,9 +1528,7 @@ VECTORIZED_SUPPORT_SCALARS_FOR_BINARY_FUNC(interleave2)
 
 template <typename src_T, typename dst_T>
 inline void convert(const src_T* src, dst_T* dst, int64_t n) {
-#ifndef _MSC_VER
 #pragma unroll
-#endif
   for ([[maybe_unused]] const auto i : c10::irange(n)) {
     *dst = c10::convert<dst_T>(c10::load(src));
     src++;
@@ -1574,19 +1573,6 @@ inline void transpose_mxn(
     T* dst,
     int64_t ld_dst) {
   transpose_mxn<T>(src, ld_src, dst, ld_dst, M, N);
-}
-
-inline std::ostream& operator<<(std::ostream& stream, const c10::qint32& val) {
-  stream << val.val_;
-  return stream;
-}
-inline std::ostream& operator<<(std::ostream& stream, const c10::qint8& val) {
-  stream << static_cast<int>(val.val_);
-  return stream;
-}
-inline std::ostream& operator<<(std::ostream& stream, const c10::quint8& val) {
-  stream << static_cast<unsigned int>(val.val_);
-  return stream;
 }
 
 template <typename T>

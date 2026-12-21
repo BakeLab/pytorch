@@ -2,12 +2,9 @@
 #include <ATen/Dispatch.h>
 #include <ATen/native/ForeachUtils.h>
 #include <c10/cuda/CUDAMathCompat.h>
-#include <c10/util/TypeSafeSignMath.h>
+#include <torch/headeronly/util/TypeSafeSignMath.h>
 #include <ATen/native/cuda/ForeachFunctors.cuh>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_foreach_abs_native.h>
 #include <ATen/ops/_foreach_acos_native.h>
 #include <ATen/ops/_foreach_asin_native.h>
@@ -44,12 +41,11 @@
 #include <ATen/ops/_foreach_copy_native.h>
 #include <ATen/ops/empty_like_native.h>
 #include <ATen/ops/empty_strided_native.h>
-#endif
 
 namespace at::native {
 
 template <typename scalar_t, template <class> class Op>
-std::vector<Tensor> foreach_unary_op(TensorList tensors) {
+static std::vector<Tensor> foreach_unary_op(TensorList tensors) {
   std::vector<at::Tensor> vec_res;
   vec_res.reserve(tensors.size());
   for (const auto& t : tensors) {
@@ -73,7 +69,7 @@ std::vector<Tensor> foreach_unary_op(TensorList tensors) {
 }
 
 template <typename scalar_t, template <class> class Op>
-void foreach_unary_op_(TensorList tensors) {
+static void foreach_unary_op_(TensorList tensors) {
   auto tensor_lists = c10::make_nested<Tensor>(tensors.vec());
   using opmath_t = typename at::opmath_type<scalar_t>;
   multi_tensor_apply<1>(
@@ -88,7 +84,7 @@ void foreach_unary_op_(TensorList tensors) {
 }
 
 template <template <class> class Op>
-std::vector<Tensor> floating_complex_half(TensorList tensors) {
+static std::vector<Tensor> floating_complex_half(TensorList tensors) {
   return AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND1(
       ScalarType::Half,
       tensors[0].scalar_type(),
@@ -97,7 +93,7 @@ std::vector<Tensor> floating_complex_half(TensorList tensors) {
 }
 
 template <template <class> class Op>
-void floating_complex_half_(TensorList tensors) {
+static void floating_complex_half_(TensorList tensors) {
   AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND1(
       ScalarType::Half,
       tensors[0].scalar_type(),
@@ -106,7 +102,8 @@ void floating_complex_half_(TensorList tensors) {
 }
 
 template <template <class> class Op>
-std::vector<Tensor> all_types_complex_bfloat16_half_bool(TensorList tensors) {
+static std::vector<Tensor> all_types_complex_bfloat16_half_bool(
+    TensorList tensors) {
   return AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND3(
       ScalarType::Half,
       ScalarType::BFloat16,
@@ -117,7 +114,7 @@ std::vector<Tensor> all_types_complex_bfloat16_half_bool(TensorList tensors) {
 }
 
 template <template <class> class Op>
-void all_types_complex_bfloat16_half_bool_(TensorList tensors) {
+static void all_types_complex_bfloat16_half_bool_(TensorList tensors) {
   AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND3(
       ScalarType::Half,
       ScalarType::BFloat16,
@@ -128,7 +125,7 @@ void all_types_complex_bfloat16_half_bool_(TensorList tensors) {
 }
 
 template <template <class> class Op>
-std::vector<Tensor> floating_complex_half_bfloat16(TensorList tensors) {
+static std::vector<Tensor> floating_complex_half_bfloat16(TensorList tensors) {
   return AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND2(
       ScalarType::Half,
       ScalarType::BFloat16,
@@ -138,7 +135,7 @@ std::vector<Tensor> floating_complex_half_bfloat16(TensorList tensors) {
 }
 
 template <template <class> class Op>
-void floating_complex_half_bfloat16_(TensorList tensors) {
+static void floating_complex_half_bfloat16_(TensorList tensors) {
   AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND2(
       ScalarType::Half,
       ScalarType::BFloat16,
@@ -148,7 +145,7 @@ void floating_complex_half_bfloat16_(TensorList tensors) {
 }
 
 template <template <class> class Op>
-std::vector<Tensor> all_types_half_complex_bfloat16(TensorList tensors) {
+static std::vector<Tensor> all_types_half_complex_bfloat16(TensorList tensors) {
   return AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND2(
       ScalarType::Half,
       at::ScalarType::BFloat16,
@@ -158,7 +155,7 @@ std::vector<Tensor> all_types_half_complex_bfloat16(TensorList tensors) {
 }
 
 template <template <class> class Op>
-void all_types_half_complex_bfloat16_(TensorList tensors) {
+static void all_types_half_complex_bfloat16_(TensorList tensors) {
   AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND2(
       ScalarType::Half,
       at::ScalarType::BFloat16,
@@ -168,7 +165,7 @@ void all_types_half_complex_bfloat16_(TensorList tensors) {
 }
 
 template <template <class> class Op>
-std::vector<Tensor> floating_half(TensorList tensors) {
+static std::vector<Tensor> floating_half(TensorList tensors) {
   return AT_DISPATCH_FLOATING_TYPES_AND(
       ScalarType::Half,
       tensors[0].scalar_type(),
@@ -177,7 +174,7 @@ std::vector<Tensor> floating_half(TensorList tensors) {
 }
 
 template <template <class> class Op>
-void floating_half_(TensorList tensors) {
+static void floating_half_(TensorList tensors) {
   AT_DISPATCH_FLOATING_TYPES_AND_HALF(
       tensors[0].scalar_type(), "foreach_unary_op_cuda_", [&]() {
         foreach_unary_op_<scalar_t, Op>(tensors);
@@ -185,7 +182,7 @@ void floating_half_(TensorList tensors) {
 }
 
 template <template <class> class Op>
-std::vector<Tensor> floating_half_bfloat16(TensorList tensors) {
+static std::vector<Tensor> floating_half_bfloat16(TensorList tensors) {
   return AT_DISPATCH_FLOATING_TYPES_AND2(
       ScalarType::Half,
       ScalarType::BFloat16,
@@ -195,7 +192,7 @@ std::vector<Tensor> floating_half_bfloat16(TensorList tensors) {
 }
 
 template <template <class> class Op>
-void floating_half_bfloat16_(TensorList tensors) {
+static void floating_half_bfloat16_(TensorList tensors) {
   AT_DISPATCH_FLOATING_TYPES_AND2(
       ScalarType::Half,
       ScalarType::BFloat16,
@@ -209,7 +206,7 @@ void floating_half_bfloat16_(TensorList tensors) {
   template <typename T>                    \
   struct functor_name {                    \
     __device__ T operator()(T t) const {   \
-      return std::op_name(t);              \
+      return ::op_name(t);                 \
     }                                      \
   };
 
@@ -274,7 +271,7 @@ template <typename T>
 struct Sigmoid {
   T one = T(1);
   __device__ T operator()(T t) const {
-    return (one / (one + std::exp(-t)));
+    return (one / (one + c10::math::exp(-t)));
   }
 };
 
@@ -318,7 +315,7 @@ template <>
 struct Rsqrt<c10::complex<float>> {
   C10_DEVICE c10::complex<float> operator()(c10::complex<float> t) const {
     const auto one = c10::complex<float>(1.0, 0);
-    return one / std::sqrt(t);
+    return one / ::sqrt(t);
   }
 };
 
@@ -326,7 +323,7 @@ template <>
 struct Rsqrt<c10::complex<double>> {
   C10_DEVICE c10::complex<double> operator()(c10::complex<double> t) const {
     const auto one = c10::complex<double>(1.0, 0);
-    return one / std::sqrt(t);
+    return one / ::sqrt(t);
   }
 };
 
@@ -375,7 +372,7 @@ void foreach_tensor_neg_cuda_(TensorList tensors) {
 template <typename T>
 struct Abs {
   __device__ T operator()(T t) const {
-    return std::abs(t);
+    return ::abs(t);
   }
 };
 

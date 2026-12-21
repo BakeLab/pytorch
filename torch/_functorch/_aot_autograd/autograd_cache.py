@@ -21,7 +21,7 @@ import uuid
 import weakref
 from copy import copy
 from typing import Any, TYPE_CHECKING
-from typing_extensions import override
+from typing import override
 
 import torch
 from torch._dynamo.precompile_context import PrecompileContext
@@ -123,20 +123,7 @@ def should_use_remote_autograd_cache() -> bool:
         return False
     if config.enable_remote_autograd_cache is not None:
         return config.enable_remote_autograd_cache
-    if not config.is_fbcode():
-        return False
-
-    if torch._utils_internal.is_fb_unit_test():
-        return False
-
-    try:
-        from torch._inductor.fb.remote_cache import REMOTE_CACHE_VERSION
-    except ModuleNotFoundError:
-        return False
-
-    jk_name = "pytorch/remote_cache:aot_autograd_cache_version"
-
-    return REMOTE_CACHE_VERSION >= torch._utils_internal.justknobs_getval_int(jk_name)
+    return False
 
 
 def should_use_local_autograd_cache() -> bool:
@@ -749,7 +736,7 @@ class AOTAutogradCachePickler(FxGraphCachePickler):
             return f"# cache_key_numpy_wrapper {name}: {numpy_key!r}"
 
         from torch.fx.graph_module import _format_import_statement
-        from torch.package import sys_importer
+        from torch._importer import sys_importer
 
         return _format_import_statement(name, obj, sys_importer)
 
@@ -1655,8 +1642,6 @@ class AOTAutogradCache(GuardedCache[GenericAOTAutogradResult[Any, Any]]):
         cache_id = "autograd-experimental"
         return create_cache(
             cache_id,
-            config.is_fbcode(),
-            "FbRemoteAOTAutogradCache",
             "RemoteAOTAutogradCache",
         )
 

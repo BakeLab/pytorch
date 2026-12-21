@@ -5,7 +5,6 @@
 #include <ATen/MemoryOverlap.h>
 #include <ATen/NumericUtils.h>
 #include <ATen/Parallel.h>
-#include <ATen/ScalarOps.h>
 #include <ATen/TensorIterator.h>
 #include <ATen/TensorMeta.h>
 #include <ATen/TensorOperators.h>
@@ -19,10 +18,6 @@
 #include <c10/util/accumulate.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/arange.h>
 #include <ATen/ops/argsort_native.h>
 #include <ATen/ops/broadcast_tensors.h>
@@ -44,7 +39,6 @@
 #include <ATen/ops/sort.h>
 #include <ATen/ops/sort_native.h>
 #include <ATen/ops/topk_native.h>
-#endif
 
 #include <algorithm>
 #include <numeric>
@@ -258,14 +252,14 @@ Tensor quantile_select_indices_cpu(const Tensor& reduced, const Tensor& ranks) {
             for (const auto m : c10::irange(M)) {
               sorted_ranks[m] = rkrow[m];
             }
-            std::sort(sorted_ranks.begin(), sorted_ranks.end());
+            std::ranges::sort(sorted_ranks);
             const int64_t U =
-                std::unique(sorted_ranks.begin(), sorted_ranks.end()) -
+                std::ranges::unique(sorted_ranks).begin() -
                 sorted_ranks.begin();
             TORCH_INTERNAL_ASSERT(
                 sorted_ranks[0] >= 0 && sorted_ranks[U - 1] < L,
                 "quantile() rank out of range");
-            std::iota(idx.begin(), idx.end(), int64_t{0});
+            std::ranges::iota(idx, int64_t{0});
             quantile_select_recurse<scalar_t>(
                 idx.data(), drow, sorted_ranks.data(), 0, L, 0, U);
             for (const auto m : c10::irange(M)) {

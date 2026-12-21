@@ -9,6 +9,7 @@
 #include <map>
 #include <unordered_map>
 
+#include <bit>
 #include <c10/util/hash.h>
 #include <memory>
 #include <optional>
@@ -26,22 +27,20 @@
 #include <ATen/core/PhiloxRNGEngine.h>
 
 #include <c10/util/ArrayRef.h>
-#include <c10/util/BFloat16-math.h>
-#include <c10/util/BFloat16.h>
-#include <c10/util/Float8_e4m3fn.h>
-#include <c10/util/Float8_e4m3fnuz.h>
-#include <c10/util/Float8_e5m2.h>
-#include <c10/util/Float8_e5m2fnuz.h>
+#include <torch/headeronly/util/BFloat16-math.h>
+#include <torch/headeronly/util/BFloat16.h>
+#include <torch/headeronly/util/Float8_e4m3fn.h>
+#include <torch/headeronly/util/Float8_e4m3fnuz.h>
+#include <torch/headeronly/util/Float8_e5m2.h>
+#include <torch/headeronly/util/Float8_e5m2fnuz.h>
 #include <c10/util/Half.h>
 #include <c10/util/TypeCast.h>
 #include <c10/util/generic_math.h>
 #include <c10/util/irange.h>
 #include <torch/csrc/inductor/aoti_torch/c/shim.h>
 
-#if defined(CPU_CAPABILITY_AVX512) || defined(CPU_CAPABILITY_AVX2) ||  \
-    defined(CPU_CAPABILITY_ZVECTOR) || defined(CPU_CAPABILITY_NEON) || \
-    defined(CPU_CAPABILITY_VSX) || defined(CPU_CAPABILITY_SVE256) ||   \
-    defined(CPU_CAPABILITY_SVE128)
+#if defined(CPU_CAPABILITY_AVX512) || defined(CPU_CAPABILITY_AVX2) || \
+    defined(CPU_CAPABILITY_NEON)
 #define INDUCTOR_USE_VECTOR_TYPES() 1
 #else
 #define INDUCTOR_USE_VECTOR_TYPES() 0
@@ -545,9 +544,7 @@ inline at::vec::VectorizedN<scalar_t, N> div_floor_floating_vec(
     const at::vec::VectorizedN<scalar_t, N>& a,
     const at::vec::VectorizedN<scalar_t, N>& b) {
   at::vec::VectorizedN<scalar_t, N> result;
-#ifndef _MSC_VER
 #pragma unroll
-#endif
   for (int i = 0; i < N; ++i) {
     result[i] = div_floor_floating_vec(a[i], b[i]);
   }

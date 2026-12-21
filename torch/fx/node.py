@@ -7,7 +7,7 @@ import types
 import typing
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Optional, TYPE_CHECKING, TypeAlias, Union
-from typing_extensions import ParamSpec, TypeVar
+from typing import ParamSpec, TypeVar
 
 import torch
 from torch._C import _fx_map_aggregate, _fx_map_arg, _NodeBase
@@ -50,7 +50,7 @@ base_types = typing.get_args(BaseArgumentTypes)
 
 Target: TypeAlias = Callable[..., Any] | str
 
-Argument = Optional[  # noqa: UP045
+Argument = Optional[
     Union[
         tuple["Argument", ...],
         Sequence["Argument"],
@@ -105,11 +105,8 @@ _side_effectful_functions: set[Callable[..., Any]] = {
     _ops.aten._assert_tensor_metadata.default,
     _ops.aten.sym_constrain_range.default,
     _ops.aten.sym_constrain_range_for_size.default,
-    _ops.profiler._record_function_enter,
-    _ops.profiler._record_function_enter.default,
     _ops.profiler._record_function_enter_new,
     _ops.profiler._record_function_enter_new.default,
-    _ops.profiler._record_function_exit,
     _ops.profiler._record_function_exit._RecordFunction,
     _ops.inductor.accumulate_grad_.default,
     operator.setitem,

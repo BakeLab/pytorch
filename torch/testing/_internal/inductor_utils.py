@@ -27,7 +27,6 @@ from torch._inductor.utils import (
     OrderedSet,
 )
 from torch.utils._helion import has_helion
-from torch.utils._pallas import has_pallas_package, has_tpu_pallas
 from torch.utils._triton import (
     has_triton,
     has_triton_block_ptr,
@@ -40,8 +39,6 @@ from torch.testing._internal.common_device_type import (
 )
 from torch.testing._internal.common_utils import (
     add_skip_condition,
-    IS_CI,
-    IS_WINDOWS,
     LazyVal,
     NOTEST_CPU,
     TEST_INDUCTOR_RUN_CPU,
@@ -74,19 +71,16 @@ HAS_TRITON = has_triton()
 # Respect triton_disable_device_detection when probing the CPU backend.
 TRITON_HAS_CPU = has_triton(include_cpu=True) and has_triton_cpu_backend()
 
-HAS_PALLAS = LazyVal(has_pallas_package)
 
 HAS_HELION = has_helion()
 
 HAS_CUDA_AND_TRITON = torch.cuda.is_available() and HAS_TRITON
 
-HAS_MTIA_AND_TRITON = torch.mtia.is_available() and HAS_TRITON
-
 HAS_XPU_AND_TRITON = torch.xpu.is_available() and HAS_TRITON
 
 HAS_MPS = torch.mps.is_available()
 
-HAS_GPU = HAS_CUDA_AND_TRITON or HAS_XPU_AND_TRITON or HAS_MTIA_AND_TRITON
+HAS_GPU = HAS_CUDA_AND_TRITON or HAS_XPU_AND_TRITON
 HAS_GPU_AND_TRITON = HAS_GPU
 
 GPU_TYPE = get_gpu_type()
@@ -149,20 +143,6 @@ RUN_CPU = LazyVal(
     )
 )
 
-HAS_TPU = LazyVal(has_tpu_pallas)
-# TPU is a privateuse1 backend that isn't in _desired_test_bases (it requires
-# runtime initialization before the test base is registered). Check the env var
-# directly, matching RUN_GPU's ONLY_FOR semantics: when the env var is unset, run
-# if the hardware is available; when set, only run if "tpu" is listed. Unlike
-# RUN_GPU, it ignores PYTORCH_TESTING_DEVICE_EXCEPT_FOR.
-RUN_TPU = LazyVal(
-    lambda: HAS_TPU
-    and (
-        "tpu" in os.environ.get("PYTORCH_TESTING_DEVICE_ONLY_FOR", "").split(",")
-        if os.environ.get("PYTORCH_TESTING_DEVICE_ONLY_FOR", "")
-        else True
-    )
-)
 
 
 def _check_has_dynamic_shape(
@@ -214,17 +194,6 @@ def skipDeviceIf(cond, msg, *, device):
             return fn
 
     return decorate_fn
-
-
-def skip_windows_ci(name: str, file: str) -> None:
-    if IS_WINDOWS and IS_CI:
-        module = os.path.basename(file).strip(".py")
-        sys.stderr.write(
-            f"Windows CI does not have necessary dependencies for {module} tests yet\n"
-        )
-        if name == "__main__":
-            sys.exit(0)
-        raise unittest.SkipTest("requires sympy/functorch/filelock")
 
 
 # TODO: Remove HAS_MPS condition  when `HAS_GPU` includes HAS_MPS

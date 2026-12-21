@@ -750,10 +750,6 @@ class OpsHandler(Generic[T]):
     ) -> None:
         raise NotImplementedError
 
-    # halide-only
-    def halide_clamp(self, value: T, size: sympy.Expr, check: bool) -> T:
-        raise NotImplementedError
-
     # triton-only
     def dot(self, x: T, y: T) -> T:
         raise NotImplementedError
@@ -822,7 +818,6 @@ class DefaultHandler(OpsHandler[Any]):
         def fallback(*args: Any, **kwargs: Any) -> Any:
             return self._default(name, args, kwargs)
 
-        # would like to remove this function entirely, but it's used in MTIA backend
         warnings.warn(f"undefined OpHandler.{name}, please add missing op schema")
         return fallback
 

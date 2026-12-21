@@ -2,12 +2,6 @@
 
 // NB: Must be at the top of file to avoid including the deprecated "math.h".
 // https://stackoverflow.com/questions/6563810/m-pi-works-with-math-h-but-not-with-cmath-in-visual-studio
-#ifdef _MSC_VER
-#ifndef _USE_MATH_DEFINES
-#define _USE_MATH_DEFINES
-#endif
-#include <cmath>
-#endif
 
 #include <ATen/ATen.h>
 #include <torch/csrc/autograd/generated/Functions.h>
@@ -1189,32 +1183,6 @@ Tensor to_sparse_backward(
     const Tensor& grad,
     const c10::Layout self_layout,
     const c10::OptionalArrayRef<c10::SymInt>& self_blocksize);
-
-std::tuple<Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor>
-mkldnn_rnn_layer_differentiable_backward(
-    const Tensor& input,
-    const Tensor& weight0,
-    const Tensor& weight1,
-    const Tensor& weight2,
-    const Tensor& weight3,
-    const Tensor& hx_,
-    const Tensor& cx_tmp,
-    const Tensor& output,
-    const Tensor& hy_,
-    const Tensor& cy_,
-    const std::optional<Tensor>& grad_output_r_opt,
-    const std::optional<Tensor>& grad_hy_r_opt,
-    const std::optional<Tensor>& grad_cy_r_opt,
-    bool reverse,
-    int64_t mode,
-    int64_t hidden_size,
-    int64_t num_layers,
-    bool has_biases,
-    bool train,
-    bool bidirectional,
-    at::IntArrayRef batch_sizes,
-    bool batch_first,
-    const at::Tensor& workspace);
 
 Tensor values_backward(const Tensor& grad, const Tensor& self);
 

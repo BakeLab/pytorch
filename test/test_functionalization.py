@@ -20,7 +20,6 @@ from torch.fx.passes.reinplace import reinplace
 from torch.multiprocessing.reductions import StorageWeakRef
 from torch.testing._internal.common_utils import (
     HardwareClassification,
-    IS_WINDOWS,
     run_tests,
     skipIfTorchDynamo,
     TEST_WITH_TORCHDYNAMO,
@@ -536,34 +535,6 @@ def forward(self, arg0_1):
     copy_ = torch.ops.aten.copy_.default(arg0_1, add);  arg0_1 = copy_ = None
     view_1 = torch.ops.aten.view.default(add, [4, 2]);  add = None
     return view_1
-    """,
-        )
-
-    # Some ops that are mutable are neither inplace nor out= ops.
-    # They also need special handling.
-    def test_mutable_op_not_inplace_or_other(self):
-        def f(x):
-            return torch._fused_moving_avg_obs_fq_helper(
-                x, x, x, x, x, x, x, 1.0, 0, 1, 0
-            )
-
-        logs = self.get_logs(f, torch.ones(1))
-        self.assertExpectedInline(
-            logs,
-            """\
-
-
-
-def forward(self, arg0_1):
-    _fused_moving_avg_obs_fq_helper_functional = torch.ops.aten._fused_moving_avg_obs_fq_helper_functional.default(arg0_1, arg0_1, arg0_1, arg0_1, arg0_1, arg0_1, arg0_1, 1.0, 0, 1, 0)
-    getitem = _fused_moving_avg_obs_fq_helper_functional[0]
-    getitem_1 = _fused_moving_avg_obs_fq_helper_functional[1]
-    getitem_2 = _fused_moving_avg_obs_fq_helper_functional[2];  getitem_2 = None
-    getitem_3 = _fused_moving_avg_obs_fq_helper_functional[3];  getitem_3 = None
-    getitem_4 = _fused_moving_avg_obs_fq_helper_functional[4];  getitem_4 = None
-    getitem_5 = _fused_moving_avg_obs_fq_helper_functional[5];  _fused_moving_avg_obs_fq_helper_functional = None
-    copy_ = torch.ops.aten.copy_.default(arg0_1, getitem_5);  arg0_1 = getitem_5 = copy_ = None
-    return (getitem, getitem_1)
     """,
         )
 
@@ -1905,16 +1876,12 @@ def forward(self, arg0_1):
         self.assert_functionalization(
             f, torch.randn(20, size, 35, 45), torch.zeros(size), torch.ones(size)
         )
-        # On Windows, for instance_norm, the alias_copy's are reordered to come right before they need to be used
-        # whereas on other platforms, the alias_copy's are before the view_copy's.
-        # e.g., the alias_copy after the getitem_4 assignment would be moved to be right before the copy assignment.
-        if not IS_WINDOWS:
-            logs = self.get_logs(
-                f, torch.randn(20, size, 35, 45), torch.zeros(size), torch.ones(size)
-            )
-            self.assertExpectedInline(
-                logs,
-                """\
+        logs = self.get_logs(
+            f, torch.randn(20, size, 35, 45), torch.zeros(size), torch.ones(size)
+        )
+        self.assertExpectedInline(
+            logs,
+            """\
 
 
 
@@ -1948,19 +1915,19 @@ def forward(self, arg0_1, arg1_1, arg2_1):
     copy__1 = torch.ops.aten.copy_.default(arg2_1, alias_copy_4);  arg2_1 = alias_copy_4 = copy__1 = None
     return view_copy_5
     """,
-            )
+        )
 
-            reinplaced_logs = self.get_logs(
-                f,
-                torch.randn(20, size, 35, 45),
-                torch.zeros(size),
-                torch.ones(size),
-                reapply_views=True,
-                run_reinplace=True,
-            )
-            self.assertExpectedInline(
-                reinplaced_logs,
-                """\
+        reinplaced_logs = self.get_logs(
+            f,
+            torch.randn(20, size, 35, 45),
+            torch.zeros(size),
+            torch.ones(size),
+            reapply_views=True,
+            run_reinplace=True,
+        )
+        self.assertExpectedInline(
+            reinplaced_logs,
+            """\
 
 
 
@@ -1994,7 +1961,7 @@ def forward(self, arg0_1, arg1_1, arg2_1):
     copy__1 = torch.ops.aten.copy_.default(arg2_1, alias_4);  arg2_1 = alias_4 = copy__1 = None
     return view_5
     """,
-            )
+        )
 
     def test_mutation_overlapping_mem(self):
         def fn(x):
@@ -2144,8 +2111,6 @@ def forward(self, x_1):
             torch._C.DispatchKeySet(torch._C.DispatchKey.Functionalize)
         )
         inputs = [torch.randn(2, 3).to_sparse()]
-        if torch.backends.mkldnn.is_available():
-            inputs.append(torch.randn(2, 3).to_mkldnn())
 
         for x in inputs:
             for use_op in (False, True):

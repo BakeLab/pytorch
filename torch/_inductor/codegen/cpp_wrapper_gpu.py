@@ -344,7 +344,7 @@ class _LazyTritonCompileKickoffLine(DeferredLineBase):
     def __call__(self) -> str | None:
         return self.line if self.lazy_kernel_names else None
 
-    def _new_line(self, line: str) -> _LazyTritonCompileKickoffLine:
+    def _new_line(self, line: str) -> "_LazyTritonCompileKickoffLine":
         return _LazyTritonCompileKickoffLine(self.lazy_kernel_names, line)
 
 
@@ -577,7 +577,7 @@ class DeferredTritonCallWrapper:
     def _write_wrapper_signature(
         self,
         prefix: IndentedBuffer,
-        wrapper: CppWrapperGpu,
+        wrapper: "CppWrapperGpu",
         arg_names: list[str],
         arg_types: list[Any] | None = None,
         signature: dict[str, str] | None = None,
@@ -630,7 +630,7 @@ class DeferredTritonCallWrapper:
             emit(prefix.writeline_aot, [*shared_params, kernels_param, cubin_dir_param])
         prefix.writeline("){")
 
-    def generate(self, wrapper: CppWrapperGpu):
+    def generate(self, wrapper: "CppWrapperGpu"):
         """
         Generate the GPU kernel definition, as well as load and launch code.
         """
@@ -840,7 +840,7 @@ class DeferredTritonCallWrapper:
     def _generate_lazy_scratch(
         self,
         prefix: IndentedBuffer,
-        wrapper: CppWrapperGpu,
+        wrapper: "CppWrapperGpu",
         call_args_str: str,
     ) -> str:
         """Generate scratch space allocations with runtime-known sizes."""
@@ -876,7 +876,7 @@ class DeferredTritonCallWrapper:
     def _generate_lazy_launch(
         self,
         prefix: IndentedBuffer,
-        wrapper: CppWrapperGpu,
+        wrapper: "CppWrapperGpu",
         wrapper_arg_names: list[str],
         kernel_arg_names: list[str],
     ) -> None:
@@ -947,10 +947,9 @@ class DeferredTritonCallWrapper:
 
         # kernel_args_ is consumed by both JIT and AOT launchKernel calls.
         prefix.writeline(f"void* kernel_args_[] = {{{call_args_str}}};")
-        enable_kernel_profile = config.cpp.enable_kernel_profile and sys.platform in [
-            "linux",
-            "win32",
-        ]
+        enable_kernel_profile = (
+            config.cpp.enable_kernel_profile and sys.platform == "linux"
+        )
         prefix.writeline_jit(f"launchKernel({kernel_name}, {common_launch_args});")
         if enable_kernel_profile:
             profile_arg_types = [arg_type_lookup.get(n) for n in kernel_arg_names]
@@ -978,7 +977,7 @@ class DeferredTritonCallWrapper:
                 f"launchKernel(kernels_.{kernel_name}, {common_launch_args});"
             )
 
-    def generate_lazy(self, wrapper: CppWrapperGpu):
+    def generate_lazy(self, wrapper: "CppWrapperGpu"):
         """
         Generate dual-wrapper-mode C++ code for lazy Triton kernel compilation.
 
@@ -1007,7 +1006,7 @@ class DeferredTritonCallWrapper:
             wrapper.device_codegen.cpp_kernel_type()
         )
 
-        # JIT-only: static CUfunction and embedded Triton source
+        # JIT-only: static hipFunction_t and embedded Triton source
         prefix.writeline_jit(f"static {kernel_type} {kernel_name} = nullptr;")
         kernel_source_str = self.kernel_name_to_body.get(kernel_name, "")
         kernel_body = f'R"TRITON(\n{kernel_source_str}\n)TRITON"'
@@ -1186,7 +1185,7 @@ class DeferredTritonCallWrapper:
                 ]
 
             # In AOTI mode on CUDA/HIP, pass the loaded_modules_ vector so
-            # CUmodule handles are tracked and can be unloaded on destruction,
+            # hipModule_t handles are tracked and can be unloaded on destruction,
             # preventing GPU code object leaks. XPU is excluded because its
             # loadKernel returns std::unique_ptr<sycl::kernel> and manages
             # cleanup via RAII.
@@ -1243,10 +1242,9 @@ class DeferredTritonCallWrapper:
         if wrapper.device_codegen.cpp_kernel_launch_supports_pdl():
             launch_kernel_args.append(_launch_pdl_cpp_literal(triton_meta))
 
-        enable_kernel_profile = config.cpp.enable_kernel_profile and sys.platform in [
-            "linux",
-            "win32",
-        ]
+        enable_kernel_profile = (
+            config.cpp.enable_kernel_profile and sys.platform == "linux"
+        )
         if enable_kernel_profile:
             self.generate_profiled_launch_kernel(
                 prefix,
@@ -1436,7 +1434,7 @@ class CppWrapperGpu(CppWrapperCpu):
     def generate_debug_sync(self, buffer):
         if self.device == "cuda":
             # The fbcode JIT cpp_wrapper CUDA build links only the CUDA driver
-            # (libcuda), not libcudart, so the runtime cudaDeviceSynchronize symbol
+            # (libcuda), not libcudart, so the runtime hipDeviceSynchronize symbol
             # is undefined at dlopen -> use the driver-API cuCtxSynchronize there.
             # On ROCm the driver-context sync hipCtxSynchronize returns
             # hipErrorNotSupported at runtime, so keep the runtime cudaDeviceSynchronize
@@ -1444,11 +1442,11 @@ class CppWrapperGpu(CppWrapperCpu):
             if torch.version.hip is not None:
                 buffer.writeline(
                     maybe_hipify_code_wrapper(
-                        "AOTI_RUNTIME_CUDA_CHECK(cudaDeviceSynchronize());"
+                        "AOTI_RUNTIME_CUDA_CHECK(hipDeviceSynchronize());"
                     )
                 )
             else:
-                buffer.writeline("CUDA_DRIVER_CHECK(cuCtxSynchronize());")
+                buffer.writeline("CUDA_DRIVER_CHECK(hipCtxSynchronize());")
             return
 
         raise NotImplementedError(
@@ -1485,7 +1483,7 @@ class CppWrapperGpu(CppWrapperCpu):
             # into the main AOTI source, which has its own kernel driver.
             # super().write_header() early-returns for const graphs before it
             # can call add_device_include, so emit the JIT device include here;
-            # otherwise the kernel driver's CUfunction/CUmodule/uint32_t types
+            # otherwise the kernel driver's hipFunction_t/hipModule_t/uint32_t types
             # have no declaring header and fail to compile under -nostdinc.
             for device in V.graph.device_types:
                 if device != "meta":
@@ -1530,7 +1528,7 @@ class CppWrapperGpu(CppWrapperCpu):
     def _ensure_aoti_stream_helpers_emitted(self) -> None:
         if self._aoti_stream_helpers_emitted:
             return
-        # The stream/event helpers in streams.h are CUDA-specific (cudaEvent_t,
+        # The stream/event helpers in streams.h are CUDA-specific (hipEvent_t,
         # cudaStream_t, cudaEventRecord, ...). Guarding here on the device type
         # prevents the CUDA-only symbols from being emitted into XPU generated
         # code, where SYCL in-order queues handle event ordering implicitly.
@@ -1631,7 +1629,7 @@ class CppWrapperGpu(CppWrapperCpu):
             stream_idx = _parse_idx(args[1])
             self.writeline(
                 maybe_hipify_code_wrapper(
-                    "AOTI_RUNTIME_CUDA_CHECK(cudaEventRecord("
+                    "AOTI_RUNTIME_CUDA_CHECK(hipEventRecord("
                     f"_aoti_event_cache.get({event_idx}, this->device_idx_), "
                     f"{self._stream_expr_for_idx(stream_idx)}));"
                 )
@@ -1641,7 +1639,7 @@ class CppWrapperGpu(CppWrapperCpu):
             stream_idx = _parse_idx(args[1])
             self.writeline(
                 maybe_hipify_code_wrapper(
-                    "AOTI_RUNTIME_CUDA_CHECK(cudaStreamWaitEvent("
+                    "AOTI_RUNTIME_CUDA_CHECK(hipStreamWaitEvent("
                     f"{self._stream_expr_for_idx(stream_idx)}, "
                     f"_aoti_event_cache.get({event_idx}, this->device_idx_), 0));"
                 )
@@ -1650,7 +1648,7 @@ class CppWrapperGpu(CppWrapperCpu):
         if op == "synchronize_event":
             self.writeline(
                 maybe_hipify_code_wrapper(
-                    "AOTI_RUNTIME_CUDA_CHECK(cudaEventSynchronize("
+                    "AOTI_RUNTIME_CUDA_CHECK(hipEventSynchronize("
                     f"_aoti_event_cache.get({event_idx}, this->device_idx_)));"
                 )
             )
@@ -1756,11 +1754,6 @@ class CppWrapperGpu(CppWrapperCpu):
         #
         # JIT Inductor does not guard on input alignment. It relies on copy_misaligned_inputs to
         # copy misaligned inputs to aligned buffers. For AOTInductor, we need to do the same in cpp.
-
-        if config.is_fbcode():
-            # TODO: This is added because FC. Remove this once the newly added shim symbols,
-            # e.g. aoti_torch_clone_preserve_strides, have landed
-            return super().codegen_inputs()
 
         if V.graph.aot_mode and V.graph.inputs_to_check:
             for idx in V.graph.inputs_to_check:
@@ -1875,7 +1868,6 @@ class CppWrapperGpu(CppWrapperCpu):
                         for name in self._lazy_kernel_names
                     )
                 )
-                self.include_extra_header("mutex")
                 self.prefix.writeline_jit("")
                 self.prefix.splice_jit(
                     f"""\
@@ -1884,13 +1876,11 @@ static inline void start_all_triton_kernel_compiles() {{
     {start_compile_body}
 }}
 
-// inductor_entry_impl calls this on every forward;
-// std::call_once makes the first call do the work.
-static std::once_flag _triton_kernel_compile_init_flag;
+// inductor_entry_impl calls this on every forward; the function-local static
+// makes the first call do the work.
 static inline void ensure_triton_kernel_compiles_started() {{
-    std::call_once(_triton_kernel_compile_init_flag, [] {{
-        start_all_triton_kernel_compiles();
-    }});
+    static bool started [[maybe_unused]] =
+        (start_all_triton_kernel_compiles(), true);
 }}
 """
                 )
@@ -1929,7 +1919,7 @@ static inline void ensure_triton_kernel_compiles_started() {{
         self.writeline(f"CUtensorMap {desc_name};")
 
         # `source` is in the form of `&var_x`, where `var_x` is the data pointer
-        # (CUdeviceptr); we dereference `source` and cast to `void*` to pass to
+        # (hipDeviceptr_t); we dereference `source` and cast to `void*` to pass to
         # the data pointer of the source tensor to the helper function
         # `init{1,2}DTMADescriptor`
         ptr = f"reinterpret_cast<void*>(*({source}))"
@@ -2129,7 +2119,7 @@ static inline void ensure_triton_kernel_compiles_started() {{
         """
         device = device or V.graph.get_current_device_or_throw()
         if device.type == "cpu":
-            # Even in CppWrapperGpu, we may see cpp kernels
+            # Even in "CppWrapperGpu", we may see cpp kernels
             return CppWrapperCpu._generate_kernel_call_helper(
                 self,
                 kernel_name,

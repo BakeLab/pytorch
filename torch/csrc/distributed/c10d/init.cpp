@@ -1,23 +1,19 @@
-#include <torch/csrc/python_headers.h>
 
+#include <pybind11/chrono.h>
 #include <c10/util/intrusive_ptr.h>
 #include <torch/csrc/distributed/c10d/FakeStore.hpp>
 #include <torch/csrc/distributed/c10d/FileStore.hpp>
 #include <torch/csrc/distributed/c10d/FlightRecorder.hpp>
-#include <torch/csrc/distributed/c10d/Functional.hpp>
 #include <torch/csrc/distributed/c10d/GroupRegistry.hpp>
 #include <torch/csrc/distributed/c10d/TCPStore.hpp>
-#include <torch/csrc/distributed/c10d/Utils.hpp>
-#include <torch/csrc/distributed/c10d/control_plane/WorkerServer.hpp>
 #include <torch/csrc/distributed/c10d/hooks/FlightRecorderHook.hpp>
 #include <torch/csrc/distributed/c10d/hooks/HealthCheckHook.hpp>
 #include <torch/csrc/distributed/c10d/hooks/NanCheckHook.hpp>
+#include <chrono>
 #include <string_view>
 #include <utility>
 #include <vector>
-#ifndef _WIN32
 #include <torch/csrc/distributed/c10d/HashStore.hpp>
-#endif
 #include <torch/csrc/distributed/c10d/FakeProcessGroup.hpp>
 #include <torch/csrc/distributed/c10d/ProcessGroup.hpp>
 #include <torch/csrc/distributed/c10d/py/IntrusivePtrNoGilDestructor.hpp>
@@ -46,17 +42,7 @@
 #include <torch/csrc/distributed/c10d/symm_mem/nccl_devcomm_manager.hpp>
 #endif
 
-#ifdef USE_C10D_MPI
-#include <torch/csrc/distributed/c10d/ProcessGroupMPI.hpp>
-#endif
-
-#ifdef USE_C10D_UCC
-#include <torch/csrc/distributed/c10d/ProcessGroupUCC.hpp>
-#endif
-
 #include <fmt/format.h>
-#include <pybind11/chrono.h>
-#include <pybind11/functional.h>
 #include <torch/csrc/distributed/c10d/PrefixStore.hpp>
 #include <torch/csrc/distributed/c10d/symm_mem/DMAConnectivity.hpp>
 #include <torch/csrc/distributed/c10d/symm_mem/SymmetricMemory.hpp>
@@ -74,9 +60,7 @@
 #include <torch/csrc/distributed/c10d/python_comm_hook.h>
 #include <torch/csrc/jit/python/pybind_utils.h>
 #include <torch/csrc/utils/object_ptr.h>
-#include <torch/csrc/utils/pybind.h>
 
-#include <torch/custom_class.h>
 
 namespace {
 
@@ -472,37 +456,6 @@ class PythonStore : public ::c10d::Store {
   }
 };
 
-class PythonRequest : public ::c10d::control_plane::Request {
- public:
-  const std::string& body() const override {
-    PYBIND11_OVERRIDE_PURE(
-        const std::string&, ::c10d::control_plane::Request, body);
-  }
-
-  const std::multimap<std::string, std::string>& params() const override {
-    using MultiMap = const std::multimap<std::string, std::string>&;
-    PYBIND11_OVERRIDE_PURE(MultiMap, ::c10d::control_plane::Request, params);
-  }
-};
-class PythonResponse : public ::c10d::control_plane::Response {
- public:
-  // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
-  void setContent(std::string&& content, const std::string& content_type)
-      override {
-    PYBIND11_OVERRIDE_PURE_NAME(
-        void,
-        ::c10d::control_plane::Response,
-        "set_content",
-        setContent,
-        content,
-        content_type);
-  }
-  void setStatus(int status) override {
-    PYBIND11_OVERRIDE_PURE_NAME(
-        void, ::c10d::control_plane::Response, "set_status", setStatus, status);
-  }
-};
-
 // Called from DDP's Python API to create a c10d Python comm hook object.
 // The input state and callable comm_hook are Python objects. It later calls
 // register_comm_hook function of the reducer input to register the hook.
@@ -544,8 +497,7 @@ static PyObject* reduceopmeta___instancecheck__(
   if (Py_TYPE(self) == Py_TYPE(args)) {
     Py_RETURN_TRUE;
   }
-  if (std::string_view(args->ob_type->tp_name).find("RedOpType") !=
-      std::string_view::npos) {
+  if (std::string_view(args->ob_type->tp_name).contains("RedOpType")) {
     Py_RETURN_TRUE;
   }
   Py_RETURN_FALSE;
@@ -2419,7 +2371,6 @@ Example::
           &::c10d::FileStore::getPath,
           R"(Gets the path of the file used by FileStore to store key-value pairs.)");
 
-#ifndef _WIN32
   intrusive_ptr_class_<::c10d::HashStore>(
       module,
       "HashStore",
@@ -2436,7 +2387,6 @@ Example::
     >>> store.set("first_key", "first_value")
       )")
       .def(py::init<>(), R"(Creates a new HashStore.)");
-#endif
 
   intrusive_ptr_class_<::c10d::FakeStore>(
       module,
@@ -3549,8 +3499,6 @@ Args:
       .value("GLOO", ::c10d::ProcessGroup::BackendType::GLOO)
       .value("NCCL", ::c10d::ProcessGroup::BackendType::NCCL)
       .value("XCCL", ::c10d::ProcessGroup::BackendType::XCCL)
-      .value("UCC", ::c10d::ProcessGroup::BackendType::UCC)
-      .value("MPI", ::c10d::ProcessGroup::BackendType::MPI)
       .value("CUSTOM", ::c10d::ProcessGroup::BackendType::CUSTOM)
       .export_values();
 
@@ -4593,21 +4541,6 @@ Example::
 
 #endif
 
-#ifdef USE_C10D_MPI
-  auto processGroupMPI =
-      intrusive_ptr_no_gil_destructor_class_<::c10d::ProcessGroupMPI>(
-          module, "ProcessGroupMPI", backend);
-
-  // Define static create function instead of a constructor, because
-  // this function may return null. This happens if this process is not
-  // part of a sub group that is to be created.
-  processGroupMPI.def_static(
-      "create",
-      [](std::vector<int> ranks) {
-        return ::c10d::ProcessGroupMPI::createProcessGroupMPI(std::move(ranks));
-      },
-      py::call_guard<py::gil_scoped_release>());
-#endif
 
 #ifdef USE_C10D_XCCL
   auto processGroupXCCL =
@@ -4891,28 +4824,6 @@ Returns:
           R"(Return the options used to create this ProcessGroupNCCLLazy instance.)");
 #endif
 
-#ifdef USE_C10D_UCC
-  auto processGroupUCC =
-      intrusive_ptr_no_gil_destructor_class_<::c10d::ProcessGroupUCC>(
-          module, "ProcessGroupUCC", backend)
-          .def(
-              py::init([](const c10::intrusive_ptr<::c10d::Store>& store,
-                          int rank,
-                          int size,
-                          const std::chrono::milliseconds& timeout) {
-                // gil_scoped_release is not safe as a call_guard in init.
-                // https://github.com/pybind/pybind11/issues/5473
-                py::gil_scoped_release nogil{};
-
-                return c10::make_intrusive<::c10d::ProcessGroupUCC>(
-                    store, rank, size, timeout);
-              }),
-              py::arg("store"),
-              py::arg("rank"),
-              py::arg("size"),
-              py::arg("timeout") = kProcessGroupDefaultTimeout);
-#endif
-
   py::enum_<::c10d::OpType>(module, "OpType")
       .value("BROADCAST", ::c10d::OpType::BROADCAST)
       .value("ALLREDUCE", ::c10d::OpType::ALLREDUCE)
@@ -5117,8 +5028,8 @@ such as `dist.all_reduce(tensor, async_op=True)`.
                 >>> ddp_model.register_comm_hook(state=None, hook=allreduce)
 
             .. warning ::
-                ``get_future`` API supports NCCL, and partially GLOO and MPI backends
-                (no support for peer-to-peer operations like send/recv) and will return a ``torch.futures.Future``.
+                ``get_future`` API supports NCCL and partially supports GLOO
+                (no support for peer-to-peer operations like send/recv). It returns a ``torch.futures.Future``.
 
                 In the example above, ``allreduce`` work will be done on GPU using NCCL backend,
                 ``fut.wait()`` will return after synchronizing the appropriate NCCL streams
@@ -5642,90 +5553,6 @@ abort hooks. The backends own the registered hooks for their lifetimes.)");
             Arguments:
                 backend (str, optional): Name of the backend whose recorder instance to reset. Default is "gloo".
         )");
-
-  intrusive_ptr_class_<::c10d::control_plane::WorkerServer>(
-      module, "_WorkerServer", R"(
-)")
-      .def(
-          py::init([](const std::string& hostOrFile, int port) {
-            return c10::make_intrusive<::c10d::control_plane::WorkerServer>(
-                hostOrFile, port);
-          }),
-          py::arg("host_or_file"),
-          py::arg("port") = -1)
-      .def("shutdown", &::c10d::control_plane::WorkerServer::shutdown)
-      .def_property_readonly(
-          "port", &::c10d::control_plane::WorkerServer::port);
-
-  module.def(
-      "_get_handler",
-      [](const std::string& name) -> py::cpp_function {
-        return py::cpp_function(
-            ::c10d::control_plane::getHandler(name),
-            py::arg("request"),
-            py::arg("response"),
-            py::call_guard<py::gil_scoped_release>());
-      },
-      py::arg("name"),
-      R"(
-      Returns the handler with the specified name.
-    )");
-
-  module.def(
-      "_register_handler",
-      [](const std::string& name, const py::function& handler) {
-        ::c10d::control_plane::registerHandler(
-            name,
-            [handler](
-                const ::c10d::control_plane::Request& req,
-                ::c10d::control_plane::Response& res) {
-              py::gil_scoped_acquire acquire;
-              handler(std::ref(req), std::ref(res));
-            });
-      },
-
-      py::arg("name"),
-      py::arg("handler"),
-      R"(
-    Registers a handler by name.
-  )");
-
-  module.def(
-      "_get_handler_names",
-      &::c10d::control_plane::getHandlerNames,
-      R"(
-      Returns the names of all handlers.
-    )",
-      py::call_guard<py::gil_scoped_release>());
-
-  py::class_<::c10d::control_plane::Request, PythonRequest>(
-      module,
-      "_Request",
-      R"(
-      See c10d::control_plane::Request for docs.
-)")
-      // Default constructor.
-      .def(py::init<>())
-      .def("body", &::c10d::control_plane::Request::body)
-      .def("get_param", &::c10d::control_plane::Request::getParam);
-
-  py::class_<::c10d::control_plane::Response, PythonResponse>(
-      module,
-      "_Response",
-      R"(
-      See c10d::control_plane::Response for docs.
-)")
-      // Default constructor.
-      .def(py::init<>())
-      .def(
-          "set_content",
-          &::c10d::control_plane::Response::setContent,
-          py::arg("content"),
-          py::arg("content_type"))
-      .def(
-          "set_status",
-          &::c10d::control_plane::Response::setStatus,
-          py::arg("status"));
 
   Py_RETURN_TRUE;
 }

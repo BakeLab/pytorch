@@ -10,6 +10,7 @@
 #include <c10/util/flat_hash_map.h>
 #include <c10/util/hash.h>
 #include <c10/util/irange.h>
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <utility>
@@ -183,10 +184,6 @@ GeneratorTypePtr GeneratorType::get() {
   static GeneratorTypePtr value(new GeneratorType());
   return value;
 }
-QuantizerTypePtr QuantizerType::get() {
-  static QuantizerTypePtr value(new QuantizerType());
-  return value;
-}
 QSchemeTypePtr QSchemeType::get() {
   static QSchemeTypePtr value(new QSchemeType());
   return value;
@@ -252,7 +249,7 @@ ListTypePtr ListType::ofNumbers() {
   return value;
 }
 
-TypePtr OptionalType::get(TypePtr inner) {
+TypePtr OptionalType::get(const TypePtr& inner) {
   static ska::flat_hash_map<TypePtr, TypePtr> containerTypePtrs;
   static std::mutex mutex;
   // Perf from the lock is ok because this function is guarded behind
@@ -265,7 +262,7 @@ TypePtr OptionalType::get(TypePtr inner) {
   return containerTypePtrs[inner];
 }
 
-TypePtr ListType::get(const std::string& identifier, TypePtr inner) {
+TypePtr ListType::get(const std::string& identifier, const TypePtr& inner) {
   using Key = std::tuple<std::string, TypePtr>;
   static ska::flat_hash_map<Key, TypePtr, c10::hash<Key>> containerTypePtrs;
   static std::mutex mutex;
@@ -805,7 +802,7 @@ TupleType::TupleType(
     std::shared_ptr<FunctionSchema> schema)
     : NamedType(TypeKind::TupleType, std::move(name)),
       elements_(std::move(elements)),
-      has_free_variables_(std::any_of(elements_.begin(), elements_.end(), [](const TypePtr& v) {
+      has_free_variables_(std::ranges::any_of(elements_, [](const TypePtr& v) {
         TORCH_CHECK(v, "Can not create tuple with None type");
         return v->hasFreeVariables();
       })), schema_(std::move(schema)) {

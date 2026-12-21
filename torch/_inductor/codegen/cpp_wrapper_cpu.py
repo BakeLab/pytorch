@@ -192,18 +192,19 @@ class DeferredCpuTritonCallWrapper:
         launcher_so: str,
         kernel_symbol: str,
     ) -> None:
-        # `std::call_once` keeps init thread-safe under concurrent first calls.
+        # A function-local static keeps init thread-safe under concurrent first
+        # calls.
         kernel_member = f"kernels_.{self.kernel_name}_kernel_fn"
         launcher_member = f"kernels_.{self.kernel_name}_launcher_fn"
         prefix.splice(f"""
             using namespace torch::aot_inductor;
-            static std::once_flag {self.kernel_name}_init_flag;
-            std::call_once({self.kernel_name}_init_flag, [&]() {{
+            static bool {self.kernel_name}_loaded [[maybe_unused]] = [&] {{
                 {kernel_member} = loadCpuTritonKernel(
                     "{kernel_so}", "{kernel_symbol}", cubin_dir_);
                 {launcher_member} = loadCpuTritonLauncher(
                     "{launcher_so}", cubin_dir_);
-            }});
+                return true;
+            }}();
             """)
 
     def _generate_launch(
@@ -246,7 +247,7 @@ class DeferredCpuTritonCallWrapper:
                 {kernel_member});
             """)
 
-    def generate(self, wrapper: CppWrapperCpu) -> None:
+    def generate(self, wrapper: "CppWrapperCpu") -> None:
         from torch._inductor.codecache import CpuTritonKernelCache
 
         info = CpuTritonKernelCache.get(self.kernel_name)
@@ -473,7 +474,7 @@ class CppWrapperCpu(PythonWrapperCodegen):
         partition_signatures: ir.GraphPartitionSignature | None = None,
     ):
         # TODO - support subgraph codegen by lifting functions. Check the
-        # comment at CppWrapperCpu `codegen_subgraph` function.
+        # comment at "CppWrapperCpu" `codegen_subgraph` function.
         return CppWrapperCpu()
 
     def defines_triton_kernels_as_code(self) -> bool:
@@ -1295,28 +1296,6 @@ class CppWrapperCpu(PythonWrapperCodegen):
                     )
             self.prefix.writeline("}")
 
-    # MSVC string was longer than the limit of 16380 single-byte characters.
-    # https://learn.microsoft.com/en-us/cpp/error-messages/compiler-errors-1/compiler-error-c2026
-    MSVC_C2026_MAX_STRING_LENGTH = 16000
-
-    def codegen_write_arg_with_large_length_string(
-        self,
-        arg_name: str,
-        arg_str_val: str,
-        max_truncate_length: int = MSVC_C2026_MAX_STRING_LENGTH,
-    ):
-        def truncate_string(s: str, length: int) -> list[str]:
-            return [s[i : i + length] for i in range(0, len(s), length)]
-
-        if len(arg_str_val) > max_truncate_length:
-            truncated_strs = truncate_string(arg_str_val, max_truncate_length)
-            self.prefix.writeline(f"{arg_name} =")
-            for truncate_str in truncated_strs:
-                self.prefix.writeline(f'R"({truncate_str})"')
-            self.prefix.writeline(";")
-        else:
-            self.prefix.writeline(f'{arg_name} = R"({arg_str_val})";')
-
     def codegen_model_constructor(self):
         """
         // Generated code example
@@ -1399,11 +1378,7 @@ class CppWrapperCpu(PythonWrapperCodegen):
                 # If constants to serialize contain cpu tensors, we always align data_size it to 64.
                 # When loading the constants, the valid data will depends on the size
                 # not the data_size so there won't be correctness issue.
-                data_size = (
-                    torch.ops.mkldnn._nbytes(tensor)
-                    if tensor.is_mkldnn
-                    else tensor.untyped_storage().nbytes()
-                )
+                data_size = tensor.untyped_storage().nbytes()
                 self.prefix.writeline(
                     f"constants_info_[{idx}].data_size = {data_size if all_cuda else _align(data_size)};"
                 )
@@ -1444,18 +1419,6 @@ class CppWrapperCpu(PythonWrapperCodegen):
                     f"constants_info_[{idx}].layout = static_cast<int32_t>({self.codegen_layout(tensor.layout)});"
                 )
 
-                if tensor.is_mkldnn:
-                    opaque_metadata_tensor = torch.ops.mkldnn._get_mkldnn_serialized_md(
-                        tensor
-                    )
-                    if opaque_metadata_tensor.dim() != 1:
-                        raise AssertionError("Expect opaque_metadata_tensor to be 1-D")
-
-                    opaque_metadata_list = opaque_metadata_tensor.tolist()
-                    opaque_metadata_str = self.codegen_shape_tuple(opaque_metadata_list)
-                    self.prefix.writeline(
-                        f"constants_info_[{idx}].opaque_metadata = {opaque_metadata_str};"
-                    )
                 if name in V.graph.dynamo_flat_name_to_original_fqn:
                     original_fqn = V.graph.dynamo_flat_name_to_original_fqn.get(
                         name, name
@@ -1478,16 +1441,11 @@ class CppWrapperCpu(PythonWrapperCodegen):
                     .replace("\t", "\\t")
                 )
 
-            # Origin code: self.prefix.writeline(f'in_spec_ = R"({config.aot_inductor.serialized_in_spec})";')
-            # Fix msvc C2026 error via codegen_write_arg_with_large_length_string
-            self.codegen_write_arg_with_large_length_string(
-                arg_name="in_spec_", arg_str_val=config.aot_inductor.serialized_in_spec
+            self.prefix.writeline(
+                f'in_spec_ = R"({config.aot_inductor.serialized_in_spec})";'
             )
-            # Origin code: self.prefix.writeline(f'out_spec_ = R"({config.aot_inductor.serialized_out_spec})";')
-            # Fix msvc C2026 error via codegen_write_arg_with_large_length_string
-            self.codegen_write_arg_with_large_length_string(
-                arg_name="out_spec_",
-                arg_str_val=config.aot_inductor.serialized_out_spec,
+            self.prefix.writeline(
+                f'out_spec_ = R"({config.aot_inductor.serialized_out_spec})";'
             )
 
             for idx, output in enumerate(V.graph.graph_outputs):
@@ -1640,12 +1598,6 @@ class CppWrapperCpu(PythonWrapperCodegen):
     def _write_cpu_triton_runtime_includes(prefix: IndentedBuffer) -> None:
         """One-time includes/guards needed by emitted CPU Triton wrappers."""
         prefix.writeline("// CPU AOTI Triton kernel wrappers")
-        prefix.writeline("#ifdef _WIN32")
-        prefix.writeline(
-            '#error "CPU AOTI Triton kernels are not supported on Windows"'
-        )
-        prefix.writeline("#endif")
-        prefix.writeline("#include <mutex>")
         prefix.writeline(
             "#include <torch/csrc/inductor/aoti_runtime/cpu_triton_runtime_wrappers.h>"
         )
@@ -1856,7 +1808,7 @@ class CppWrapperCpu(PythonWrapperCodegen):
         # wrapper. The .so files are built without -Wl,-soname, so passing
         # their absolute paths positionally to the linker encodes them as
         # absolute DT_NEEDED entries that resolve at module load (same
-        # mechanism HalideCodeCache uses for its standalone runtime).
+        # mechanism used for a standalone runtime).
         extra_flags_repr = repr(tuple(self.external_kernel_libs))
         # Cpp entry function for JIT with cpp wrapper
         result.splice(f"""
@@ -2876,7 +2828,7 @@ class CppWrapperCpu(PythonWrapperCodegen):
         # released.
         # Here's a sample usage in the cpp wrapper code:
         # ```
-        # aoti_torch_addmm_out(
+        # aoti_torch_cpu_addmm_out(
         #     buf1,
         #     arg1_1,
         #     RAIIAtenTensorHandle(tmp_tensor_handle_0),
@@ -3390,7 +3342,7 @@ class CppWrapperCpu(PythonWrapperCodegen):
                     fill_args(arg, arg_type)
 
         def fill_output_arg(
-            arg: str, return_type: torch.JitType, is_mutated_output: bool
+            arg: str, return_type: torch._C.Type, is_mutated_output: bool
         ) -> None:
             if isinstance(return_type, torch.TensorType):
                 if not is_mutated_output:
@@ -3468,17 +3420,17 @@ class CppWrapperCpu(PythonWrapperCodegen):
             torch.DeviceObjType,
             torch.FloatType,
             # ScalarTypeType, LayoutType, and MemoryFormatType are seen as IntType
-            # when queried via torch.JitType.type.
+            # when queried via torch._C.Type.type.
             torch.IntType,
             torch.TensorType,
         )
 
-        def type_supported(t: torch.JitType) -> bool:
+        def type_supported(t: torch._C.Type) -> bool:
             if isinstance(t, torch.OptionalType):
                 return type_supported(t.getElementType())
             return isinstance(t, supported_types)
 
-        def uses_symint(t: torch.JitType) -> bool:
+        def uses_symint(t: torch._C.Type) -> bool:
             # SymInt/SymBool/SymFloat are reported as Int/Bool/Float by
             # JitType.type, so they pass type_supported above.  But the
             # StableIValue codegen below emits no symbolic-int-aware conversion,
@@ -3505,7 +3457,7 @@ class CppWrapperCpu(PythonWrapperCodegen):
         we can include ATen/c10 headers and call the dispatcher directly.
         """
 
-        def arg_supported(t: torch.JitType) -> bool:
+        def arg_supported(t: torch._C.Type) -> bool:
             if isinstance(t, torch.OptionalType):
                 return arg_supported(t.getElementType())
             if isinstance(t, torch.ListType):
@@ -3527,7 +3479,7 @@ class CppWrapperCpu(PythonWrapperCodegen):
                 ),
             ) or repr(t) in ("Layout", "MemoryFormat", "ScalarType", "SymFloat")
 
-        def return_supported(t: torch.JitType) -> bool:
+        def return_supported(t: torch._C.Type) -> bool:
             if isinstance(t, torch.ListType):
                 # batch_p2p_ops and the in-place coalesced collectives model
                 # Tensor[] returns through mutated inputs and placeholders
@@ -3922,7 +3874,7 @@ if (!custom_op_wrapper) {
                 dispatch_lines.writeline(_record_function_handle_line(str(op_overload)))
             tmp_var_number = count()
 
-            def parse_arg(arg_type: torch.JitType, codegen_arg: str) -> str:
+            def parse_arg(arg_type: torch._C.Type, codegen_arg: str) -> str:
                 # Strip off any temporary references; we're in an indented context, so
                 # any saved-off variables will be auto-destroyed.
                 new_codegen_arg = codegen_arg.removeprefix("&temporary_reference(")
@@ -4064,7 +4016,7 @@ if (!custom_op_wrapper) {
             def next_tmp(prefix: str) -> str:
                 return f"{prefix}_{next(tmp_var_number)}"
 
-            def type_expr(t: torch.JitType) -> str:
+            def type_expr(t: torch._C.Type) -> str:
                 if isinstance(t, torch.OptionalType):
                     return f"c10::OptionalType::create({type_expr(t.getElementType())})"
                 if isinstance(t, torch.ListType):
@@ -4113,7 +4065,7 @@ if (!custom_op_wrapper) {
                     torch.preserve_format: "c10::MemoryFormat::Preserve",
                 }[memory_format]
 
-            def codegen_tensor_ivalue(raw_arg: Any, arg_type: torch.JitType) -> str:
+            def codegen_tensor_ivalue(raw_arg: Any, arg_type: torch._C.Type) -> str:
                 if hasattr(raw_arg, "codegen_reference"):
                     codegen_arg = raw_arg.codegen_reference()
                 else:
@@ -4127,7 +4079,7 @@ if (!custom_op_wrapper) {
                     f"tensor_handle_to_tensor_pointer({raii_var}))"
                 )
 
-            def codegen_ivalue(raw_arg: Any, arg_type: torch.JitType) -> str:
+            def codegen_ivalue(raw_arg: Any, arg_type: torch._C.Type) -> str:
                 if raw_arg is None:
                     # A None at a non-optional Tensor arg means an absent tensor.
                     # Box it as an undefined at::Tensor (ATen's absent-tensor
@@ -4482,9 +4434,11 @@ if (!custom_op_wrapper) {
             return "AtenTensorHandle"
         elif isinstance(type_, (torch.IntType, torch.SymIntType)):
             return "int64_t"
-        elif isinstance(
-            type_, (torch.BoolType, torch.SymBoolType, torch.EnumType)
-        ) or repr(type_) in ("Layout", "MemoryFormat", "ScalarType"):
+        elif isinstance(type_, (torch.BoolType, torch.SymBoolType)) or repr(type_) in (
+            "Layout",
+            "MemoryFormat",
+            "ScalarType",
+        ):
             return "int32_t"
         elif isinstance(type_, torch.FloatType):
             return "double"
@@ -4510,8 +4464,8 @@ if (!custom_op_wrapper) {
         if isinstance(val, bool):
             return "1" if val else "0"
         elif isinstance(val, int):
-            # uint64_t is long on Linux, but long long on MacOS and Windows
-            return f"{val}LL" if sys.platform in ["darwin", "win32"] else f"{val}L"
+            # uint64_t is long on Linux, but long long on MacOS
+            return f"{val}LL" if sys.platform == "darwin" else f"{val}L"
         elif isinstance(val, complex):
             return f"c10::complex<double>{{ {self.generate_float_value(val.real)}, {self.generate_float_value(val.imag)} }}"
         elif isinstance(val, str):

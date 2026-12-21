@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ATen/ATen.h>
+#include <ATen/core/functional.h>
 #include <c10/util/Exception.h>
 #include <c10/util/accumulate.h>
 #include <c10/util/env.h>
@@ -8,18 +9,11 @@
 #include <c10/util/irange.h>
 #include <torch/csrc/distributed/c10d/Types.hpp>
 
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-typedef SSIZE_T ssize_t;
-#pragma comment(lib, "Ws2_32.lib")
-#else
 #include <fcntl.h>
 #include <netdb.h>
 #include <sys/poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 
 #include <sys/types.h>
 
@@ -30,14 +24,17 @@ typedef SSIZE_T ssize_t;
 #include <type_traits>
 #include <vector>
 
-namespace c10d {
+#include <ranges>
 
-TORCH_API size_t getTensorsNumel(const std::vector<at::Tensor>& tensors);
+namespace c10d {
 
 // Retrieve tensor shapes from a given tensor.
 TORCH_API std::vector<at::Tensor> getTensorShapes(
     const std::vector<at::Tensor>& tensors);
 
+TORCH_API size_t getTensorsNumel(const std::vector<at::Tensor>& tensors);
+
+// Retrieve tensor shapes from a given tensor.
 // Use -2 to represent unset state of env vars
 #define C10D_ENV_NOT_SET -2
 
@@ -50,11 +47,11 @@ TORCH_API std::vector<at::Tensor> getTensorShapes(
 inline std::string toString(at::IntArrayRef l) {
   std::stringstream ss;
   ss << '(';
-  for (const auto i : c10::irange(l.size())) {
+  for (auto&& [i, l_elem] : std::views::enumerate(l)) {
     if (i > 0) {
       ss << ", ";
     }
-    ss << l[i];
+    ss << l_elem;
   }
   ss << ')';
   return std::move(ss).str();
@@ -64,20 +61,6 @@ inline std::string toString(const c10::Layout& layout) {
   std::stringstream ss;
   ss << layout;
   return std::move(ss).str();
-}
-
-inline void assertSameType(
-    const at::DeprecatedTypeProperties& type,
-    const std::vector<at::Tensor>& tensors) {
-  for (const auto& tensor : tensors) {
-    TORCH_CHECK_VALUE(
-        tensor.options().type_equal(type.options()),
-        "mixed types (",
-        type.toString(),
-        " and ",
-        tensor.toString(),
-        ")");
-  }
 }
 
 inline std::vector<std::string> split(
@@ -224,17 +207,6 @@ inline void assertSameSizeAndType(const std::vector<at::Tensor>& tensors) {
         " and ",
         toString(tensors[i].sizes()),
         ")");
-  }
-}
-
-inline void assertTypeMatch(
-    const std::function<void(const std::string&)>& fn,
-    const at::DeprecatedTypeProperties& type,
-    const at::ArrayRef<at::Tensor> tensors,
-    size_t index) {
-  if (!tensors[index].options().type_equal(type.options())) {
-    fn("invalid tensor type at index " + std::to_string(index) + " (expected " +
-       type.toString() + ", got " + tensors[index].toString() + ")");
   }
 }
 
@@ -471,17 +443,6 @@ inline void assertSameDevice(
 inline void assertTypeAndSizesMatch(
     const std::function<void(const std::string&)>& fn,
     const at::ArrayRef<at::Tensor> tensors,
-    const at::DeprecatedTypeProperties& type,
-    const at::IntArrayRef& sizes) {
-  for (const auto i : c10::irange(tensors.size())) {
-    assertTypeMatch(fn, type, tensors, i);
-    assertSizesMatch(fn, sizes, tensors, i);
-  }
-}
-
-inline void assertTypeAndSizesMatch(
-    const std::function<void(const std::string&)>& fn,
-    const at::ArrayRef<at::Tensor> tensors,
     const at::TensorOptions& options,
     const at::IntArrayRef& sizes) {
   for (const auto i : c10::irange(tensors.size())) {
@@ -498,18 +459,6 @@ inline void assertTypeAndSizesMatch(
   assertTypeAndSizesMatch(fn, tensors.slice(1), options, sizes);
 }
 
-// Copied from ATen/core/functional.h.
-template <typename F, typename T>
-inline auto fmap(T& inputs, const F& fn)
-    -> std::vector<decltype(fn(*inputs.begin()))> {
-  std::vector<decltype(fn(*inputs.begin()))> r;
-  r.reserve(inputs.size());
-  for (auto& input : inputs) {
-    r.push_back(fn(input));
-  }
-  return r;
-}
-
 // Copied from torch/csrc/utils/tensor_flatten.h.
 inline at::Tensor flattenDenseTensors(at::TensorList tensors) {
   static const auto flatten = [](const at::Tensor& t) {
@@ -518,7 +467,7 @@ inline at::Tensor flattenDenseTensors(at::TensorList tensors) {
   if (tensors.size() == 1) {
     return flatten(tensors[0]);
   }
-  return at::cat(::c10d::fmap(tensors, flatten));
+  return at::cat(c10::fmap(tensors, flatten));
 }
 
 inline at::Tensor newLikeFlat(
@@ -681,26 +630,6 @@ using SizeType = uint64_t;
 // `success_cond` is an expression used to check if an error has happened. So
 // for `fork()`, we can use `SYSCHECK(pid = fork(), pid != -1)`. The function
 // output is stored in variable `__output` and may be used in `success_cond`.
-#ifdef _WIN32
-#define SYSCHECK(expr, success_cond)                                           \
-  while (true) {                                                               \
-    auto __output = (expr);                                                    \
-    auto errno_local = WSAGetLastError();                                      \
-    (void)__output;                                                            \
-    if (!(success_cond)) {                                                     \
-      if (errno == EINTR) {                                                    \
-        continue;                                                              \
-      } else if (                                                              \
-          errno_local == WSAETIMEDOUT || errno_local == WSAEWOULDBLOCK) {      \
-        C10_THROW_ERROR(DistNetworkError, "Socket Timeout");                   \
-      } else {                                                                 \
-        C10_THROW_ERROR(DistNetworkError, c10::utils::str_error(errno_local)); \
-      }                                                                        \
-    } else {                                                                   \
-      break;                                                                   \
-    }                                                                          \
-  }
-#else
 #define SYSCHECK(expr, success_cond)                                     \
   while (true) {                                                         \
     auto __output = (expr);                                              \
@@ -717,7 +646,6 @@ using SizeType = uint64_t;
       break;                                                             \
     }                                                                    \
   }
-#endif
 
 // Most functions indicate error by returning `-1`. This is a helper macro for
 // this common case with `SYSCHECK`.

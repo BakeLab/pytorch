@@ -37,7 +37,7 @@ from auditwheel.wheeltools import add_platforms, InWheelCtx
 from build_env_setup import PLATFORM_TAGS
 
 
-PATCHELF = "/usr/local/bin/patchelf"
+PATCHELF = shutil.which("patchelf") or "/usr/local/bin/patchelf"
 DependencyCopier = Callable[..., None]
 
 
@@ -58,13 +58,24 @@ class BundledLib:
 
     src: Path
     dest_name: str  # final filename in torch/lib/
+    needed_alias: str | None = None  # original DT_NEEDED/SONAME, if renamed
+
+
+@dataclass
+class AuxFile:
+    """A non-library runtime file to copy into the wheel."""
+
+    src: Path
+    rel_dest: str
 
 
 def detect_libgomp() -> Path:
-    """libgomp lives in different places on Ubuntu vs RHEL-family images."""
+    """libgomp lives in different places on Ubuntu, Arch, and RHEL images."""
     arch = platform.machine()
     os_release = Path("/etc/os-release").read_text()
-    if "Ubuntu" in os_release:
+    if "Ubuntu" in os_release or "Arch Linux" in os_release:
+        if "Arch Linux" in os_release:
+            return Path("/usr/lib/libgomp.so.1")
         return Path(f"/usr/lib/{arch}-linux-gnu/libgomp.so.1")
     return Path("/usr/lib64/libgomp.so.1")
 
@@ -195,7 +206,13 @@ def arch_extra_deps(arch: str, use_cuda: bool) -> list[Path]:
     CPU builds link against OpenBLAS + libgfortran
     CUDA builds link against NVPL.
     """
-    candidates: list[Path] = [Path("/usr/lib64/libgfortran.so.5")]
+    os_release = Path("/etc/os-release").read_text()
+    libgfortran = (
+        Path("/usr/lib/libgfortran.so.5")
+        if "Arch Linux" in os_release
+        else Path("/usr/lib64/libgfortran.so.5")
+    )
+    candidates: list[Path] = [libgfortran]
     if arch == "aarch64":
         # Both CPU and CUDA builds pick up ARM Compute Library (ACL) for
         # oneDNN acceleration on AArch64.
@@ -222,6 +239,197 @@ def arch_extra_deps(arch: str, use_cuda: bool) -> list[Path]:
     return deps
 
 
+# ROCm shared libs to bundle. Discovered under $ROCM_HOME/{lib,lib64}.
+ROCM_SO_FILES: list[str] = [
+    "libMIOpen.so",
+    "libamdhip64.so",
+    "libhipblas.so",
+    "libhipfft.so",
+    "libhiprand.so",
+    "libhipsolver.so",
+    "libhipsparse.so",
+    "libhsa-runtime64.so",
+    "libamd_comgr.so",
+    "librccl.so",
+    "librocblas.so",
+    "librocfft.so",
+    "libamd_smi.so",
+    "librocrand.so",
+    "librocsolver.so",
+    "librocsparse.so",
+    "libroctracer64.so",
+    "libroctx64.so",
+    "libhipblaslt.so",
+    "libhipsparselt.so",
+    "libhiprtc.so",
+    "librocprofiler-sdk.so",
+    "librocprofiler-register.so",
+    "libhsa-amd-aqlprofile64.so",
+    "librocm-core.so",
+    "librocroller.so",
+    "libhipfile.so",
+]
+
+
+def rocm_os_deps() -> list[Path]:
+    """OS-side runtime deps that must travel with ROCm wheels."""
+    os_release = Path("/etc/os-release").read_text()
+    if "Ubuntu" in os_release:
+        prefix = "/usr/lib/x86_64-linux-gnu"
+        libtinfo = "/lib/x86_64-linux-gnu/libtinfo.so.6"
+        libdrm_dir = "/usr/lib/x86_64-linux-gnu"
+    else:  # AlmaLinux / CentOS / RHEL
+        prefix = "/usr/lib64"
+        # CentOS Linux had libtinfo.so.5; AlmaLinux ships .6.
+        libtinfo_5 = Path("/usr/lib64/libtinfo.so.5")
+        libtinfo = (
+            str(libtinfo_5) if libtinfo_5.exists() else "/usr/lib64/libtinfo.so.6"
+        )
+        libdrm_dir = "/opt/amdgpu/lib64"
+    return [
+        Path(f"{prefix}/libnuma.so.1"),
+        Path(f"{prefix}/libelf.so.1"),
+        Path(libtinfo),
+        Path(f"{prefix}/libdw.so.1"),
+        Path(f"{libdrm_dir}/libdrm.so.2"),
+        Path(f"{libdrm_dir}/libdrm_amdgpu.so.1"),
+    ]
+
+
+def find_rocm_lib(rocm_home: Path, basename: str) -> Path | None:
+    """Locate a ROCm library, falling back from lib/ to lib64/ to a wider search."""
+    for sub in ("lib", "lib64"):
+        for hit in (rocm_home / sub).rglob(basename + "*"):
+            if hit.is_file() and hit.name.startswith(basename):
+                return hit
+    for hit in rocm_home.rglob(basename + "*"):
+        if hit.is_file() and hit.name.startswith(basename):
+            return hit
+    return None
+
+
+def soname(path: Path) -> str:
+    """Return a shared library's SONAME, falling back to its filename."""
+    result = subprocess.run(
+        [PATCHELF, "--print-soname", str(path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip() or path.name
+
+
+def replace_needed(root: Path, old_name: str, new_name: str) -> None:
+    """Rewrite bundled ELF dependencies from their source SONAME to wheel name."""
+    if old_name == new_name:
+        return
+    for sofile in root.rglob("*.so*"):
+        if not sofile.is_file():
+            continue
+        needed = subprocess.run(
+            [PATCHELF, "--print-needed", str(sofile)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.splitlines()
+        if old_name in needed:
+            patchelf("--replace-needed", old_name, new_name, str(sofile))
+
+
+def check_no_dangling_bundled_needed(torch_lib: Path) -> None:
+    """Fail if a bundled ROCm dependency still names a missing versioned file."""
+    bundled_stems = {name.removesuffix(".so") for name in ROCM_SO_FILES}
+    available = {path.name for path in torch_lib.glob("*.so*")}
+    for sofile in torch_lib.glob("*.so*"):
+        if not sofile.is_file():
+            continue
+        needed = subprocess.run(
+            [PATCHELF, "--print-needed", str(sofile)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.splitlines()
+        for name in needed:
+            if ".so" not in name:
+                continue
+            stem = name.split(".so", 1)[0]
+            if stem in bundled_stems and name not in available:
+                raise RuntimeError(
+                    f"{sofile} still needs bundled library {name}, "
+                    f"but it is not present in {torch_lib}"
+                )
+
+
+def rocm_lib_kernels(rocm_home: Path, lib_subdir: str) -> list[AuxFile]:
+    """Per-gfx kernel files under $ROCM_HOME/lib/<lib_subdir>/library/ plus the non-gfx common files."""
+    src_dir = rocm_home / "lib" / lib_subdir / "library"
+    if not src_dir.is_dir():
+        return []
+    files: list[AuxFile] = []
+    for entry in sorted(src_dir.iterdir()):
+        if not entry.is_file():
+            continue
+        # Pick gfx1201-specific files plus common (non-gfx) files.
+        name = entry.name
+        if "gfx" in name and ROCM_ARCH not in name:
+            continue
+        files.append(AuxFile(src=entry, rel_dest=f"lib/{lib_subdir}/library/{name}"))
+    return files
+
+
+def rocm_bundle(rocm_home: Path) -> tuple[list[BundledLib], list[AuxFile]]:
+    """Build the ROCm bundle spec: shared libs and auxiliary kernel/db files.
+
+    Versioned ROCm sonames (libfoo.so.6) get renamed to bare .so to match the
+    NEEDED entries that hipcc emits, mirroring the original build_rocm.sh
+    fname_without_so_number behaviour. NEEDED entries inside the wheel are
+    rewritten to the renamed copies via patchelf in repair_wheel().
+    """
+    libs: list[BundledLib] = []
+    so_files = list(ROCM_SO_FILES)
+    for stem in so_files:
+        path = find_rocm_lib(rocm_home, stem)
+        if path is None:
+            sys.exit(f"Required ROCm library not found: {stem}")
+        # Strip the SO version: libfoo.so.6.1 -> libfoo.so. The ROCm-built
+        # binaries in the wheel link against the bare .so SONAME.
+        libs.append(BundledLib(src=path, dest_name=stem, needed_alias=soname(path)))
+    for os_lib in rocm_os_deps():
+        if os_lib.is_file():
+            libs.append(BundledLib(src=os_lib, dest_name=os_lib.name))
+        else:
+            # Silently omitting one of these produces a wheel that imports but
+            # misbehaves at runtime, and it took a release candidate to notice.
+            print(
+                f"WARNING: OS dependency not present on the builder, "
+                f"not bundled into the wheel: {os_lib}",
+                file=sys.stderr,
+            )
+
+    aux: list[AuxFile] = []
+    for sub in ("rocblas", "hipblaslt", "hipsparselt"):
+        aux += rocm_lib_kernels(rocm_home, sub)
+    miopen_db = rocm_home / "share/miopen/db"
+    if miopen_db.is_dir():
+        for entry in sorted(miopen_db.iterdir()):
+            if entry.is_file() and ROCM_ARCH in entry.name:
+                aux.append(AuxFile(src=entry, rel_dest=f"share/miopen/db/{entry.name}"))
+    rccl_dir = rocm_home / "share/rccl/msccl-algorithms"
+    if rccl_dir.is_dir():
+        for entry in sorted(rccl_dir.iterdir()):
+            if entry.is_file():
+                aux.append(
+                    AuxFile(
+                        src=entry,
+                        rel_dest=f"share/rccl/msccl-algorithms/{entry.name}",
+                    )
+                )
+    amdgpu_ids = Path("/opt/amdgpu/share/libdrm/amdgpu.ids")
+    if amdgpu_ids.is_file():
+        aux.append(AuxFile(src=amdgpu_ids, rel_dest="share/libdrm/amdgpu.ids"))
+    return libs, aux
+
+
 def patchelf(*args: str) -> None:
     subprocess.run([PATCHELF, *args], check=True)
 
@@ -241,8 +449,8 @@ def repair_wheel(
     use_cuda: bool,
     gpu_arch_type: str,
     gpu_arch_version: str,
-    c_so_rpath: str,
-    lib_so_rpath: str,
+    c_so_rpath: str | None,
+    lib_so_rpath: str | None,
     force_rpath: bool,
     runtime_dependency_policy: str,
     dependency_copier: DependencyCopier,
@@ -271,19 +479,26 @@ def repair_wheel(
                 )
 
             # Set RPATH on top-level (_C.so etc.) and lib/ shared objects
-            for sofile in torch_dir.glob("*.so*"):
-                if sofile.is_file():
-                    set_rpath(sofile, c_so_rpath, force_rpath)
-            for sofile in torch_lib.glob("*.so*"):
-                if sofile.is_file():
-                    set_rpath(sofile, lib_so_rpath, force_rpath)
+            if c_so_rpath is not None and lib_so_rpath is not None:
+                for sofile in torch_dir.glob("*.so*"):
+                    if sofile.is_file():
+                        set_rpath(sofile, c_so_rpath, force_rpath)
+                for sofile in torch_lib.glob("*.so*"):
+                    if sofile.is_file():
+                        set_rpath(sofile, lib_so_rpath, force_rpath)
 
             if runtime_dependency_policy == "default":
                 if arch not in PLATFORM_TAGS:
                     sys.exit(f"Unknown arch {arch}")
-                platform_tag = PLATFORM_TAGS[arch]
-                # Retag linux_* -> manylinux_2_28_* in both the filename and the WHEEL
-                # metadata. add_platforms updates ctx.out_wheel to the new name; RECORD
+                platform_tag = os.environ.get(
+                    "PYTORCH_WHEEL_PLATFORM", PLATFORM_TAGS[arch]
+                )
+                if platform_tag not in (PLATFORM_TAGS[arch], f"linux_{arch}"):
+                    sys.exit(
+                        f"Unsupported wheel platform tag {platform_tag!r} for {arch}"
+                    )
+                # Retag linux_* in both the filename and the WHEEL metadata.
+                # add_platforms updates ctx.out_wheel to the new name; RECORD
                 # regeneration and repacking happen when the context exits.
                 add_platforms(
                     ctx,
@@ -339,11 +554,10 @@ def prepare_runtime_paths(
         lib_so_rpath = f"{rpaths}:$ORIGIN"
         force_rpath = True
     elif gpu_arch_type == "xpu":
-        # XPU runtime libs come from pypi packages; set RPATHs like CUDA.
-        xpu_rpaths = "$ORIGIN/../../../.."
-        c_so_rpath = f"{xpu_rpaths}:$ORIGIN:$ORIGIN/lib"
-        lib_so_rpath = f"{xpu_rpaths}:$ORIGIN"
-        force_rpath = True
+        # XPU targets retain their Arch oneAPI paths as transitive DT_RPATH.
+        c_so_rpath = None
+        lib_so_rpath = None
+        force_rpath = False
     elif is_rocm:
         rocm_home = Path(os.environ.get("ROCM_HOME", "/opt/rocm"))
         # A classic install has no _rocm_sdk_* siblings, so SDK RPATHs

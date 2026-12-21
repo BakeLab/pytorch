@@ -4,7 +4,7 @@ import logging
 import random
 from dataclasses import replace
 from typing import Any
-from typing_extensions import override
+from typing import override
 
 from torch._inductor.virtualized import V
 
@@ -20,7 +20,7 @@ if ck4inductor is not None:
     from ck4inductor.grouped_conv_fwd.gen_instances import (  # type: ignore[import]
         gen_conv_ops_library,
     )
-    from ck4inductor.grouped_conv_fwd.op import (  # type: ignore[import]  # noqa: TCH002
+    from ck4inductor.grouped_conv_fwd.op import (  # type: ignore[import]
         CKGroupedConvFwdOp,
     )
 else:

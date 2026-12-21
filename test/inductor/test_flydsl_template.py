@@ -1,17 +1,12 @@
 # Owner(s): ["module: inductor"]
 import os
 import threading
-import unittest
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
 from types import SimpleNamespace
 from unittest import mock
 
-import sympy
 
 import torch
-import torch.nn.functional as F
-from torch._inductor import config as inductor_config
 from torch._inductor.codegen.flydsl import flydsl_utils
 from torch._inductor.codegen.flydsl.flydsl_kernel import FlyDSLTemplateKernel
 from torch._inductor.codegen.flydsl.flydsl_scheduling import (
@@ -20,7 +15,6 @@ from torch._inductor.codegen.flydsl.flydsl_scheduling import (
 )
 from torch._inductor.codegen.flydsl.flydsl_template import FlyDSLTemplate
 from torch._inductor.ir import Buffer, FixedLayout
-from torch._inductor.kernel import mm
 from torch._inductor.runtime.flydsl_cache import (
     LazyFlyDSLLauncher,
     precompile_flydsl_template,
@@ -29,14 +23,8 @@ from torch._inductor.runtime.flydsl_cache import (
 )
 from torch._inductor.select_algorithm import PartialRender
 from torch._inductor.test_case import TestCase
-from torch._inductor.utils import OrderedSet, run_and_get_code
+from torch._inductor.utils import OrderedSet
 from torch._inductor.virtualized import V
-from torch.nn.functional import ScalingType, SwizzleType  # type: ignore[attr-defined]
-from torch.testing._internal.common_device_type import (
-    instantiate_device_type_tests,
-    largeTensorTest,
-)
-from torch.testing._internal.common_quantized import _floatx_unpacked_to_f32, to_mxfp
 from torch.testing._internal.common_utils import (
     instantiate_parametrized_tests,
     parametrize,
@@ -66,28 +54,6 @@ class _CacheParam:
 
 @instantiate_parametrized_tests
 class TestFlyDSLTemplate(TestCase):
-    def _grouped_gemm_grid_param_stub(self, **overrides):
-        defaults = {
-            "stages": 2,
-            "block_m": 64,
-            "block_n": 128,
-            "block_k": 64,
-            "in_data_bits": 16,
-            "out_data_bits": 16,
-            "block_threads": 256,
-        }
-        defaults.update(overrides)
-        return SimpleNamespace(**defaults)
-
-    def _gfx950_device_stub(self, **overrides):
-        defaults = {
-            "multi_processor_count": 256,
-            "shared_memory_per_multiprocessor": 163840,
-            "max_threads_per_multi_processor": 2048,
-        }
-        defaults.update(overrides)
-        return SimpleNamespace(**defaults)
-
     def setUp(self):
         super().setUp()
         flydsl_utils._check_runtime_available.cache_clear()
@@ -248,7 +214,7 @@ class TestFlyDSLTemplate(TestCase):
         template_node.mark_run.assert_called_once()
 
     def test_scheduling_caches_device_arch(self):
-        props = mock.Mock(gcnArchName="gfx950:sramecc+:xnack-")
+        props = mock.Mock(gcnArchName="gfx1201:sramecc+:xnack-")
         with (
             mock.patch.dict(
                 os.environ,
@@ -257,8 +223,8 @@ class TestFlyDSLTemplate(TestCase):
             mock.patch("torch.cuda.is_available", return_value=True),
             mock.patch("torch.cuda.get_device_properties", return_value=props) as get,
         ):
-            self.assertEqual(FlyDSLScheduling._build_flydsl_gpu_arch(0), "gfx950")
-            self.assertEqual(FlyDSLScheduling._build_flydsl_gpu_arch(0), "gfx950")
+            self.assertEqual(FlyDSLScheduling._build_flydsl_gpu_arch(0), "gfx1201")
+            self.assertEqual(FlyDSLScheduling._build_flydsl_gpu_arch(0), "gfx1201")
             get.assert_called_once_with(0)
 
     @parametrize(
@@ -266,18 +232,18 @@ class TestFlyDSLTemplate(TestCase):
         (
             (
                 {
-                    "FLYDSL_GPU_ARCH": "gfx950:sramecc+:xnack-",
+                    "FLYDSL_GPU_ARCH": "gfx1201:sramecc+:xnack-",
                     "HSA_OVERRIDE_GFX_VERSION": "",
                 },
                 False,
                 None,
-                "gfx950",
+                "gfx1201",
             ),
             (
-                {"FLYDSL_GPU_ARCH": "", "HSA_OVERRIDE_GFX_VERSION": "9.0.10"},
+                {"FLYDSL_GPU_ARCH": "", "HSA_OVERRIDE_GFX_VERSION": "12.0.1"},
                 False,
                 None,
-                "gfx90a",
+                "gfx1201",
             ),
             (
                 {"FLYDSL_GPU_ARCH": "", "HSA_OVERRIDE_GFX_VERSION": ""},
@@ -288,8 +254,8 @@ class TestFlyDSLTemplate(TestCase):
             (
                 {"FLYDSL_GPU_ARCH": "", "HSA_OVERRIDE_GFX_VERSION": "9.0.x"},
                 True,
-                "gfx942:xnack-",
-                "gfx942",
+                "gfx1201:xnack-",
+                "gfx1201",
             ),
         ),
     )

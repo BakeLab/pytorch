@@ -628,7 +628,7 @@ __global__ void gatherTopK(at::cuda::detail::TensorInfo<const T, IndexType> inpu
 #endif
 
 template <typename T, typename IndexType, int Dim>
-void launch(
+static void launch(
     at::cuda::detail::TensorInfo<const T, IndexType> input,
     IndexType inputSliceSize,
     IndexType outputSliceSize, // aka `k`
@@ -663,7 +663,7 @@ void launch(
 }
 } // namespace sbtopk
 
-#if defined(USE_ROCM) && HAS_WARP_MERGE_SORT()
+#if defined(USE_ROCM)
 namespace warptopk {
 
 constexpr int MAX_WARP_TOPK_SLICE = 512;
@@ -784,7 +784,7 @@ __global__ void warpMergeSortTopK(
 }
 
 template <typename scalar_t, typename IndexType, int Dim>
-void launch(
+static void launch(
     at::cuda::detail::TensorInfo<const scalar_t, IndexType> input,
     IndexType inputSliceSize,
     IndexType k,
@@ -866,7 +866,7 @@ void launch(
 }
 
 } // namespace warptopk
-#endif // defined(USE_ROCM) && HAS_WARP_MERGE_SORT()
+#endif // defined(USE_ROCM)
 
 namespace mbtopk { // multi_block_topk
 
@@ -983,7 +983,7 @@ __global__ void computeBlockDigitCounts(
 
 #ifndef USE_ROCM
 // CUDA path: compute global histogram and cumsum for each row
-__global__ void computeDigitCumSum(
+static __global__ void computeDigitCumSum(
   short* counts,
   uint32_t* digit_cum_sum,
   uint32_t blocks_per_slice) {
@@ -1491,7 +1491,7 @@ __global__ void gatherTopK(at::cuda::detail::TensorInfo<const T, IndexType> inpu
   }
 }
 
-int get_items_per_thread(uint64_t num_slices, uint64_t slice_size) {
+static int get_items_per_thread(uint64_t num_slices, uint64_t slice_size) {
   // Occupancy of this kernel is limited by registers per thread
   // Platform-specific tuning for optimal register pressure
 #if defined(USE_ROCM)
@@ -1551,7 +1551,7 @@ public:
 };
 
 template <typename T, typename IndexType, int Dim>
-void launch(
+static void launch(
     at::cuda::detail::TensorInfo<const T, IndexType> input,
     IndexType inputSliceSize,
     IndexType outputSliceSize, // aka `k`
@@ -1678,8 +1678,8 @@ void launch(
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 
   // CUDA path: Do a prefix scan of withinKCounts and kthCounts using slice_idx as keys to get the starting index of each block
-  using counting_iter_t = ATEN_CUB_COUNTING_ITERATOR(uint32_t);
-  using slice_idx_iter_t = ATEN_CUB_TRANSFORM_ITERATOR(uint32_t, BlockIdxToKey, counting_iter_t);
+  using counting_iter_t = cccl_counting_iterator<uint32_t>;
+  using slice_idx_iter_t = ::cuda::transform_iterator<BlockIdxToKey, counting_iter_t>;
   slice_idx_iter_t slice_idx_iter(counting_iter_t(0), BlockIdxToKey(blocks_per_slice));
   at::cuda::cub::inclusive_sum_by_key(slice_idx_iter, withinKCounts, withinKCounts, num_blocks);
   at::cuda::cub::inclusive_sum_by_key(slice_idx_iter, kthCounts, kthCounts, num_blocks);
@@ -1698,7 +1698,7 @@ void launch(
 
 } // namespace mbtopk
 
-bool should_use_multiblock(int64_t num_slices, int64_t slice_size) {
+static bool should_use_multiblock(int64_t num_slices, int64_t slice_size) {
   if (num_slices > std::numeric_limits<uint32_t>::max() ||
       slice_size > std::numeric_limits<uint32_t>::max()) return false;
   // This heuristics is based on the experiment in https://github.com/pytorch/pytorch/pull/74267
@@ -1711,8 +1711,8 @@ bool should_use_multiblock(int64_t num_slices, int64_t slice_size) {
       (num_slices > 4000 && slice_size >= 400);
 }
 
-bool should_use_warp_topk(int64_t slice_size, int64_t k) {
-#if !defined(USE_ROCM) || !HAS_WARP_MERGE_SORT()
+static bool should_use_warp_topk(int64_t slice_size, int64_t k) {
+#if !defined(USE_ROCM)
   return false;
 #else
   if (slice_size <= 0 || k <= 0 || slice_size > warptopk::MAX_WARP_TOPK_SLICE) {
@@ -1751,7 +1751,7 @@ void launch_gather_topk_kernel(
       indicesInfo,                                                      \
       static_cast<INDEX_T>(indicesInfo.strides[collapseIndicesDim]));
 
-#if defined(USE_ROCM) && HAS_WARP_MERGE_SORT()
+#if defined(USE_ROCM)
 #define RUN_MB(INDEX_T, DIM)                                              \
   if (should_use_warp_topk(sliceSize, k)) {                               \
     RUN_K(INDEX_T, DIM, warptopk::launch);                                \

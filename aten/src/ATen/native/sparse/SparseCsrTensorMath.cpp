@@ -4,7 +4,6 @@
 #include <ATen/Parallel.h>
 #include <ATen/SparseCsrTensorUtils.h>
 #include <ATen/WrapDimUtils.h>
-#include <ATen/core/Tensor.h>
 #include <ATen/core/grad_mode.h>
 #include <ATen/mkl/Sparse.h>
 #include <ATen/native/BinaryOps.h>
@@ -12,18 +11,12 @@
 #include <ATen/native/Resize.h>
 #include <ATen/native/SparseTensorUtils.h>
 #include <ATen/native/TensorConversions.h>
-#include <ATen/native/mkl/SparseBlasImpl.h>
 #include <ATen/native/sparse/SparseBlasImpl.h>
 #include <ATen/native/sparse/SparseCsrTensorMath.h>
 #include <c10/macros/Macros.h>
 #include <c10/util/irange.h>
 #include <ATen/AccumulateType.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#include <ATen/Operators.h>
-#else
 #include <ATen/ops/_conj_physical_native.h>
 #include <ATen/ops/_convert_indices_from_coo_to_csr.h>
 #include <ATen/ops/_convert_indices_from_coo_to_csr_native.h>
@@ -124,11 +117,6 @@
 #include <ATen/ops/zero_native.h>
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/zeros_like.h>
-#endif
-
-#if AT_USE_EIGEN_SPARSE()
-#include <ATen/native/sparse/eigen/SparseBlasImpl.h>
-#endif
 
 #include <algorithm>
 
@@ -665,14 +653,6 @@ Tensor& addmm_out_sparse_compressed_cpu(
     return result;
   }
 
-#if AT_USE_EIGEN_SPARSE()
-  if ((result.layout() == kSparseCsr || result.layout() == kSparseCsc) &&
-      (mat1.layout() == kSparseCsr || mat1.layout() == kSparseCsc) &&
-      (mat2.layout() == kSparseCsr || mat2.layout() == kSparseCsc)) {
-    sparse::impl::eigen::addmm_out_sparse(mat1, mat2, result, alpha, beta);
-    return result;
-  }
-#endif
 
 #if !AT_USE_MKL_SPARSE()
   // The custom impl addmm_out_sparse_csr_native_cpu only supports CSR @
@@ -894,9 +874,7 @@ static void add_out_dense_sparse_compressed_cpu(
 
   auto valuesBuffer = src_values.to(commonDtype).reshape({-1, src_values.size(-1)});
   resultBuffer = resultBuffer.view({-1, out.size(-2), out.size(-1)});
-  Tensor src_compressed_indices;
-  Tensor src_plain_indices;
-  std::tie(src_compressed_indices, src_plain_indices) =
+  auto [src_compressed_indices, src_plain_indices] =
       at::sparse_csr::getCompressedPlainIndices(src);
   src_compressed_indices =
       src_compressed_indices.reshape({-1, src_compressed_indices.size(-1)});

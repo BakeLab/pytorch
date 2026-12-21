@@ -4,8 +4,8 @@
 #include <ATen/core/jit_type_base.h>
 #include <c10/macros/Macros.h>
 #include <c10/macros/Export.h>
-#include <c10/util/TypeTraits.h>
-#include <c10/util/TypeList.h>
+#include <torch/headeronly/util/TypeTraits.h>
+#include <torch/headeronly/util/TypeList.h>
 #include <c10/util/intrusive_ptr.h>
 #include <c10/util/ArrayRef.h>
 #include <compare>
@@ -63,7 +63,7 @@ bool operator==(const ListElementReference<T, Iterator>& lhs, const T& rhs);
 template<class T>
 struct ListElementConstReferenceTraits {
   // In the general case, we use IValue::to().
-  using const_reference = typename c10::detail::ivalue_to_const_ref_overload_return<T>::type;
+  using const_reference = c10::detail::ivalue_to_const_ref_overload_return<T>::type;
 };
 
 // There is no to() overload for std::optional<std::string>.
@@ -95,6 +95,10 @@ public:
     return *iterator_;
   }
 
+  // ListElementReference is a proxy: the && parameters are how a mutable
+  // reference is obtained, and the swap exchanges the referents. Moving the
+  // proxies themselves would swap nothing.
+  // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
   friend void swap<T, Iterator>(ListElementReference&& lhs, ListElementReference&& rhs) noexcept;
 
   ListElementReference(const ListElementReference&) = delete;
@@ -226,7 +230,7 @@ private:
     return std::strong_ordering::equal;
   }
 
-  friend class ListIterator<T, typename c10::detail::ListImpl::list_type::iterator>;
+  friend class ListIterator<T, c10::detail::ListImpl::list_type::iterator>;
   friend class List<T>;
 };
 
@@ -270,6 +274,9 @@ struct basic_common_reference<
 namespace c10::impl {
 
 template<class T> List<T> toTypedList(List<IValue> list);
+// Moves the member out of the rvalue argument, which is what the argument is
+// for; moving the argument itself would be a no-op here.
+// NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
 template<class T> List<IValue> toList(List<T>&& list);
 template<class T> List<IValue> toList(const List<T>& list);
 const IValue* ptr_to_first_element(const List<IValue>& list);
@@ -302,15 +309,15 @@ private:
   // ListImpl.
   c10::intrusive_ptr<c10::detail::ListImpl> impl_;
 
-  using internal_reference_type = impl::ListElementReference<T, typename c10::detail::ListImpl::list_type::iterator>;
-  using internal_const_reference_type = typename impl::ListElementConstReferenceTraits<T>::const_reference;
+  using internal_reference_type = impl::ListElementReference<T, c10::detail::ListImpl::list_type::iterator>;
+  using internal_const_reference_type = impl::ListElementConstReferenceTraits<T>::const_reference;
 
 public:
   using value_type = T;
-  using size_type = typename c10::detail::ListImpl::list_type::size_type;
-  using iterator = impl::ListIterator<T, typename c10::detail::ListImpl::list_type::iterator>;
-  using const_iterator = impl::ListIterator<T, typename c10::detail::ListImpl::list_type::iterator>;
-  using reverse_iterator = impl::ListIterator<T, typename c10::detail::ListImpl::list_type::reverse_iterator>;
+  using size_type = c10::detail::ListImpl::list_type::size_type;
+  using iterator = impl::ListIterator<T, c10::detail::ListImpl::list_type::iterator>;
+  using const_iterator = impl::ListIterator<T, c10::detail::ListImpl::list_type::iterator>;
+  using reverse_iterator = impl::ListIterator<T, c10::detail::ListImpl::list_type::reverse_iterator>;
 
   /**
    * Constructs an empty list.

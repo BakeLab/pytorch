@@ -1,18 +1,11 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/Dispatch.h>
 #include <ATen/AccumulateType.h>
 #include <ATen/native/sparse/ParamUtils.h>
-#include <ATen/native/SparseTensorUtils.h>
 #include <ATen/Parallel.h>
 #include <c10/util/accumulate.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/CPUFunctions.h>
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_log_softmax_backward_data_cpu_dispatch.h>
 #include <ATen/ops/_log_softmax_cpu_dispatch.h>
 #include <ATen/ops/_softmax_backward_data_cpu_dispatch.h>
@@ -23,7 +16,6 @@
 #include <ATen/ops/_sparse_softmax.h>
 #include <ATen/ops/_sparse_softmax_backward_data_native.h>
 #include <ATen/ops/_sparse_softmax_native.h>
-#endif
 
 
 namespace at::native {
@@ -153,7 +145,7 @@ std::vector<std::vector<int64_t>> get_pools(const Tensor& indices, const IntArra
 }
 
 template <typename scalar_t, bool LogSoftMax>
-void cpu_sparse_coo_softmax(Tensor output, const Tensor& input, const int64_t dim) {
+void cpu_sparse_coo_softmax(const Tensor& output, const Tensor& input, const int64_t dim) {
   /*
     See test/test_sparse.py:test_softmax:sparse_softmax for the Python
     prototype of the sparse softmax algorithm that this implementation
@@ -438,7 +430,7 @@ void cpu_sparse_coo_softmax_backward(const Tensor& grad_input, const Tensor& gra
       }
     } else {
       for (const auto i : c10::irange(out_nnz)) {
-        auto low = std::lower_bound(grad_offsets.begin(), grad_offsets.end(), out_offsets[i]);
+        auto low = std::ranges::lower_bound(grad_offsets, out_offsets[i]);
         auto j = low - grad_offsets.begin();
         if (j < grad_nnz && out_offsets[i] == grad_offsets[j]) {
           if (LogSoftMax) {
@@ -484,7 +476,7 @@ void cpu_sparse_coo_softmax_backward(const Tensor& grad_input, const Tensor& gra
         /* Compute tmp = - sum_j output_j * grad_j */
         for (int64_t i : pool_indices) {
           auto out_values_row = out_values_accessor[i];
-          auto low = std::lower_bound(grad_offsets.begin(), grad_offsets.end(), out_offsets[i]);
+          auto low = std::ranges::lower_bound(grad_offsets, out_offsets[i]);
           auto j = low - grad_offsets.begin();
 
           if (j < grad_nnz && (out_offsets[i] == grad_offsets[j])) {
@@ -503,7 +495,7 @@ void cpu_sparse_coo_softmax_backward(const Tensor& grad_input, const Tensor& gra
         for (int64_t i : pool_indices) {
           auto out_values_row = out_values_accessor[i];
           auto values_row = values_accessor[i];
-          auto low = std::lower_bound(grad_offsets.begin(), grad_offsets.end(), out_offsets[i]);
+          auto low = std::ranges::lower_bound(grad_offsets, out_offsets[i]);
           auto j = low - grad_offsets.begin();
 
           if (j < grad_nnz && (out_offsets[i] == grad_offsets[j])) {
@@ -535,9 +527,7 @@ Tensor softmax_sparse_cpu(
     const Tensor& input_,
     const int64_t dim_,
     const bool half_to_float) {
-  Tensor input, output;
-  int64_t dim;
-  std::tie(input, output, dim) = softmax_sparse_input_preprocessing(
+  auto [input, output, dim] = softmax_sparse_input_preprocessing(
       input_, dim_, half_to_float, "softmax");
   if (input.numel() == 0) {
     return output;
@@ -552,9 +542,7 @@ Tensor log_softmax_sparse_cpu(
     const Tensor& input_,
     const int64_t dim_,
     const bool half_to_float) {
-  Tensor input, output;
-  int64_t dim;
-  std::tie(input, output, dim) = softmax_sparse_input_preprocessing(
+  auto [input, output, dim] = softmax_sparse_input_preprocessing(
       input_, dim_, half_to_float, "log_softmax");
   if (input.numel() == 0) {
     return output;
@@ -570,9 +558,7 @@ Tensor softmax_backward_sparse_cpu(
     const Tensor& output_,
     int64_t dim_,
     const Tensor& input_) {
-  Tensor grad_input, grad, output;
-  int64_t dim;
-  std::tie(grad_input, grad, output, dim) =
+  auto [grad_input, grad, output, dim] =
       softmax_backward_sparse_input_preprocessing(
           grad_, output_, dim_, input_, "softmax_backward");
   if (output.numel() == 0) {
@@ -590,9 +576,7 @@ Tensor log_softmax_backward_sparse_cpu(
     const Tensor& output_,
     int64_t dim_,
     const Tensor& input_) {
-  Tensor grad_input, grad, output;
-  int64_t dim;
-  std::tie(grad_input, grad, output, dim) =
+  auto [grad_input, grad, output, dim] =
       softmax_backward_sparse_input_preprocessing(
           grad_, output_, dim_, input_, "log_softmax_backward");
   if (output.numel() == 0) {

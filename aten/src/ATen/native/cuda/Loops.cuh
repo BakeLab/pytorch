@@ -8,9 +8,16 @@
 #include <ATen/native/cuda/thread_constants.h>
 #include <ATen/native/cuda/MemoryAccess.cuh>
 
-#include <c10/util/C++17.h>
-#include <tuple>
-
+// libcu++ on CUDA, libhipcxx on ROCm: the device-callable half of the standard
+// library. The host std::tuple and std::apply reach device code only through
+// nvcc's --expt-relaxed-constexpr, which hipcc does not have.
+#ifdef USE_ROCM
+#include <hip/std/tuple>
+namespace TORCH_DEVICE_STD_NS = ::hip::std;
+#else
+#include <cuda/std/tuple>
+namespace TORCH_DEVICE_STD_NS = ::cuda::std;
+#endif
 
 
 namespace at::native {
@@ -45,7 +52,8 @@ template <bool reverted_idx = false, typename func_t, typename policy_t>
 __device__ inline void elementwise_kernel_helper(func_t f, policy_t policy) {
   using traits = function_traits<func_t>;
   using return_t = typename traits::result_type;
-  using args_t = typename traits::ArgsTuple;
+  using args_t =
+      typename traits::template ArgsTupleWith<TORCH_DEVICE_STD_NS::tuple>;
   constexpr int elems_per_thread = policy_t::tws;
 
   int idx = blockIdx.x;
@@ -62,11 +70,7 @@ __device__ inline void elementwise_kernel_helper(func_t f, policy_t policy) {
   #pragma unroll
   for (int i = 0; i < elems_per_thread; i++) {
     if (policy.check_inbounds(i)) {
-#if defined(__HIP__)
-      results[i] = c10::guts::apply(f, args[i]);
-#else
-      results[i] = std::apply(f, args[i]);
-#endif
+      results[i] = TORCH_DEVICE_STD_NS::apply(f, args[i]);
     }
   }
 
@@ -324,6 +328,9 @@ void gpu_kernel_multiple_outputs(TensorIteratorBase& iter, const func_t& f) {
   for (int arg = 0; arg < iter.ntensors(); arg++) {
     TORCH_INTERNAL_ASSERT(iter.device(arg).is_cuda());
   }
+  // Unlike the single-output path, this one never casts, so the operand types
+  // have to match what f returns. Debug-only for the same reason as on CPU.
+  TORCH_INTERNAL_ASSERT_DEBUG_ONLY(!needs_dynamic_casting<func_t>::check(iter));
 
   if (iter.numel() == 0) {
     return;

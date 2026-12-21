@@ -1,22 +1,17 @@
 #pragma once
 
-#include <c10/util/BFloat16.h>
+#include <torch/headeronly/util/BFloat16.h>
 #include <c10/util/Exception.h>
-#include <c10/util/Float4_e2m1fn_x2.h>
-#include <c10/util/Float8_e4m3fn.h>
-#include <c10/util/Float8_e4m3fnuz.h>
-#include <c10/util/Float8_e5m2.h>
-#include <c10/util/Float8_e5m2fnuz.h>
-#include <c10/util/Float8_e5m3fnu.h>
-#include <c10/util/Float8_e8m0fnu.h>
+#include <torch/headeronly/util/Float4_e2m1fn_x2.h>
+#include <torch/headeronly/util/Float8_e4m3fn.h>
+#include <torch/headeronly/util/Float8_e4m3fnuz.h>
+#include <torch/headeronly/util/Float8_e5m2.h>
+#include <torch/headeronly/util/Float8_e5m2fnuz.h>
+#include <torch/headeronly/util/Float8_e5m3fnu.h>
+#include <torch/headeronly/util/Float8_e8m0fnu.h>
 #include <c10/util/Half.h>
-#include <c10/util/bits.h>
+#include <torch/headeronly/util/bits.h>
 #include <c10/util/complex.h>
-#include <c10/util/qint32.h>
-#include <c10/util/qint8.h>
-#include <c10/util/quint2x4.h>
-#include <c10/util/quint4x2.h>
-#include <c10/util/quint8.h>
 
 #include <array>
 #include <cstddef>
@@ -28,8 +23,6 @@
 
 #include <torch/headeronly/core/ScalarType.h>
 
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-enum")
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-default")
 
 namespace c10 {
 
@@ -43,7 +36,17 @@ namespace c10 {
 AT_FORALL_SCALAR_TYPES_WITH_COMPLEX_AND_QINTS(DEFINE_CONSTANT)
 #undef DEFINE_CONSTANT
 
-inline size_t elementSize(ScalarType t) {
+constexpr size_t elementSize(ScalarType t) {
+  // The quantized enumerators are backed by a placeholder type, so the switch
+  // below would report an element size of 1 instead of the size the dtype used
+  // to have. Reject them here rather than hand back a plausible wrong answer.
+  TORCH_CHECK(
+      t != ScalarType::QInt8 && t != ScalarType::QUInt8 &&
+          t != ScalarType::QInt32 && t != ScalarType::QUInt4x2 &&
+          t != ScalarType::QUInt2x4,
+      "quantization is not supported in this build, no element size for ",
+      t);
+
 #define CASE_ELEMENTSIZE_CASE(ctype, name) \
   case ScalarType::name:                   \
     return sizeof(ctype);
@@ -56,7 +59,7 @@ inline size_t elementSize(ScalarType t) {
 #undef CASE_ELEMENTSIZE_CASE
 }
 
-inline ScalarType opaqueScalarType(ScalarType t) {
+constexpr ScalarType opaqueScalarType(ScalarType t) {
   auto esize = elementSize(t);
   ScalarType result;
   switch (esize) {
@@ -81,7 +84,7 @@ inline ScalarType opaqueScalarType(ScalarType t) {
   return result;
 }
 
-inline bool isIntegralType(ScalarType t, bool includeBool) {
+constexpr bool isIntegralType(ScalarType t, bool includeBool) {
   bool isIntegral =
       (t == ScalarType::Byte || t == ScalarType::Char || t == ScalarType::Int ||
        t == ScalarType::Long || t == ScalarType::Short ||
@@ -91,29 +94,29 @@ inline bool isIntegralType(ScalarType t, bool includeBool) {
   return isIntegral || (includeBool && t == ScalarType::Bool);
 }
 
-inline bool isFloat8Type(ScalarType t) {
+constexpr bool isFloat8Type(ScalarType t) {
   return t == ScalarType::Float8_e5m2 || t == ScalarType::Float8_e5m2fnuz ||
       t == ScalarType::Float8_e4m3fn || t == ScalarType::Float8_e4m3fnuz ||
       t == ScalarType::Float8_e8m0fnu || t == ScalarType::Float8_e5m3fnu;
 }
 
-inline bool isReducedFloatingType(ScalarType t) {
+constexpr bool isReducedFloatingType(ScalarType t) {
   return t == ScalarType::Half || t == ScalarType::BFloat16 ||
       isFloat8Type(t) || t == ScalarType::Float4_e2m1fn_x2;
 }
 
-inline bool isFloatingType(ScalarType t) {
+constexpr bool isFloatingType(ScalarType t) {
   return t == ScalarType::Double || t == ScalarType::Float ||
       isReducedFloatingType(t);
 }
 
-inline bool isComplexType(ScalarType t) {
+constexpr bool isComplexType(ScalarType t) {
   return (
       t == ScalarType::ComplexHalf || t == ScalarType::ComplexFloat ||
       t == ScalarType::ComplexDouble || t == ScalarType::BComplex32);
 }
 
-inline bool isBitsType(ScalarType t) {
+constexpr bool isBitsType(ScalarType t) {
   return t == ScalarType::Bits1x8 || t == ScalarType::Bits2x4 ||
       t == ScalarType::Bits4x2 || t == ScalarType::Bits8 ||
       t == ScalarType::Bits16;
@@ -145,20 +148,7 @@ constexpr bool isBarebonesUnsignedType(ScalarType t) {
       t == ScalarType::UInt32 || t == ScalarType::UInt64;
 }
 
-inline ScalarType toQIntType(ScalarType t) {
-  switch (t) {
-    case ScalarType::Byte:
-      return ScalarType::QUInt8;
-    case ScalarType::Char:
-      return ScalarType::QInt8;
-    case ScalarType::Int:
-      return ScalarType::QInt32;
-    default:
-      return t;
-  }
-}
-
-inline bool isSignedType(ScalarType t) {
+constexpr bool isSignedType(ScalarType t) {
 #define CASE_ISSIGNED(name)     \
   case ScalarType::name:        \
     return std::numeric_limits< \
@@ -237,11 +227,7 @@ inline bool isSignedType(ScalarType t) {
 #undef CASE_ISSIGNED
 }
 
-inline bool isUnderlying(ScalarType type, ScalarType qtype) {
-  return type == toUnderlying(qtype);
-}
-
-inline ScalarType toRealValueType(ScalarType t) {
+constexpr ScalarType toRealValueType(ScalarType t) {
   switch (t) {
     case ScalarType::ComplexHalf:
       return ScalarType::Half;
@@ -256,7 +242,7 @@ inline ScalarType toRealValueType(ScalarType t) {
   }
 }
 
-inline ScalarType toComplexType(ScalarType t) {
+constexpr ScalarType toComplexType(ScalarType t) {
   switch (t) {
     case ScalarType::BFloat16:
       return ScalarType::BComplex32;
@@ -281,7 +267,7 @@ inline ScalarType toComplexType(ScalarType t) {
 
 // see tensor_attributes.rst for detailed explanation and examples
 // of casting rules.
-inline bool canCast(const ScalarType from, const ScalarType to) {
+constexpr bool canCast(const ScalarType from, const ScalarType to) {
   // We disallow complex -> non complex, e.g., float_tensor *= complex is
   // disallowed.
   if (isComplexType(from) && !isComplexType(to)) {
@@ -321,6 +307,3 @@ C10_API std::string_view getScalarTypeAbbr(ScalarType scalarType);
 C10_API const std::unordered_map<std::string, ScalarType>& getStringToDtypeMap();
 
 } // namespace c10
-
-C10_DIAGNOSTIC_POP()
-C10_DIAGNOSTIC_POP()

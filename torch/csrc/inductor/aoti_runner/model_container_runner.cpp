@@ -1,4 +1,3 @@
-#if !defined(C10_MOBILE) && !defined(ANDROID)
 #include <ATen/DynamicLibrary.h>
 #include <ATen/record_function.h>
 #include <c10/util/ScopeExit.h>
@@ -8,23 +7,15 @@
 #include <torch/csrc/inductor/aoti_torch/tensor_converter.h>
 #include <torch/csrc/inductor/aoti_torch/utils.h>
 
-#include <c10/util/FileSystem.h>
+#include <filesystem>
 
 #include <exception>
 #include <utility>
 
 #include <c10/util/irange.h>
 #include <fcntl.h>
-#ifdef _WIN32
-#include <errno.h>
-#include <io.h>
-#include <sys/stat.h>
-#include <torch/headeronly/util/win32-headers.h>
-#include <functional> // std::function
-#else // !_WIN32
 #include <sys/mman.h>
 #include <unistd.h>
-#endif // _WIN32
 
 namespace torch::inductor {
 
@@ -244,7 +235,7 @@ consider rebuild your model with the latest AOTInductor.");
   size_t lastindex = model_so_path.find_last_of('.');
   std::string json_filename = model_so_path.substr(0, lastindex) + ".json";
 
-  if (c10::filesystem::exists(json_filename)) {
+  if (std::filesystem::exists(json_filename)) {
     proxy_executor_ = std::make_unique<torch::aot_inductor::OSSProxyExecutor>(
         json_filename, device_str);
     proxy_executor_handle_ =
@@ -632,50 +623,6 @@ void AOTIModelContainerRunner::update_constant_buffer_from_blob(
   AOTI_RUNTIME_ERROR_CODE_CHECK(
       get_constants_blob_size_func_(container_handle_, &weights_size));
 
-#ifdef _WIN32
-  // Proper Windows file mapping implementation
-
-  HANDLE hFile = CreateFileA(
-      weights_path.c_str(),
-      GENERIC_READ,
-      FILE_SHARE_READ,
-      NULL,
-      OPEN_EXISTING,
-      FILE_ATTRIBUTE_NORMAL,
-      NULL);
-
-  if (hFile == INVALID_HANDLE_VALUE) {
-    TORCH_CHECK(false, "Failed to open external weights file: ", weights_path);
-  }
-
-  // Get actual file size for validation
-  LARGE_INTEGER fileSize;
-  if (!GetFileSizeEx(hFile, &fileSize)) {
-    CloseHandle(hFile);
-    TORCH_CHECK(false, "Failed to get file size");
-  }
-
-  if (static_cast<uint64_t>(fileSize.QuadPart) < weights_size) {
-    CloseHandle(hFile);
-    TORCH_CHECK(false, "File size smaller than expected weights size");
-  }
-
-  HANDLE hMapping = CreateFileMapping(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
-  CloseHandle(hFile); // Close file handle, keep mapping handle
-
-  if (hMapping == NULL) {
-    TORCH_CHECK(false, "CreateFileMapping failed");
-  }
-  auto mapping_guard =
-      c10::make_scope_exit([hMapping]() { CloseHandle(hMapping); });
-
-  uint8_t* ptr = static_cast<uint8_t*>(
-      MapViewOfFile(hMapping, FILE_MAP_READ, 0, 0, weights_size));
-
-  TORCH_CHECK(ptr != NULL, "MapViewOfFile failed");
-  auto view_guard = c10::make_scope_exit([ptr]() { UnmapViewOfFile(ptr); });
-
-#else
   // Unix/Linux implementation
   int fd = open(weights_path.c_str(), O_RDONLY);
   TORCH_CHECK(fd >= 0, "Failed to open external weights file: " + weights_path);
@@ -687,7 +634,6 @@ void AOTIModelContainerRunner::update_constant_buffer_from_blob(
   TORCH_CHECK(ptr != MAP_FAILED, "mmap() failed");
   auto mmap_guard = c10::make_scope_exit(
       [ptr, weights_size]() { munmap(ptr, weights_size); });
-#endif
   call_model("update_constants_from_blob_func_", [&] {
     return update_constants_from_blob_func_(container_handle_, ptr);
   });
@@ -772,4 +718,3 @@ getAOTIModelRunnerRegistry() {
 }
 
 } // namespace torch::inductor
-#endif

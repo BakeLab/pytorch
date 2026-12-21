@@ -31,7 +31,6 @@ import shlex
 import shutil
 import signal
 import socket
-import stat
 import subprocess
 import sys
 import tempfile
@@ -65,10 +64,8 @@ import torch
 import torch.backends.cudnn
 import torch.backends.mkl
 import torch.backends.mps
-import torch.backends.xnnpack
 import torch.cuda
 from torch import Tensor
-from torch._C import ScriptDict, ScriptList  # type: ignore[attr-defined]
 from torch._utils_internal import get_writable_path
 from torch._logging.scribe import open_source_signpost
 from torch.nn import (
@@ -77,10 +74,6 @@ from torch.nn import (
     ParameterDict,
     ParameterList,
     Sequential,
-)
-from torch.onnx import (
-    register_custom_op_symbolic,
-    unregister_custom_op_symbolic,
 )
 from torch.testing import make_tensor
 from torch.testing._comparison import (
@@ -106,25 +99,13 @@ except ImportError:
 SEED = 1234
 MI450_ARCH = ("gfx1250",)
 MI350_ARCH = ("gfx950",)
-MI300_ARCH = ("gfx942",)
-MI200_ARCH = ("gfx90a",)
 NAVI_ARCH = (
-    "gfx1030",
-    "gfx1100",
-    "gfx1101",
-    "gfx1150",
     "gfx1151",
     "gfx1200",
     "gfx1201",
 )
-NAVI3_ARCH = ("gfx1100", "gfx1101")
-NAVI3_5_ARCH = ("gfx1150", "gfx1151")
+NAVI3_5_ARCH = ("gfx1151",)
 NAVI4_ARCH = ("gfx1200", "gfx1201")
-
-class ProfilingMode(Enum):
-    LEGACY = 1
-    SIMPLE = 2
-    PROFILING = 3
 
 class HardwareClassification(Enum):
     """Hardware classification metadata for test classes.
@@ -180,7 +161,6 @@ class HardwareClassification(Enum):
 
 # Set by parse_cmd_line_args() if called
 DISABLED_TESTS_FILE = ""
-GRAPH_EXECUTOR : ProfilingMode | None = None
 LOG_SUFFIX = ""
 PYTEST_SINGLE_TEST = ""
 REPEAT_COUNT = 0
@@ -188,7 +168,6 @@ RERUN_DISABLED_TESTS = False
 RUN_PARALLEL = 0
 SHOWLOCALS = False
 SLOW_TESTS_FILE = ""
-TEST_BAILOUTS = False
 TEST_DISCOVER = False
 TEST_IN_SUBPROCESS = False
 TEST_SAVE_TORCHCI_REPORTS = ""
@@ -266,14 +245,6 @@ def filter_by_hw_classification(
         print(" ".join(parts))
     return dropped
 
-
-def is_navi3_arch():
-    if torch.cuda.is_available():
-        prop = torch.cuda.get_device_properties(0)
-        gfx_arch = prop.gcnArchName.split(":")[0]
-        if gfx_arch in NAVI3_ARCH:
-            return True
-    return False
 
 def freeze_rng_state(*args, **kwargs):
     return torch.testing._utils.freeze_rng_state(*args, **kwargs)
@@ -407,8 +378,6 @@ log = logging.getLogger(__name__)
 torch.backends.disable_global_flags()
 
 FILE_SCHEMA = "file://"
-if sys.platform == 'win32':
-    FILE_SCHEMA = "file:///"
 
 # NB: This flag differs semantically from others in that setting the env var to any
 # non-empty value will cause it to be true:
@@ -553,7 +522,7 @@ if slow_tests_file:
 if os.getenv("DISABLED_TESTS_FILE", ""):
     disabled_tests_dict = maybe_load_json(os.getenv("DISABLED_TESTS_FILE", ""))
 
-NATIVE_DEVICES = ('cpu', 'cuda', 'xpu', 'meta', 'mps', 'mtia', torch._C._get_privateuse1_backend_name())
+NATIVE_DEVICES = ('cpu', 'cuda', 'xpu', 'meta', 'mps', torch._C._get_privateuse1_backend_name())
 
 # used for managing devices testing for torch profiler UTs
 # for now cpu, cuda and xpu are added for testing torch profiler UTs
@@ -1124,82 +1093,11 @@ class decorateIf(_TestParametrizer):
         yield (test_wrapper, test_name, {}, decorator_fn)
 
 
-def cppProfilingFlagsToProfilingMode():
-    old_prof_exec_state = torch._C._jit_set_profiling_executor(True)
-    old_prof_mode_state = torch._C._get_graph_executor_optimize(True)
-    torch._C._jit_set_profiling_executor(old_prof_exec_state)
-    torch._C._get_graph_executor_optimize(old_prof_mode_state)
-
-    if old_prof_exec_state:
-        if old_prof_mode_state:
-            return ProfilingMode.PROFILING
-        else:
-            return ProfilingMode.SIMPLE
-    else:
-        return ProfilingMode.LEGACY
-
-@contextmanager
-def enable_profiling_mode_for_profiling_tests():
-    old_prof_exec_state = False
-    old_prof_mode_state = False
-    if not GRAPH_EXECUTOR:
-        raise AssertionError("GRAPH_EXECUTOR must be set")
-    if GRAPH_EXECUTOR == ProfilingMode.PROFILING:
-        old_prof_exec_state = torch._C._jit_set_profiling_executor(True)
-        old_prof_mode_state = torch._C._get_graph_executor_optimize(True)
-    try:
-        yield
-    finally:
-        if GRAPH_EXECUTOR == ProfilingMode.PROFILING:
-            torch._C._jit_set_profiling_executor(old_prof_exec_state)
-            torch._C._get_graph_executor_optimize(old_prof_mode_state)
-
-@contextmanager
-def enable_profiling_mode():
-    old_prof_exec_state = torch._C._jit_set_profiling_executor(True)
-    old_prof_mode_state = torch._C._get_graph_executor_optimize(True)
-    try:
-        yield
-    finally:
-        torch._C._jit_set_profiling_executor(old_prof_exec_state)
-        torch._C._get_graph_executor_optimize(old_prof_mode_state)
-
-@contextmanager
-def num_profiled_runs(num_runs):
-    old_num_runs = torch._C._jit_set_num_profiled_runs(num_runs)
-    try:
-        yield
-    finally:
-        torch._C._jit_set_num_profiled_runs(old_num_runs)
-
-func_call = torch._C.ScriptFunction.__call__
-meth_call = torch._C.ScriptMethod.__call__
-
-def prof_callable(callable, *args, **kwargs):
-    if 'profile_and_replay' in kwargs:
-        del kwargs['profile_and_replay']
-        if not GRAPH_EXECUTOR:
-            raise AssertionError("GRAPH_EXECUTOR must be set")
-        if GRAPH_EXECUTOR == ProfilingMode.PROFILING:
-            with enable_profiling_mode_for_profiling_tests():
-                callable(*args, **kwargs)
-                return callable(*args, **kwargs)
-
-    return callable(*args, **kwargs)
-
 def raise_on_run_directly(file_to_call):
     raise RuntimeError("This test file is not meant to be run directly, "
                        f"use:\n\n\tpython {file_to_call} TESTNAME\n\n"
                        "instead.")
 
-def prof_func_call(*args, **kwargs):
-    return prof_callable(func_call, *args, **kwargs)
-
-def prof_meth_call(*args, **kwargs):
-    return prof_callable(meth_call, *args, **kwargs)
-
-torch._C.ScriptFunction.__call__ = prof_func_call  # type: ignore[method-assign]
-torch._C.ScriptMethod.__call__ = prof_meth_call  # type: ignore[method-assign]
 
 def _get_test_report_path():
     # allow users to override the test file location. We need this
@@ -1211,7 +1109,6 @@ def _get_test_report_path():
 
 def parse_cmd_line_args():
     global DISABLED_TESTS_FILE
-    global GRAPH_EXECUTOR
     global LOG_SUFFIX
     global PYTEST_SINGLE_TEST
     global REPEAT_COUNT
@@ -1219,7 +1116,6 @@ def parse_cmd_line_args():
     global RUN_PARALLEL
     global SHOWLOCALS
     global SLOW_TESTS_FILE
-    global TEST_BAILOUTS
     global TEST_DISCOVER
     global TEST_IN_SUBPROCESS
     global TEST_SAVE_TORCHCI_REPORTS
@@ -1233,9 +1129,7 @@ def parse_cmd_line_args():
     parser.add_argument('--subprocess', action='store_true',
                         help='whether to run each test in a subprocess')
     parser.add_argument('--accept', action='store_true')
-    parser.add_argument('--jit-executor', '--jit_executor', type=str)
     parser.add_argument('--repeat', type=int, default=1)
-    parser.add_argument('--test-bailouts', '--test_bailouts', action='store_true')
     parser.add_argument('--use-pytest', action='store_true')
     parser.add_argument('--save-xml', nargs='?', type=str,
                         const=_get_test_report_path(),
@@ -1261,15 +1155,6 @@ def parse_cmd_line_args():
         help_thread.join()
 
     args, remaining = parser.parse_known_args()
-    if args.jit_executor == 'legacy':
-        GRAPH_EXECUTOR = ProfilingMode.LEGACY
-    elif args.jit_executor == 'profiling':
-        GRAPH_EXECUTOR = ProfilingMode.PROFILING
-    elif args.jit_executor == 'simple':
-        GRAPH_EXECUTOR = ProfilingMode.SIMPLE
-    else:
-        # infer flags based on the default settings
-        GRAPH_EXECUTOR = cppProfilingFlagsToProfilingMode()
 
     RERUN_DISABLED_TESTS = args.rerun_disabled_tests
 
@@ -1277,7 +1162,6 @@ def parse_cmd_line_args():
     DISABLED_TESTS_FILE = args.import_disabled_tests
     LOG_SUFFIX = args.log_suffix
     RUN_PARALLEL = args.run_parallel
-    TEST_BAILOUTS = args.test_bailouts
     USE_PYTEST = args.use_pytest
     PYTEST_SINGLE_TEST = args.pytest_single_test
     TEST_DISCOVER = args.discover_tests
@@ -1770,56 +1654,24 @@ def run_tests(argv=None):
 
 
 IS_LINUX = sys.platform == "linux"
-IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
-IS_PPC = platform.machine() == "ppc64le"
 IS_X86 = platform.machine() in ('x86_64', 'i386')
 IS_ARM64 = platform.machine() in ('arm64', 'aarch64', 'ARM64')
-IS_S390X = platform.machine() == "s390x"
 IS_AVX512_VNNI_SUPPORTED = torch.cpu.get_capabilities().get("avx512_vnni", False)
 IS_CPU_EXT_SVE_SUPPORTED = torch.cpu.get_capabilities().get("sve", False)
 IS_CPU_CAPABILITY_SVE = torch._C._get_cpu_capability() in ("SVE128", "SVE256")
 IS_CPU_CAPABILITY_SVE256 = torch._C._get_cpu_capability() == "SVE256"
 IS_CPU_CAPABILITY_ZVECTOR = torch._C._get_cpu_capability() == "Z VECTOR"
 
-if IS_WINDOWS:
-    @contextmanager
-    def TemporaryFileName(*args, **kwargs):
-        # Ideally we would like to not have to manually delete the file, but NamedTemporaryFile
-        # opens the file, and it cannot be opened multiple times in Windows. To support Windows,
-        # close the file after creation and try to remove it manually
-        if 'delete' in kwargs:
-            if kwargs['delete'] is not False:
-                raise UserWarning("only TemporaryFileName with delete=False is supported on Windows.")
-        else:
-            kwargs['delete'] = False
-        f = tempfile.NamedTemporaryFile(*args, **kwargs)  # noqa:SIM115
-        try:
-            f.close()
-            yield f.name
-        finally:
-            os.unlink(f.name)
-else:
-    @contextmanager  # noqa: T484
-    def TemporaryFileName(*args, **kwargs):
-        with tempfile.NamedTemporaryFile(*args, **kwargs) as f:
-            yield f.name
+@contextmanager  # noqa: T484
+def TemporaryFileName(*args, **kwargs):
+    with tempfile.NamedTemporaryFile(*args, **kwargs) as f:
+        yield f.name
 
-if IS_WINDOWS:
-    @contextmanager
-    def TemporaryDirectoryName(suffix=None):
-        # On Windows the directory created by TemporaryDirectory is likely to be removed prematurely,
-        # so we first create the directory using mkdtemp and then remove it manually
-        try:
-            dir_name = tempfile.mkdtemp(suffix=suffix)
-            yield dir_name
-        finally:
-            shutil.rmtree(dir_name)
-else:
-    @contextmanager  # noqa: T484
-    def TemporaryDirectoryName(suffix=None):
-        with tempfile.TemporaryDirectory(suffix=suffix) as d:
-            yield d
+@contextmanager  # noqa: T484
+def TemporaryDirectoryName(suffix=None):
+    with tempfile.TemporaryDirectory(suffix=suffix) as d:
+        yield d
 
 
 def make_lazy_class(cls):
@@ -1866,8 +1718,8 @@ TEST_NUMPY = _check_module_exists('numpy')
 TEST_FAIRSEQ = _check_module_exists('fairseq')
 TEST_SCIPY = _check_module_exists('scipy')
 TEST_MKL = torch.backends.mkl.is_available()
-TEST_ONEDNN = torch.backends.mkldnn.enabled and torch.backends.mkldnn.is_available()
-TEST_ACL = torch.backends.mkldnn.is_available() and torch.ops.mkldnn._is_mkldnn_acl_supported()
+TEST_ONEDNN = False
+TEST_ACL = False
 TEST_MPS = torch.backends.mps.is_available()
 MACOS_VERSION = float('.'.join(platform.mac_ver()[0].split('.')[:2]) or -1)
 
@@ -1995,10 +1847,6 @@ TEST_WITH_ROCM: bool = TestEnvironment.def_flag(
     "TEST_WITH_ROCM",
     env_var="PYTORCH_TEST_WITH_ROCM",
     implied_by_fn=lambda: torch.version.hip is not None,
-)
-TEST_WITH_MTIA: bool = TestEnvironment.def_flag(
-    "TEST_WITH_MTIA",
-    env_var="PYTORCH_TEST_WITH_MTIA",
 )
 
 # TODO: Remove PYTORCH_MIOPEN_SUGGEST_NHWC once ROCm officially supports NHWC in MIOpen
@@ -2255,15 +2103,16 @@ def xfailIfTorchDynamo(func):
 
 
 def xfailIfPy312Plus(func):
-    return unittest.expectedFailure(func) if sys.version_info >= (3, 12) else func
+    # The minimum supported Python is 3.13, so this always applies.
+    return unittest.expectedFailure(func)
 
 
 def xfailIfPy314Plus(func):
-    return unittest.expectedFailure(func) if sys.version_info >= (3, 14) else func
+    return unittest.expectedFailure(func)
 
 
 def xfailIfPy313AndEarlier(func):
-    return unittest.expectedFailure(func) if sys.version_info < (3, 14) else func
+    return func
 
 
 def xfailIfLinux(func):
@@ -2271,7 +2120,7 @@ def xfailIfLinux(func):
 
 
 def xfailIfWindows(func):
-    return unittest.expectedFailure(func) if IS_WINDOWS else func
+    return func
 
 
 def xfailIfROCm(func):
@@ -2495,32 +2344,6 @@ def markDynamoStrictTest(cls_or_func=None, nopython=False):
 def skipRocmIfTorchInductor(msg="test doesn't currently work with torchinductor on the ROCm stack"):
     return skipIfTorchInductor(msg=msg, condition=TEST_WITH_ROCM and TEST_WITH_TORCHINDUCTOR)
 
-def skipIfLegacyJitExecutor(msg="test doesn't currently work with legacy JIT executor"):
-    def decorator(fn):
-        if not isinstance(fn, type):
-            @wraps(fn)
-            def wrapper(*args, **kwargs):
-                if not GRAPH_EXECUTOR:
-                    raise AssertionError("GRAPH_EXECUTOR must be set")
-                if GRAPH_EXECUTOR == ProfilingMode.LEGACY:
-                    raise unittest.SkipTest(msg)
-                else:
-                    fn(*args, **kwargs)
-            add_skip_condition(wrapper, lambda cls: GRAPH_EXECUTOR == ProfilingMode.LEGACY if GRAPH_EXECUTOR else None, msg)
-            return wrapper
-
-        if not isinstance(fn, type):
-            raise AssertionError(f"expected fn to be a type, got {type(fn)}")
-        if GRAPH_EXECUTOR == ProfilingMode.LEGACY:
-            fn.__unittest_skip__ = True  # type: ignore[attr-defined]
-            fn.__unittest_skip_why__ = msg  # type: ignore[attr-defined]
-
-        return fn
-
-
-    return decorator
-
-
 def make_dynamo_test(
     fn: Callable[..., Any] | None = None
 ) -> Callable[..., Any]:
@@ -2614,13 +2437,6 @@ def has_corresponding_torch_dtype(np_dtype):
         return False
 
 
-if IS_WINDOWS:
-    # Size of `np.intc` is platform defined.
-    # It is returned by functions like `bitwise_not`.
-    # On Windows `int` is 32-bit
-    # https://docs.microsoft.com/en-us/cpp/cpp/data-type-ranges?view=msvc-160
-    numpy_to_torch_dtype_dict[np.intc] = torch.int
-
 # Dict of torch dtype -> NumPy dtype
 torch_to_numpy_dtype_dict = {value : key for (key, value) in numpy_to_torch_dtype_dict.items()}
 torch_to_numpy_dtype_dict.update({
@@ -2710,9 +2526,6 @@ def runOnRocmArch(arch: tuple[str, ...]):
             return fn(self, *args, **kwargs)
         return wrap_fn
     return dec_fn
-
-def xfailIfS390X(func):
-    return unittest.expectedFailure(func) if IS_S390X else func
 
 def xfailIf(condition):
     def wrapper(func):
@@ -2851,12 +2664,12 @@ def skipIfNotMiopenSuggestNHWC(fn):
     )(fn)
 
 def skipIfWindows(func=None, *, msg="test doesn't currently work on the Windows stack"):
-    decorator = _static_skip_if(lambda: IS_WINDOWS, f"skipIfWindows: {msg}")
+    decorator = _static_skip_if(lambda: False, f"skipIfWindows: {msg}")
     return decorator(func) if func is not None else decorator
 
 def skipIfWindowsXPU(func=None, *, msg="test doesn't currently work on the Windows stack"):
     decorator = lazy_skip_if(
-        lambda: IS_WINDOWS and torch.xpu.is_available(), f"skipIfWindowsXPU: {msg}"
+        lambda: False, f"skipIfWindowsXPU: {msg}"
     )
     return decorator(func) if func is not None else decorator
 
@@ -3097,12 +2910,6 @@ def _test_function(fn, device):
     def run_test_function(self):
         return fn(self, device)
     return run_test_function
-
-def skipIfNoXNNPACK(fn):
-    return _static_skip_if(
-        lambda: not torch.backends.xnnpack.enabled,  # type: ignore[attr-defined]
-        "XNNPACK must be enabled for these tests. Please build with USE_XNNPACK=1.",
-    )(fn)
 
 def skipIfNoLapack(fn):
     return _static_skip_if(lambda: not torch._C.has_lapack, "PyTorch compiled without Lapack")(fn)
@@ -3726,8 +3533,6 @@ def check_if_enable(test: unittest.TestCase):
                 platform_to_conditional: dict = {
                     "mac": IS_MACOS,
                     "macos": IS_MACOS,
-                    "win": IS_WINDOWS,
-                    "windows": IS_WINDOWS,
                     "linux": IS_LINUX,
                     "rocm": TEST_WITH_ROCM,
                     "xpu": TEST_XPU,
@@ -4069,13 +3874,7 @@ class TypedStoragePair(TensorLikePair):
     def _to_tensor(self, typed_storage):
         return torch.tensor(
             typed_storage._untyped_storage,
-            dtype={
-                torch.quint8: torch.uint8,
-                torch.quint4x2: torch.uint8,
-                torch.quint2x4: torch.uint8,
-                torch.qint32: torch.int32,
-                torch.qint8: torch.int8
-            }.get(typed_storage.dtype, typed_storage.dtype),
+            dtype=typed_storage.dtype,
             device=typed_storage.device,
         )
 
@@ -4232,13 +4031,12 @@ class TestCase(expecttest.TestCase):
             # Wraps the tested method if we should do CUDA memory check.
             if TEST_CUDA_MEM_LEAK_CHECK:
                 self._do_cuda_memory_leak_check &= getattr(test_method, '_do_cuda_memory_leak_check', True)
-                # FIXME: figure out the flaky -1024 anti-leaks on windows. See #8044
-                if self._do_cuda_memory_leak_check and not IS_WINDOWS:
+                if self._do_cuda_memory_leak_check:
                     self.wrap_with_cuda_policy(method_name, self.assertLeaksNoCudaTensors)
 
             # Wraps the tested method if we should enforce non default CUDA stream.
             self._do_cuda_non_default_stream &= getattr(test_method, '_do_cuda_non_default_stream', True)
-            if self._do_cuda_non_default_stream and not IS_WINDOWS:
+            if self._do_cuda_non_default_stream:
                 self.wrap_with_cuda_policy(method_name, self.enforceNonDefaultStream)
 
             if self._ignore_not_implemented_error:
@@ -5423,10 +5221,9 @@ class TestCase(expecttest.TestCase):
                 Sequential,
                 ModuleList,
                 ParameterList,
-                ScriptList,
                 torch.utils.data.dataset.Subset,
             ),
-            mapping_types=(Mapping, ModuleDict, ParameterDict, ScriptDict),
+            mapping_types=(Mapping, ModuleDict, ParameterDict),
             rtol=rtol,
             rtol_override=self.rel_tol,
             atol=atol,
@@ -5600,7 +5397,7 @@ class TestCase(expecttest.TestCase):
         # class, so we place the expect directory where the test script
         # lives, NOT where test/common_utils.py lives.  This doesn't matter in
         # PyTorch where all test scripts are in the same directory as
-        # test/common_utils.py, but it matters in onnx-pytorch
+        # test/common_utils.py.
         module_id = self.__class__.__module__
         munged_id = remove_prefix(self.id(), module_id + ".")
         test_file = os.path.realpath(sys.modules[module_id].__file__)  # type: ignore[type-var]
@@ -5618,10 +5415,7 @@ class TestCase(expecttest.TestCase):
         def accept_output(update_type):
             print(f"Accepting {update_type} for {munged_id}{subname_output}:\n\n{s}")
             with open(expected_file, 'w') as f:
-                # Adjust for producer_version, leave s unmodified
-                s_tag = re.sub(r'(producer_version): "[0-9.]*"',
-                               r'\1: "CURRENT_VERSION"', s)
-                f.write(s_tag)
+                f.write(s)
 
         try:
             with open(expected_file) as f:
@@ -5637,16 +5431,6 @@ class TestCase(expecttest.TestCase):
                       "No expect file exists; to accept the current output, run:\n"
                       f"python {__main__.__file__} {munged_id} --accept") from None
 
-        # a hack for JIT tests
-        if IS_WINDOWS:
-            expected = re.sub(r'CppOp\[(.+?)\]', 'CppOp[]', expected)
-            s = re.sub(r'CppOp\[(.+?)\]', 'CppOp[]', s)
-
-        # Adjust for producer_version
-        expected = expected.replace(
-            'producer_version: "CURRENT_VERSION"',
-            f'producer_version: "{torch.onnx.producer_version}"'
-        )
         if expecttest.ACCEPT:
             if expected != s:
                 return accept_output("updated output")
@@ -5691,19 +5475,6 @@ class TestCase(expecttest.TestCase):
 
         msg = self._formatMessage(msg, standardMsg)
         raise self.failureException(msg)
-
-    def assertAtenOp(self, onnx_model, operator, overload_name=""):
-        all_aten_nodes = [p for p in onnx_model.graph.node
-                          if p.op_type == "ATen" and p.domain == "org.pytorch.aten"]
-        self.assertTrue(all_aten_nodes)
-
-        for op in all_aten_nodes:
-            attrs = {attr.name: attr.s.decode() for attr in op.attribute}
-            if attrs.get("operator") == operator:
-                break
-
-        self.assertEqual(attrs["operator"], operator)  # type: ignore[possibly-undefined]
-        self.assertEqual(attrs.get("overload_name", ""), overload_name)
 
     def check_nondeterministic_alert(self, fn, caller_name, should_alert=True):
         '''Checks that an operation produces a nondeterministic alert when
@@ -6724,15 +6495,6 @@ def clone_input_helper(input):
 
     return input
 
-@contextmanager
-def custom_op(opname, symbolic_fn, opset_version):
-    """Context manager/decorator to test ONNX export with custom operator"""
-    try:
-        register_custom_op_symbolic(opname, symbolic_fn, opset_version)
-        yield
-    finally:
-        unregister_custom_op_symbolic(opname, opset_version)
-
 
 def outs_and_grads(fn, graph_inps, inps):
     outs = fn(*graph_inps)
@@ -7038,15 +6800,6 @@ def check_leaked_tensors(limit=1, matched_type=torch.Tensor):
         gc.set_debug(0)
 
 
-def _win_rmtree_onerror(func, path, exc_info):
-    # Retry after clearing the read-only attribute (WinError 5); ignore
-    # anything else so cleanup stays best-effort.
-    try:
-        os.chmod(path, stat.S_IWRITE)
-        func(path)
-    except OSError:
-        pass
-
 
 def remove_cpp_extensions_build_root():
     """
@@ -7054,10 +6807,7 @@ def remove_cpp_extensions_build_root():
     """
     default_build_root = cpp_extension.get_default_build_root()
     if os.path.exists(default_build_root):
-        if IS_WINDOWS:
-            shutil.rmtree(default_build_root, onerror=_win_rmtree_onerror)
-        else:
-            shutil.rmtree(default_build_root, ignore_errors=True)
+        shutil.rmtree(default_build_root, ignore_errors=True)
 
 
 def install_cpp_extension(extension_root):
@@ -7094,10 +6844,6 @@ def scoped_load_inline(func):
     @wraps(func)
     def wrapper(*args, **kwargs):
         def load_inline(*args, **kwargs):
-            if IS_WINDOWS:
-                # TODO(xmfan): even using TemporaryDirectoryName will result in permission error
-                return cpp_extension.load_inline(*args, **kwargs)
-
             if "build_directory" in kwargs:
                 raise AssertionError("build_directory should not be specified when using scoped_load_inline")
             with TemporaryDirectoryName() as temp_dir_name:

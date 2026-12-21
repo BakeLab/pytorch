@@ -9,10 +9,6 @@
 #include <ATen/WrapDimUtils.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_cufft_clear_plan_cache_native.h>
 #include <ATen/ops/_cufft_get_plan_cache_max_size_native.h>
 #include <ATen/ops/_cufft_get_plan_cache_size_native.h>
@@ -58,9 +54,9 @@
 #include <ATen/ops/view_as_complex.h>
 #include <ATen/ops/view_as_real.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 #include <algorithm>
+#include <numeric>
 
 namespace at::native {
 
@@ -70,7 +66,6 @@ namespace {
 // * Integers are promoted to the default floating type
 // * If require_complex=True, all types are promoted to complex
 // * float16/bfloat16 on XPU: promoted to float32 (no native XPU FFT kernel)
-// * bfloat16 on MTIA: promoted to float32; float16 is passed through
 // * float16 on CUDA: passed through; cuFFT handles natively (SM53+, pow2)
 // * bfloat16 on CUDA: passed through; cuFFT handles natively (SM80+, pow2)
 //   or falls back to float32 promotion for older hardware
@@ -85,16 +80,16 @@ ScalarType promote_type_fft(ScalarType type, bool require_complex, Device device
   }
 
   const bool maybe_support_half = (
-    // CUDA, XPU and MTIA support half precision, but since meta tensors don't
+    // CUDA and XPU support half precision, but since meta tensors don't
     // have a device we err on the side of accepting it
-    device.is_cuda() || device.is_meta() || device.is_xpu() || device.is_mtia()
+    device.is_cuda() || device.is_meta() || device.is_xpu()
   );
   if (maybe_support_half) {
-    // XPU and MTIA have no native bfloat16 FFT kernel; promote to float32.
+    // XPU has no native bfloat16 FFT kernel; promote to float32.
     // ROCm (hipFFT) has no native bfloat16 FFT kernel; promote to float32.
     // On CUDA, cuFFT handles them natively (see CuFFTPlanCache.h for constraints),
     // so we leave them unchanged here and let the cuFFT planner decide.
-    if (type == kBFloat16 && (device.is_xpu() || device.is_mtia())) {
+    if (type == kBFloat16 && device.is_xpu()) {
       type = kFloat;
     }
     // ROCm/hipFFT does not support bfloat16; promote to float32
@@ -315,8 +310,8 @@ ShapeAndDims canonicalize_fft_shape_and_dim_args(
 
     // Check dims are unique
     DimVector copy = ret.dim;
-    std::sort(copy.begin(), copy.end());
-    auto duplicate = std::adjacent_find(copy.begin(), copy.end());
+    std::ranges::sort(copy);
+    auto duplicate = std::ranges::adjacent_find(copy);
     TORCH_CHECK(duplicate == copy.end(), "FFT dims must be unique");
   }
 
@@ -332,7 +327,7 @@ ShapeAndDims canonicalize_fft_shape_and_dim_args(
     // If shape is given, dims defaults to the last shape.size() dimensions
     if (!dim) {
       ret.dim.resize(transform_ndim);
-      std::iota(ret.dim.begin(), ret.dim.end(), input_dim - transform_ndim);
+      std::ranges::iota(ret.dim, input_dim - transform_ndim);
     }
 
     // Translate shape of -1 to the default length
@@ -344,9 +339,9 @@ ShapeAndDims canonicalize_fft_shape_and_dim_args(
   } else if (!dim) {
     // No shape, no dim
     ret.dim.resize(input_dim);
-    std::iota(ret.dim.begin(), ret.dim.end(), int64_t{0});
+    std::ranges::iota(ret.dim, int64_t{0});
     ret.shape.resize(input_dim);
-    std::copy(input_sizes.begin(), input_sizes.end(), ret.shape.begin());
+    std::ranges::copy(input_sizes, ret.shape.begin());
   } else {
     // No shape, has dim
     ret.shape.resize(ret.dim.size());
@@ -665,64 +660,64 @@ Tensor& fft_ihfftn_symint_out(
 
 Tensor fft_fft2_symint(const Tensor& self, at::OptionalSymIntArrayRef s,
                 IntArrayRef dim, std::optional<std::string_view> norm) {
-  return native::fft_fftn_symint(self, s, dim, std::move(norm));
+  return native::fft_fftn_symint(self, s, dim, norm);
 }
 
 Tensor& fft_fft2_symint_out(const Tensor& self, at::OptionalSymIntArrayRef s,
                      IntArrayRef dim, std::optional<std::string_view> norm, Tensor& out) {
-  return native::fft_fftn_symint_out(self, s, dim, std::move(norm), out);
+  return native::fft_fftn_symint_out(self, s, dim, norm, out);
 }
 
 Tensor fft_ifft2_symint(const Tensor& self, at::OptionalSymIntArrayRef s,
                 IntArrayRef dim, std::optional<std::string_view> norm) {
-  return native::fft_ifftn_symint(self, s, dim, std::move(norm));
+  return native::fft_ifftn_symint(self, s, dim, norm);
 }
 
 Tensor& fft_ifft2_symint_out(const Tensor& self, at::OptionalSymIntArrayRef s,
                       IntArrayRef dim, std::optional<std::string_view> norm, Tensor& out) {
-  return native::fft_ifftn_symint_out(self, s, dim, std::move(norm), out);
+  return native::fft_ifftn_symint_out(self, s, dim, norm, out);
 }
 
 Tensor fft_rfft2_symint(const Tensor& self, at::OptionalSymIntArrayRef s,
                 IntArrayRef dim, std::optional<std::string_view> norm) {
-  return native::fft_rfftn_symint(self, s, dim, std::move(norm));
+  return native::fft_rfftn_symint(self, s, dim, norm);
 }
 
 Tensor& fft_rfft2_symint_out(const Tensor& self, at::OptionalSymIntArrayRef s,
                       IntArrayRef dim, std::optional<std::string_view> norm, Tensor& out) {
-  return native::fft_rfftn_symint_out(self, s, dim, std::move(norm), out);
+  return native::fft_rfftn_symint_out(self, s, dim, norm, out);
 }
 
 Tensor fft_irfft2_symint(const Tensor& self, at::OptionalSymIntArrayRef s,
                   IntArrayRef dim, std::optional<std::string_view> norm) {
-  return native::fft_irfftn_symint(self, s, dim, std::move(norm));
+  return native::fft_irfftn_symint(self, s, dim, norm);
 }
 
 Tensor& fft_irfft2_symint_out(const Tensor& self, at::OptionalSymIntArrayRef s,
                        IntArrayRef dim, std::optional<std::string_view> norm, Tensor& out) {
-  return native::fft_irfftn_symint_out(self, s, dim, std::move(norm), out);
+  return native::fft_irfftn_symint_out(self, s, dim, norm, out);
 }
 
 Tensor& fft_hfft2_symint_out(
     const Tensor& self, at::OptionalSymIntArrayRef s, IntArrayRef dim,
     std::optional<std::string_view> norm, Tensor& out) {
-  return native::fft_hfftn_symint_out(self, s, dim, std::move(norm), out);
+  return native::fft_hfftn_symint_out(self, s, dim, norm, out);
 }
 
 Tensor fft_hfft2_symint(const Tensor& self, at::OptionalSymIntArrayRef s,
                  IntArrayRef dim, std::optional<std::string_view> norm) {
-  return native::fft_hfftn_symint(self, s, dim, std::move(norm));
+  return native::fft_hfftn_symint(self, s, dim, norm);
 }
 
 Tensor& fft_ihfft2_symint_out(
     const Tensor& self, at::OptionalSymIntArrayRef s, IntArrayRef dim,
     std::optional<std::string_view> norm, Tensor& out) {
-  return native::fft_ihfftn_symint_out(self, s, dim, std::move(norm), out);
+  return native::fft_ihfftn_symint_out(self, s, dim, norm, out);
 }
 
 Tensor fft_ihfft2_symint(const Tensor& self, at::OptionalSymIntArrayRef s,
                   IntArrayRef dim, std::optional<std::string_view> norm) {
-  return native::fft_ihfftn_symint(self, s, dim, std::move(norm));
+  return native::fft_ihfftn_symint(self, s, dim, norm);
 }
 
 Tensor& fft_fftfreq_out(int64_t n, double d, Tensor& out) {
@@ -781,7 +776,7 @@ static DimVector default_alldims(const Tensor& self, at::OptionalIntArrayRef dim
     }
   } else {
     dim.resize(self.dim());
-    std::iota(dim.begin(), dim.end(), 0);
+    std::ranges::iota(dim, 0);
   }
   return dim;
 }
@@ -1242,9 +1237,9 @@ void _fft_fill_with_conjugate_symmetry_(const Tensor& input, IntArrayRef dim_) {
 
   // Small dimensions may be treated as batch dims since they don't get mirrored
   dim.erase(
-      std::remove_if(dim.begin(), dim.end(), [&](int64_t dim) {
+      std::ranges::remove_if(dim, [&](int64_t dim) {
         return (input_sizes[dim] <= 2);
-      }),
+      }).begin(),
       dim.end());
 
   // Use TensorIterator to coalesce batch dimensions
@@ -1261,8 +1256,8 @@ void _fft_fill_with_conjugate_symmetry_(const Tensor& input, IntArrayRef dim_) {
   const auto ndim = static_cast<int64_t>(iter_strides.size() + dim.size());
   DimVector in_strides(ndim), signal_half_sizes(ndim);
   // Take coalesced batch dimensions from TensorIterator
-  std::copy(iter_strides.begin(), iter_strides.end(), in_strides.begin());
-  std::copy(iter_sizes.begin(), iter_sizes.end(), signal_half_sizes.begin());
+  std::ranges::copy(iter_strides, in_strides.begin());
+  std::ranges::copy(iter_sizes, signal_half_sizes.begin());
 
   // Take transformed dimensions directly from the input
   const auto element_size = iter.element_size(0);
@@ -1284,8 +1279,8 @@ void _fft_fill_with_conjugate_symmetry_(const Tensor& input, IntArrayRef dim_) {
 
   // Reorder dimensions by stride to maximize data locality
   DimVector dim_permute(ndim);
-  std::iota(dim_permute.begin(), dim_permute.end(), 0);
-  std::sort(dim_permute.begin(), dim_permute.end(),
+  std::ranges::iota(dim_permute, 0);
+  std::ranges::sort(dim_permute,
       [&](auto dim1, auto dim2) {
         return in_strides[dim1] < in_strides[dim2];
       });

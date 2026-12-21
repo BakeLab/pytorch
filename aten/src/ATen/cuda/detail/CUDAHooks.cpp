@@ -1,7 +1,6 @@
 #include <ATen/cuda/detail/CUDAHooks.h>
 
 #include <ATen/cuda/CUDAGeneratorImpl.h>
-#include <ATen/Context.h>
 #include <ATen/DynamicLibrary.h>
 #include <ATen/cuda/CUDAConfig.h>
 #include <ATen/cuda/CUDADevice.h>
@@ -19,10 +18,6 @@
 #include <cudnn_frontend.h>
 #endif
 
-#if AT_MAGMA_ENABLED()
-#include <magma_v2.h>
-#endif
-
 #if defined(USE_ROCM)
 #include <miopen/version.h>
 #include <hipblaslt/hipblaslt-version.h>
@@ -36,6 +31,7 @@
 #include <sstream>
 #include <cstddef>
 #include <memory>
+#include <string_view>
 
 namespace c10::cuda::_internal {
 void setHasPrimaryContext(bool (*func)(DeviceIndex));
@@ -45,12 +41,6 @@ namespace at::cuda::detail {
 
 const at::cuda::NVRTC& nvrtc();
 DeviceIndex current_device();
-
-static void (*magma_init_fn)() = nullptr;
-
-void set_magma_init_fn(void (*fn)()) {
-  magma_init_fn = fn;
-}
 
 namespace {
 bool _hasPrimaryContext(DeviceIndex device_index) {
@@ -85,11 +75,6 @@ void CUDAHooks::init() const {
   const auto num_devices = c10::cuda::device_count_ensure_non_zero();
   c10::cuda::CUDACachingAllocator::init(num_devices);
   at::cuda::detail::init_p2p_access_cache(num_devices);
-
-#if AT_MAGMA_ENABLED()
-  TORCH_INTERNAL_ASSERT(magma_init_fn != nullptr, "Cannot initialize magma, init routine not set");
-  magma_init_fn();
-#endif
 }
 
 const Generator& CUDAHooks::getDefaultGenerator(DeviceIndex device_index) const {
@@ -139,14 +124,6 @@ bool CUDAHooks::isPinnedPtr(const void* data) const {
 
 bool CUDAHooks::hasCUDA() const {
   return at::cuda::is_available();
-}
-
-bool CUDAHooks::hasMAGMA() const {
-#if AT_MAGMA_ENABLED()
-  return true;
-#else
-  return false;
-#endif
 }
 
 bool CUDAHooks::hasCuDNN() const {
@@ -212,9 +189,7 @@ static std::pair<std::unique_ptr<at::DynamicLibrary>, at::cuda::NVRTC*> load_nvr
 }
 #else
 static std::pair<std::unique_ptr<at::DynamicLibrary>, at::cuda::NVRTC*> load_nvrtc() {
-#if defined(_WIN32)
-  std::string libcaffe2_nvrtc = "caffe2_nvrtc.dll";
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
   std::string libcaffe2_nvrtc = "libcaffe2_nvrtc.dylib";
 #else
   std::string libcaffe2_nvrtc = "libcaffe2_nvrtc.so";
@@ -243,13 +218,6 @@ DeviceIndex current_device() {
     return device;
   }
   return -1;
-}
-
-/**
- * DEPRECATED: use getCurrentDevice() instead
- */
-DeviceIndex CUDAHooks::current_device() const {
-  return at::cuda::detail::current_device();
 }
 
 bool CUDAHooks::hasPrimaryContext(DeviceIndex device_index) const {
@@ -287,16 +255,7 @@ bool CUDAHooks::supportsDilatedConvolutionWithCuDNN() const {
 
 bool CUDAHooks::supportsDepthwiseConvolutionWithCuDNN() const {
 #if AT_CUDNN_ENABLED()
-  if (!hasCUDA()) {
-    return false;
-  }
-  cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
-  // Check for Volta cores
-  if (prop->major >= 7) {
-    return true;
-  } else {
-    return false;
-  }
+  return hasCUDA();
 #else
   return false;
 #endif
@@ -320,7 +279,7 @@ bool CUDAHooks::supportsBFloat16ConvolutionWithCuDNNv8() const {
 }
 
 bool CUDAHooks::supportsBFloat16RNNWithCuDNN() const {
-#if AT_CUDNN_ENABLED() && (CUDNN_VERSION >= 91300)
+#if AT_CUDNN_ENABLED()
   if (!hasCUDA()) {
     return false;
   }
@@ -410,15 +369,7 @@ std::string CUDAHooks::showConfig() const {
 
   auto printCudaStyleVersion = [&](size_t v) {
 #ifdef USE_ROCM
-    // HIP_VERSION value format was changed after ROCm v4.2 to include the patch number
-    if(v < 500) {
-      // If major=xx, minor=yy then format -> xxyy
-      oss << (v / 100) << '.' << (v % 10);
-    }
-    else {
-      // If major=xx, minor=yy & patch=zzzzz then format -> xxyyzzzzz
-      oss << (v / 10000000) << '.' << (v / 100000 % 100) << '.' << (v % 100000);
-    }
+    oss << (v / 10000000) << '.' << (v / 100000 % 100) << '.' << (v % 100000);
 #else
     oss << (v / 1000) << '.' << (v / 10 % 100);
     if (v % 10 != 0) {
@@ -477,10 +428,6 @@ std::string CUDAHooks::showConfig() const {
   oss << "  - MIOpen " << MIOPEN_VERSION_MAJOR << '.' << MIOPEN_VERSION_MINOR << '.' << MIOPEN_VERSION_PATCH << '\n';
 #endif
 
-#if AT_MAGMA_ENABLED()
-  oss << "  - Magma " << MAGMA_VERSION_MAJOR << '.' << MAGMA_VERSION_MINOR << '.' << MAGMA_VERSION_MICRO << '\n';
-#endif
-
   return std::move(oss).str();
 }
 
@@ -509,13 +456,6 @@ void CUDAHooks::cuFFTClearPlanCache(DeviceIndex device_index) const {
   at::native::detail::cufft_clear_plan_cache_impl(device_index);
 }
 
-/**
- * DEPRECATED: use deviceCount() instead
- */
-int CUDAHooks::getNumGPUs() const {
-  return at::cuda::device_count();
-}
-
 DeviceIndex CUDAHooks::deviceCount() const {
   return at::cuda::device_count();
 }
@@ -526,59 +466,25 @@ DeviceIndex CUDAHooks::getCurrentDevice() const {
 
 #ifdef USE_ROCM
 bool CUDAHooks::isGPUArch(const std::vector<std::string>& archs, DeviceIndex device_index) const {
-  hipDeviceProp_t* prop;
-  if (device_index == -1){
-      prop = at::cuda::getCurrentDeviceProperties();
-  } else {
-      prop = at::cuda::getDeviceProperties(device_index);
-  }
-
-  std::string device_arch = prop->gcnArchName;
-  for (std::string arch : archs) {
-      size_t substring = device_arch.find(arch);
-      if (substring != std::string::npos) {
-          return true;
-      }
+  const auto* prop = device_index == -1
+      ? at::cuda::getCurrentDeviceProperties()
+      : at::cuda::getDeviceProperties(device_index);
+  const std::string_view device_arch = prop->gcnArchName;
+  for (const auto& arch : archs) {
+    if (device_arch.find(arch) != std::string_view::npos) {
+      return true;
+    }
   }
   return false;
 }
 
 const std::vector<std::string>& CUDAHooks::getHipblasltPreferredArchs() const {
-  static const std::vector<std::string> archs = {
-    "gfx90a", "gfx942",
-#if ROCM_VERSION >= 60400
-    "gfx1200", "gfx1201",
-#endif
-#if ROCM_VERSION >= 70000
-    "gfx950",
-#endif
-#if ROCM_VERSION >= 71300
-    "gfx1100", "gfx1101", "gfx1151",
-#endif
-#if ROCM_VERSION >= 100300
-    "gfx1170", "gfx1171",
-#endif
-    // TheRock can provide a newer runtime than the ROCm headers used to build
-    // PyTorch, so gfx1250 support cannot depend on the compile-time version.
-    "gfx1250",
-  };
+  static const std::vector<std::string> archs = {"gfx1201"};
   return archs;
 }
 
 const std::vector<std::string>& CUDAHooks::getHipblasltSupportedArchs() const {
-  static const std::vector<std::string> archs = {
-    "gfx90a", "gfx942",
-#if ROCM_VERSION >= 60300
-    "gfx1100", "gfx1101", "gfx1103", "gfx1200", "gfx1201", "gfx908",
-#endif
-#if ROCM_VERSION >= 70000
-    "gfx950", "gfx1150", "gfx1151",
-#endif
-#if ROCM_VERSION >= 100300
-    "gfx1170", "gfx1171",
-#endif
-    "gfx1250",
-  };
+  static const std::vector<std::string> archs = {"gfx1201"};
   return archs;
 }
 #endif

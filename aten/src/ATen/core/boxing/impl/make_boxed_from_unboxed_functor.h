@@ -2,10 +2,11 @@
 
 #include <ATen/core/IListRef.h>
 #include <ATen/core/boxing/OperatorKernel.h>
+#include <ATen/core/functional.h>
 #include <ATen/core/ivalue.h>
 #include <ATen/core/stack.h>
-#include <c10/util/Metaprogramming.h>
-#include <c10/util/TypeList.h>
+#include <torch/headeronly/util/Metaprogramming.h>
+#include <torch/headeronly/util/TypeList.h>
 #include <c10/util/intrusive_ptr.h>
 
 #include <utility>
@@ -115,6 +116,9 @@ using supported_primitive_arg_types = guts::typelist::typelist<
 template <class T, bool AllowDeprecatedTypes, class Enable = void>
 struct assert_is_valid_input_type {
   assert_is_valid_input_type() {
+    // Both branches are intentionally empty: the construct documents that each
+    // case is already valid, so there is nothing to differentiate.
+    // NOLINTNEXTLINE(bugprone-branch-clone)
     if constexpr (guts::typelist::contains<supported_primitive_arg_types, T>::
                       value) {
       /* everything is ok, this is a primitive type */
@@ -261,6 +265,9 @@ struct assert_is_valid_input_type<
 template <class T, bool AllowDeprecatedTypes, class Enable = void>
 struct assert_is_valid_output_type {
   assert_is_valid_output_type() {
+    // Both branches are intentionally empty: the construct documents that each
+    // case is already valid, so there is nothing to differentiate.
+    // NOLINTNEXTLINE(bugprone-branch-clone)
     if constexpr (guts::typelist::contains<supported_primitive_arg_types, T>::
                       value) {
       /* everything is ok, this is a primitive type */
@@ -448,14 +455,7 @@ template <bool AllowDeprecatedTypes>
 struct ivalue_to_arg<c10::SymIntArrayRef, AllowDeprecatedTypes> final {
   static std::vector<c10::SymInt> call(IValue& v) {
     if (v.isIntList()) {
-      std::vector<c10::SymInt> r;
-      auto src = v.toIntList();
-      r.reserve(src.size());
-      std::transform(
-          src.begin(), src.end(), std::back_inserter(r), [](int64_t i) {
-            return c10::SymInt(i);
-          });
-      return r;
+      return c10::fmap(v.toIntList(), [](int64_t i) { return c10::SymInt(i); });
     } else {
       return ivalue_to_arg<std::vector<c10::SymInt>, AllowDeprecatedTypes>::
           call(v);
@@ -467,14 +467,8 @@ struct ivalue_to_arg<c10::OptionalArray<c10::SymInt>, AllowDeprecatedTypes>
     final {
   static OptionalArray<c10::SymInt> call(IValue& v) {
     if (v.isIntList()) {
-      std::vector<c10::SymInt> r;
-      auto src = v.toIntList();
-      r.reserve(src.size());
-      std::transform(
-          src.begin(), src.end(), std::back_inserter(r), [](int64_t i) {
-            return c10::SymInt(i);
-          });
-      return OptionalArray<c10::SymInt>(std::move(r));
+      return OptionalArray<c10::SymInt>(
+          c10::fmap(v.toIntList(), [](int64_t i) { return c10::SymInt(i); }));
     } else {
       return std::move(v).to<OptionalArray<c10::SymInt>>();
     }
@@ -680,6 +674,9 @@ struct push_outputs final {
   // OutputType&& here to avoid one extra call to the move constructor in this
   // case. This is still not a universal reference though because OutputType is
   // an explicitly specified class template parameter.
+  // Forwarded below; the check does not recognise std::forward on an
+  // explicitly specified class template parameter as a move.
+  // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
   static void call(OutputType&& output, Stack* stack) {
     torch::jit::push(
         *stack,
@@ -707,6 +704,8 @@ struct push_outputs<std::tuple<OutputTypes...>, AllowDeprecatedTypes> final {
  private:
   template <size_t... indices>
   static void call_(
+      // Its elements are forwarded one by one below, not the tuple itself.
+      // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
       std::tuple<OutputTypes...>&& output,
       Stack* stack,
       std::index_sequence<indices...> /*unused*/) {

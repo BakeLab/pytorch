@@ -1,14 +1,7 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/Dispatch.h>
-#include <ATen/SparseCsrTensorImpl.h>
-#include <ATen/Tensor.h>
 #include <ATen/mkl/Sparse.h>
-#include <ATen/native/LinearAlgebraUtils.h>
-#include <ATen/SparseCsrTensorUtils.h>
 #include <ATen/native/mkl/SparseBlasImpl.h>
 
-#include <c10/core/ScalarType.h>
-#include <c10/util/MaybeOwned.h>
 
 #if AT_USE_MKL_SPARSE()
 #include <ATen/mkl/SparseBlas.h>
@@ -16,13 +9,7 @@
 #include <ATen/mkl/Utils.h>
 #endif
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
-#include <ATen/ops/cat.h>
 #include <ATen/ops/sparse_coo_tensor.h>
-#endif
 
 namespace at::native::sparse::impl::mkl {
 

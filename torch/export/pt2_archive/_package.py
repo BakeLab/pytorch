@@ -8,7 +8,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from typing import Any, IO, TYPE_CHECKING, TypeAlias
-from typing_extensions import TypeIs
+from typing import TypeIs
 
 import torch
 import torch.utils._pytree as pytree
@@ -46,7 +46,6 @@ from torch.export.pt2_archive.constants import (
     CONSTANTS_CONFIG_FILENAME_FORMAT,
     CONSTANTS_DIR,
     CUSTOM_OBJ_FILENAME_PREFIX,
-    EXECUTORCH_DIR,
     EXTRA_DIR,
     MODELS_DIR,
     MODELS_FILENAME_FORMAT,
@@ -499,7 +498,7 @@ def _package_constants(
             else:
                 raw_constants[constant_fqn] = (constant, TensorProperties(constant))
 
-        elif isinstance(constant, torch._C.ScriptObject) or is_custom_class_obj(
+        elif isinstance(constant, torch.ScriptObject) or is_custom_class_obj(
             constant
         ):
             custom_objects.append((constant_fqn, constant))
@@ -544,7 +543,7 @@ def _package_constants(
     # pickle. Distinct filename prefixes act as the format discriminator
     # for the reader.
     for constant_fqn, constant in custom_objects:
-        if isinstance(constant, torch._C.ScriptObject):
+        if isinstance(constant, torch.ScriptObject):
             path_name = f"{CUSTOM_OBJ_FILENAME_PREFIX}{custom_obj_idx}"
             obj_bytes = torch._C._pickle_save(constant)
             custom_obj_idx += 1
@@ -635,16 +634,6 @@ def _package_extra_files(
         archive_writer.write_string(f"{EXTRA_DIR}{extra_file_name}", content)
 
 
-def _package_executorch_files(
-    archive_writer: PT2ArchiveWriter, executorch_files: dict[str, bytes] | None
-) -> None:
-    if executorch_files is None:
-        return
-
-    for file_name, content in executorch_files.items():
-        archive_writer.write_bytes(f"{EXECUTORCH_DIR}{file_name}", content)
-
-
 def package_pt2(
     f: FileLike,
     *,
@@ -653,7 +642,6 @@ def package_pt2(
     extra_files: dict[str, Any] | None = None,
     opset_version: dict[str, int] | None = None,
     pickle_protocol: int = DEFAULT_PICKLE_PROTOCOL,
-    executorch_files: dict[str, bytes] | None = None,
 ) -> FileLike:
     r"""
     Saves the artifacts to a PT2Archive format. The artifact can then be loaded
@@ -683,9 +671,6 @@ def package_pt2(
          to the version of this opset
 
         pickle_protocol: can be specified to override the default protocol
-
-        executorch_files (Optional[dict[str, bytes]]): Optional executorch
-         artifacts to save.
 
     """
     if exported_programs is None and aoti_files is None and extra_files is None:
@@ -720,7 +705,6 @@ def package_pt2(
             pickle_protocol=pickle_protocol,
         )
         _package_extra_files(archive_writer, extra_files)
-        _package_executorch_files(archive_writer, executorch_files)
 
     if isinstance(f, (io.IOBase, IO)):
         f.seek(0)

@@ -42,7 +42,7 @@ jobs:
         with:
           python-version: "3.12"
           activate-environment: true
-          enable-cache: true
+          enable-cache: false
 
       - name: Checkout test-infra
         timeout-minutes: 5
@@ -115,12 +115,3 @@ jobs:
         shell: bash
         run: echo "::warning title=LLM TD::retrieval produced no results; TD runs without the LLM heuristic"
 
-      - name: Upload results
-        timeout-minutes: 5
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ steps.run_retriever.outcome == 'success' }}
-        with:
-          name: llm_results
-          retention-days: 1
-          if-no-files-found: warn
-          path: ${{ runner.temp }}/llm/mappings.zip

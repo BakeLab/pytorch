@@ -17,20 +17,13 @@
 #include <c10/util/Exception.h>
 #include <iostream>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
-#include <ATen/ops/_aminmax_native.h>
 #include <ATen/ops/_assert_async_native.h>
 #include <ATen/ops/_assert_scalar_native.h>
 #include <ATen/ops/_functional_assert_async_native.h>
 #include <ATen/ops/_functional_assert_scalar_native.h>
-#include <ATen/ops/_make_per_tensor_quantized_tensor.h>
 #include <ATen/ops/_print_native.h>
 #include <ATen/ops/_unique.h>
 #include <ATen/ops/allclose_native.h>
-#include <ATen/ops/aminmax.h>
 #include <ATen/ops/cat.h>
 #include <ATen/ops/clamp.h>
 #include <ATen/ops/clamp_max.h>
@@ -74,7 +67,6 @@
 #include <ATen/ops/zeros_like.h>
 
 #include <utility>
-#endif
 
 namespace at::meta {
 
@@ -512,14 +504,9 @@ Tensor isreal(const Tensor& self) {
   return at::imag(self) == 0;
 }
 
-#if !defined(C10_MOBILE)
 #define _AT_DISPATCH_INF_TYPES(TYPE, NAME, ...) \
   AT_DISPATCH_FLOATING_TYPES_AND3(              \
       kHalf, kBFloat16, kFloat8_e5m2, TYPE, NAME, __VA_ARGS__)
-#else
-#define _AT_DISPATCH_INF_TYPES(TYPE, NAME, ...) \
-  AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, TYPE, NAME, __VA_ARGS__)
-#endif
 
 // Float8_e5m2 is the only fp8 dtype with an infinity encoding. Listed one dtype
 // at a time so that a newly added fp8 dtype has to make a decision here instead
@@ -870,48 +857,6 @@ TORCH_IMPL_FUNC(min_out)
  const Tensor& values,
  const Tensor& indices) {
   minmax_out_impl(self, dim, keepdim, values, indices, min_stub);
-}
-
-std::tuple<Tensor, Tensor> qmax(const Tensor& self, int64_t dim, bool keepdim) {
-  TORCH_CHECK(
-      self.qscheme() == at::kPerTensorAffine,
-      "Max operator for quantized tensors only works for per tensor quantized tensors. "
-      "Please open an issue on https://github.com/pytorch/pytorch/issues if you need per channel quantized tensor support.");
-  Tensor max_indices = at::empty({0}, self.options().dtype(kLong));
-  Tensor max =
-      at::empty({0}, self.options().dtype(toUnderlying(self.scalar_type())));
-  at::max_outf(self.int_repr(), dim, keepdim, max, max_indices);
-  // TODO: qscheme
-  return std::tuple<Tensor, Tensor>(
-      at::_make_per_tensor_quantized_tensor(
-          max, self.q_scale(), self.q_zero_point()),
-      max_indices);
-}
-
-std::tuple<Tensor, Tensor> qmin(const Tensor& self, int64_t dim, bool keepdim) {
-  TORCH_CHECK(
-      self.qscheme() == at::kPerTensorAffine,
-      "Min operator for quantized tensors only works for per tensor quantized tensors. "
-      "Please open an issue on https://github.com/pytorch/pytorch/issues if you need per channel quantized tensor support.");
-  Tensor min_indices = at::empty({0}, self.options().dtype(kLong));
-  Tensor min =
-      at::empty({0}, self.options().dtype(toUnderlying(self.scalar_type())));
-  at::min_outf(self.int_repr(), dim, keepdim, min, min_indices);
-  return std::tuple<Tensor, Tensor>(
-      at::_make_per_tensor_quantized_tensor(
-          min, self.q_scale(), self.q_zero_point()),
-      min_indices);
-}
-
-// DEPRECATED: Use at::aminmax instead
-std::tuple<Tensor, Tensor> _aminmax(
-    const Tensor& self,
-    int64_t dim,
-    bool keepdim) {
-  TORCH_WARN_ONCE(
-      "_aminmax is deprecated as of PyTorch 1.11 and will be removed in a future release. Use aminmax instead."
-      " This warning will only appear once per process.");
-  return at::aminmax(self, dim, keepdim);
 }
 
 TORCH_IMPL_FUNC(clamp_out)

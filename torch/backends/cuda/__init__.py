@@ -1,7 +1,6 @@
 # mypy: allow-untyped-defs
 import contextlib
 from typing import Any
-from typing_extensions import deprecated
 
 import torch
 
@@ -36,7 +35,6 @@ __all__ = [
     "can_use_flash_attention",
     "can_use_efficient_attention",
     "can_use_cudnn_attention",
-    "sdp_kernel",
 ]
 
 
@@ -217,7 +215,6 @@ class cuBLASModule:
 _LinalgBackends = {
     "default": torch._C._LinalgBackend.Default,
     "cusolver": torch._C._LinalgBackend.Cusolver,
-    "magma": torch._C._LinalgBackend.Magma,
 }
 _LinalgBackends_str = ", ".join(_LinalgBackends.keys())
 
@@ -226,18 +223,15 @@ def preferred_linalg_library(
     backend: None | str | torch._C._LinalgBackend = None,
 ) -> torch._C._LinalgBackend:
     r"""
-    Override the heuristic PyTorch uses to choose between cuSOLVER and MAGMA for CUDA linear algebra operations.
+    Override the heuristic PyTorch uses to choose a library for CUDA linear algebra operations.
 
     .. warning:: This flag is experimental and subject to change.
 
-    When PyTorch runs a CUDA linear algebra operation it often uses the cuSOLVER or MAGMA libraries,
-    and if both are available it decides which to use with a heuristic.
-    This flag (a :class:`str`) allows overriding those heuristics.
+    When PyTorch runs a CUDA linear algebra operation it decides between cuSOLVER and cuBLAS
+    with a heuristic. This flag (a :class:`str`) allows overriding those heuristics.
 
     * If `"cusolver"` is set then cuSOLVER will be used wherever possible.
-    * If `"magma"` is set then MAGMA will be used wherever possible.
-    * If `"default"` (the default) is set then heuristics will be used to pick between
-      cuSOLVER and MAGMA if both are available.
+    * If `"default"` (the default) is set then heuristics will be used to pick the library.
     * When no input is given, this function returns the currently preferred library.
     * User may use the environment variable TORCH_LINALG_PREFER_CUSOLVER=1 to set the preferred library to cuSOLVER
       globally.
@@ -671,47 +665,6 @@ def enable_cudnn_sdp(enabled: bool):
     Enables or disables cuDNN scaled dot product attention.
     """
     torch._C._set_sdp_use_cudnn(enabled)
-
-
-@contextlib.contextmanager
-@deprecated(
-    (
-        "`torch.backends.cuda.sdp_kernel()` is deprecated. "
-        "In the future, this context manager will be removed. "
-        "Please see `torch.nn.attention.sdpa_kernel()` for the new context manager, "
-        "with updated signature."
-    ),
-    category=FutureWarning,
-)
-def sdp_kernel(
-    enable_flash: bool = True,
-    enable_math: bool = True,
-    enable_mem_efficient: bool = True,
-    enable_cudnn: bool = True,
-):
-    r"""
-    .. warning:: This flag is beta and subject to change.
-
-    This context manager can be used to temporarily enable or disable any of the three backends for scaled dot product attention.
-    Upon exiting the context manager, the previous state of the flags will be restored.
-    """
-    from torch.nn.attention import sdpa_kernel
-
-    backend_list = []
-    if enable_flash:
-        backend_list.append(SDPBackend.FLASH_ATTENTION)
-    if enable_mem_efficient:
-        backend_list.append(SDPBackend.EFFICIENT_ATTENTION)
-    if enable_math:
-        backend_list.append(SDPBackend.MATH)
-    if enable_cudnn:
-        backend_list.append(SDPBackend.CUDNN_ATTENTION)
-
-    with sdpa_kernel(backend_list) as context:
-        try:
-            yield context
-        finally:
-            pass
 
 
 cufft_plan_cache = cuFFTPlanCacheManager()

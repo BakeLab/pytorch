@@ -5,29 +5,13 @@ if(TARGET torch::cudart)
   return()
 endif()
 
-# sccache is only supported in CMake master and not in the newest official
-# release (3.11.3) yet. Hence we need our own Modules_CUDA_fix to enable sccache.
-list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_LIST_DIR}/../Modules_CUDA_fix)
-
-# We don't want to statically link cudart, because we rely on it's dynamic linkage in
-# python (follow along torch/cuda/__init__.py and usage of cudaGetErrorName).
-# Technically, we can link cudart here statically, and link libtorch_python.so
-# to a dynamic libcudart.so, but that's just wasteful.
-# However, on Windows, if this one gets switched off, the error "cuda: unknown error"
-# will be raised when running the following code:
-# >>> import torch
-# >>> torch.cuda.is_available()
-# >>> torch.cuda.current_device()
-# More details can be found in the following links.
-# https://github.com/pytorch/pytorch/issues/20635
-# https://github.com/pytorch/pytorch/issues/17108
-if(NOT MSVC)
-  set(CUDA_USE_STATIC_CUDA_RUNTIME OFF CACHE INTERNAL "")
+# Find CUDA. CUDA_HOME is the historical PyTorch spelling of the install
+# location; CMake's own module only looks at CUDAToolkit_ROOT and CUDA_PATH.
+if(NOT CUDAToolkit_ROOT AND DEFINED ENV{CUDA_HOME})
+  set(CUDAToolkit_ROOT "$ENV{CUDA_HOME}")
 endif()
-
-# Find CUDA.
-find_package(CUDA)
-if(NOT CUDA_FOUND)
+find_package(CUDAToolkit)
+if(NOT CUDAToolkit_FOUND)
   # If user explicitly set USE_CUDA=1, error out instead of falling back
   if(_USE_CUDA_EXPLICITLY_SET AND USE_CUDA)
     message(FATAL_ERROR
@@ -45,85 +29,72 @@ if(NOT CUDA_FOUND)
   return()
 endif()
 
-# Enable CUDA language support
-set(CUDAToolkit_ROOT "${CUDA_TOOLKIT_ROOT_DIR}")
+# The Find modules for the CUDA satellite libraries and cmake/External/nccl.cmake
+# take the toolkit root as a hint; FindCUDAToolkit does not define it. Likewise
+# CUDA_VERSION, the major.minor spelling that ATen/BuildInfo.h and the vendored
+# cutlass builds read.
+get_filename_component(CUDA_TOOLKIT_ROOT_DIR "${CUDAToolkit_BIN_DIR}" DIRECTORY)
+set(CUDA_VERSION "${CUDAToolkit_VERSION_MAJOR}.${CUDAToolkit_VERSION_MINOR}")
+# nccl.cmake passes this to NCCL's makefile as NVCC=; an empty value there
+# overrides NCCL's own default instead of falling back to it. It can already be
+# set from the environment (see cmake/EnvVarForwarding.cmake).
+if(NOT CUDA_NVCC_EXECUTABLE)
+  set(CUDA_NVCC_EXECUTABLE "${CUDAToolkit_NVCC_EXECUTABLE}")
+endif()
+
+# enable_language(CUDA) below fills CMAKE_CUDA_ARCHITECTURES in with the
+# compiler default, so whether the user asked for one has to be answered first.
+if(DEFINED CMAKE_CUDA_ARCHITECTURES)
+  message(WARNING
+          "pytorch is not compatible with `CMAKE_CUDA_ARCHITECTURES` and will ignore its value. "
+          "Please configure `TORCH_CUDA_ARCH_LIST` instead.")
+endif()
+
+# Enable CUDA language support. The compiler search only looks at CUDACXX and
+# PATH, so hand it the nvcc that the toolkit search above settled on.
+if(NOT CMAKE_CUDA_COMPILER)
+  set(CMAKE_CUDA_COMPILER "${CUDAToolkit_NVCC_EXECUTABLE}")
+endif()
 # Pass clang as host compiler, which according to the docs
 # Must be done before CUDA language is enabled, see
 # https://cmake.org/cmake/help/v3.15/variable/CMAKE_CUDA_HOST_COMPILER.html
-if("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
+if("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang" AND NOT CMAKE_CUDA_HOST_COMPILER)
   set(CMAKE_CUDA_HOST_COMPILER "${CMAKE_CXX_COMPILER}")
 endif()
 enable_language(CUDA)
-if("X${CMAKE_CUDA_STANDARD}" STREQUAL "X" )
-  set(CMAKE_CUDA_STANDARD ${CMAKE_CXX_STANDARD})
-endif()
+# Device code is C++23. nvcc rejects -std=c++26 outright, so this is as far as
+# device code can follow the host.
+set(CMAKE_CUDA_STANDARD 23)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 
-find_package(CUDAToolkit REQUIRED)
+# nvcc's EDG frontend has not implemented P1787R6, but libstdc++ 16 uses it
+# for the C++23 basic_string::substr() && overloads. Preload <string> with those
+# overloads hidden, then restore C++23 mode for the rest of each CUDA source.
+set(PYTORCH_CUDA_HOST_COMPILER_COMPAT
+    "${PROJECT_SOURCE_DIR}/cmake/cuda_host_compiler_compat.h")
+# nvcc cannot lower libstdc++ 16's _Float32/_Float64 overloads. Undefine their
+# feature macros before nvcc's implicit includes; retain Float128 for <format>.
+set(PYTORCH_CUDA_HOST_COMPILER_COMPAT_FLAGS
+    "--pre-include=${PYTORCH_CUDA_HOST_COMPILER_COMPAT}")
+foreach(_type FLOAT32 FLOAT64)
+  string(APPEND PYTORCH_CUDA_HOST_COMPILER_COMPAT_FLAGS
+         " -U__STDCPP_${_type}_T__")
+endforeach()
+string(APPEND CMAKE_CUDA_FLAGS
+       " ${PYTORCH_CUDA_HOST_COMPILER_COMPAT_FLAGS}")
+
 
 if(NOT CMAKE_CUDA_COMPILER_VERSION VERSION_EQUAL CUDAToolkit_VERSION)
   message(FATAL_ERROR "Found two conflicting CUDA versions:\n"
-                      "V${CMAKE_CUDA_COMPILER_VERSION} in '${CUDA_INCLUDE_DIRS}' and\n"
+                      "V${CMAKE_CUDA_COMPILER_VERSION} from ${CMAKE_CUDA_COMPILER} and\n"
                       "V${CUDAToolkit_VERSION} in '${CUDAToolkit_INCLUDE_DIRS}'")
 endif()
 
-message(STATUS "PyTorch: CUDA detected: " ${CUDA_VERSION})
-message(STATUS "PyTorch: CUDA nvcc is: " ${CUDA_NVCC_EXECUTABLE})
+message(STATUS "PyTorch: CUDA detected: " ${CUDAToolkit_VERSION})
+message(STATUS "PyTorch: CUDA nvcc is: " ${CUDAToolkit_NVCC_EXECUTABLE})
 message(STATUS "PyTorch: CUDA toolkit directory: " ${CUDA_TOOLKIT_ROOT_DIR})
-if(CUDA_VERSION VERSION_LESS 12.6)
-  message(FATAL_ERROR "PyTorch requires CUDA 12.6 or above.")
-endif()
-
-if(CUDA_FOUND)
-  # Sometimes, we may mismatch nvcc with the CUDA headers we are
-  # compiling with, e.g., if a ccache nvcc is fed to us by CUDA_NVCC_EXECUTABLE
-  # but the PATH is not consistent with CUDA_HOME.  It's better safe
-  # than sorry: make sure everything is consistent.
-  if(MSVC AND CMAKE_GENERATOR MATCHES "Visual Studio")
-    # When using Visual Studio, it attempts to lock the whole binary dir when
-    # `try_run` is called, which will cause the build to fail.
-    string(RANDOM BUILD_SUFFIX)
-    set(PROJECT_RANDOM_BINARY_DIR "${PROJECT_BINARY_DIR}/${BUILD_SUFFIX}")
-  else()
-    set(PROJECT_RANDOM_BINARY_DIR "${PROJECT_BINARY_DIR}")
-  endif()
-  set(file "${PROJECT_BINARY_DIR}/detect_cuda_version.cc")
-  file(WRITE ${file} ""
-    "#include <cuda.h>\n"
-    "#include <cstdio>\n"
-    "int main() {\n"
-    "  printf(\"%d.%d\", CUDA_VERSION / 1000, (CUDA_VERSION / 10) % 100);\n"
-    "  return 0;\n"
-    "}\n"
-    )
-  if(NOT CMAKE_CROSSCOMPILING)
-    try_run(run_result compile_result ${PROJECT_RANDOM_BINARY_DIR} ${file}
-      CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${CUDA_INCLUDE_DIRS}"
-      LINK_LIBRARIES ${CUDA_LIBRARIES}
-      RUN_OUTPUT_VARIABLE cuda_version_from_header
-      COMPILE_OUTPUT_VARIABLE output_var
-      )
-    if(NOT compile_result)
-      message(FATAL_ERROR "PyTorch: Couldn't determine version from header: " ${output_var})
-    endif()
-    message(STATUS "PyTorch: Header version is: " ${cuda_version_from_header})
-    if(NOT cuda_version_from_header STREQUAL ${CUDA_VERSION_STRING})
-      # Force CUDA to be processed for again next time
-      # TODO: I'm not sure if this counts as an implementation detail of
-      # FindCUDA
-      set(cuda_version_from_findcuda ${CUDA_VERSION_STRING})
-      unset(CUDA_TOOLKIT_ROOT_DIR_INTERNAL CACHE)
-      # Not strictly necessary, but for good luck.
-      unset(CUDA_VERSION CACHE)
-      # Error out
-      message(FATAL_ERROR "FindCUDA says CUDA version is ${cuda_version_from_findcuda} (usually determined by nvcc), "
-        "but the CUDA headers say the version is ${cuda_version_from_header}.  This often occurs "
-        "when you set both CUDA_HOME and CUDA_NVCC_EXECUTABLE to "
-        "non-standard locations, without also setting PATH to point to the correct nvcc.  "
-        "Perhaps, try re-running this command again with PATH=${CUDA_TOOLKIT_ROOT_DIR}/bin:$PATH.  "
-        "See above log messages for more diagnostics, and see https://github.com/pytorch/pytorch/issues/8092 for more details.")
-    endif()
-  endif()
+if(CUDAToolkit_VERSION VERSION_LESS 13.4)
+  message(FATAL_ERROR "PyTorch requires CUDA 13.4 or above.")
 endif()
 
 # ---[ CUDA libraries wrapper
@@ -137,10 +108,6 @@ if(CUDA_NVRTC_LIB AND NOT CUDA_NVRTC_SHORTHASH)
 endif()
 
 # Create new style imported libraries.
-# Several of these libraries have a hardcoded path if CAFFE2_STATIC_LINK_CUDA
-# is set. This path is where sane CUDA installations have their static
-# libraries installed. This flag should only be used for binary builds, so
-# end-users should never have this flag set.
 
 # cuda
 add_library(caffe2::cuda INTERFACE IMPORTED)
@@ -150,32 +117,16 @@ set_property(
 
 # cudart
 add_library(torch::cudart INTERFACE IMPORTED)
-if(CAFFE2_STATIC_LINK_CUDA)
-    set_property(
-        TARGET torch::cudart PROPERTY INTERFACE_LINK_LIBRARIES
-        CUDA::cudart_static)
-else()
-    set_property(
-        TARGET torch::cudart PROPERTY INTERFACE_LINK_LIBRARIES
-        CUDA::cudart)
-endif()
+set_property(
+    TARGET torch::cudart PROPERTY INTERFACE_LINK_LIBRARIES
+    CUDA::cudart)
 
 
 # cublas
 add_library(caffe2::cublas INTERFACE IMPORTED)
-if(CAFFE2_STATIC_LINK_CUDA AND NOT WIN32)
-    set_property(
-        TARGET caffe2::cublas PROPERTY INTERFACE_LINK_LIBRARIES
-        # NOTE: cublas is always linked dynamically
-        CUDA::cublas CUDA::cublasLt)
-    set_property(
-        TARGET caffe2::cublas APPEND PROPERTY INTERFACE_LINK_LIBRARIES
-        CUDA::cudart_static rt)
-else()
-    set_property(
-        TARGET caffe2::cublas PROPERTY INTERFACE_LINK_LIBRARIES
-        CUDA::cublas CUDA::cublasLt)
-endif()
+set_property(
+    TARGET caffe2::cublas PROPERTY INTERFACE_LINK_LIBRARIES
+    CUDA::cublas CUDA::cublasLt)
 
 # cudnn interface
 # static linking is handled by USE_STATIC_CUDNN environment variable
@@ -200,9 +151,9 @@ if(CAFFE2_USE_CUDNN)
 
   add_library(torch::cudnn INTERFACE IMPORTED)
   target_include_directories(torch::cudnn INTERFACE ${CUDNN_INCLUDE_PATH})
-  if(CUDNN_STATIC AND NOT WIN32)
+  if(CUDNN_STATIC)
     target_link_options(torch::cudnn INTERFACE
-        "-Wl,--exclude-libs,libcudnn_static.a")
+        "LINKER:--exclude-libs,libcudnn_static.a")
   else()
     target_link_libraries(torch::cudnn INTERFACE ${CUDNN_LIBRARY_PATH})
   endif()
@@ -245,47 +196,11 @@ endif()
 # cufile
 if(CAFFE2_USE_CUFILE)
   add_library(torch::cufile INTERFACE IMPORTED)
-  if(CAFFE2_STATIC_LINK_CUDA AND NOT WIN32)
-      set_property(
-          TARGET torch::cufile PROPERTY INTERFACE_LINK_LIBRARIES
-          CUDA::cuFile_static)
-  else()
-      set_property(
-          TARGET torch::cufile PROPERTY INTERFACE_LINK_LIBRARIES
-          CUDA::cuFile)
-  endif()
+  set_property(
+      TARGET torch::cufile PROPERTY INTERFACE_LINK_LIBRARIES
+      CUDA::cuFile)
 else()
   message(STATUS "USE_CUFILE is set to 0. Compiling without cuFile support")
-endif()
-
-# curand
-add_library(caffe2::curand INTERFACE IMPORTED)
-if(CAFFE2_STATIC_LINK_CUDA AND NOT WIN32)
-    set_property(
-        TARGET caffe2::curand PROPERTY INTERFACE_LINK_LIBRARIES
-        CUDA::curand_static)
-else()
-    set_property(
-        TARGET caffe2::curand PROPERTY INTERFACE_LINK_LIBRARIES
-        CUDA::curand)
-endif()
-
-# cufft
-add_library(caffe2::cufft INTERFACE IMPORTED)
-if(CAFFE2_STATIC_LINK_CUDA AND NOT WIN32)
-    if(CUDA_VERSION VERSION_LESS_EQUAL 12.9)
-      set_property(
-          TARGET caffe2::cufft PROPERTY INTERFACE_LINK_LIBRARIES
-          CUDA::cufft_static_nocallback)
-    else()
-      set_property(
-          TARGET caffe2::cufft PROPERTY INTERFACE_LINK_LIBRARIES
-          CUDA::cufft_static)
-    endif()
-else()
-    set_property(
-        TARGET caffe2::cufft PROPERTY INTERFACE_LINK_LIBRARIES
-        CUDA::cufft)
 endif()
 
 # nvrtc
@@ -302,76 +217,21 @@ set_property(
     TARGET caffe2::nvrtc PROPERTY INTERFACE_LINK_LIBRARIES
     CUDA::nvrtc caffe2::cuda)
 
-# Add onnx namespace definition to nvcc
-if(ONNX_NAMESPACE)
-  list(APPEND CUDA_NVCC_FLAGS "-DONNX_NAMESPACE=${ONNX_NAMESPACE}")
-else()
-  list(APPEND CUDA_NVCC_FLAGS "-DONNX_NAMESPACE=onnx_c2")
-endif()
-
-# Don't activate VC env again for Ninja generators with MSVC on Windows if CUDAHOSTCXX is not defined
-# by adding --use-local-env.
-if(MSVC AND CMAKE_GENERATOR STREQUAL "Ninja" AND NOT DEFINED ENV{CUDAHOSTCXX})
-  list(APPEND CUDA_NVCC_FLAGS "--use-local-env")
-endif()
-
 # setting nvcc arch flags
+# The architectures go in as explicit -gencode flags below, so CMake must not
+# add any of its own.
 torch_cuda_get_nvcc_gencode_flag(NVCC_FLAGS_EXTRA)
-# CMake 3.18 adds integrated support for architecture selection, but we can't rely on it
-if(DEFINED CMAKE_CUDA_ARCHITECTURES)
-  message(WARNING
-          "pytorch is not compatible with `CMAKE_CUDA_ARCHITECTURES` and will ignore its value. "
-          "Please configure `TORCH_CUDA_ARCH_LIST` instead.")
-  set(CMAKE_CUDA_ARCHITECTURES OFF)
-endif()
+set(CMAKE_CUDA_ARCHITECTURES OFF)
 
 list(APPEND CUDA_NVCC_FLAGS ${NVCC_FLAGS_EXTRA})
 message(STATUS "Added CUDA NVCC flags for: ${NVCC_FLAGS_EXTRA}")
 
-# disable some nvcc diagnostic that appears in boost, glog, glags, opencv, etc.
-foreach(diag cc_clobber_ignored
-             field_without_dll_interface
-             base_class_has_different_dll_interface
-             dll_interface_conflict_none_assumed
-             dll_interface_conflict_dllexport_assumed
-             bad_friend_decl)
-  list(APPEND SUPPRESS_WARNING_FLAGS --diag_suppress=${diag})
-endforeach()
-string(REPLACE ";" "," SUPPRESS_WARNING_FLAGS "${SUPPRESS_WARNING_FLAGS}")
-list(APPEND CUDA_NVCC_FLAGS -Xcudafe ${SUPPRESS_WARNING_FLAGS})
-
-set(CUDA_PROPAGATE_HOST_FLAGS_BLOCKLIST "-Werror")
-if(MSVC)
-  list(APPEND CUDA_NVCC_FLAGS "--Werror" "cross-execution-space-call")
-  list(APPEND CUDA_NVCC_FLAGS "--no-host-device-move-forward")
-endif()
-
 # Debug and Release symbol support
-if(MSVC)
-  if(${CAFFE2_USE_MSVC_STATIC_RUNTIME})
-    string(APPEND CMAKE_CUDA_FLAGS_DEBUG " -Xcompiler /MTd")
-    string(APPEND CMAKE_CUDA_FLAGS_MINSIZEREL " -Xcompiler /MT")
-    string(APPEND CMAKE_CUDA_FLAGS_RELEASE " -Xcompiler /MT")
-    string(APPEND CMAKE_CUDA_FLAGS_RELWITHDEBINFO " -Xcompiler /MT")
-  else()
-    string(APPEND CMAKE_CUDA_FLAGS_DEBUG " -Xcompiler /MDd")
-    string(APPEND CMAKE_CUDA_FLAGS_MINSIZEREL " -Xcompiler /MD")
-    string(APPEND CMAKE_CUDA_FLAGS_RELEASE " -Xcompiler /MD")
-    string(APPEND CMAKE_CUDA_FLAGS_RELWITHDEBINFO " -Xcompiler /MD")
-  endif()
-  if(CUDA_NVCC_FLAGS MATCHES "Zi")
-    list(APPEND CUDA_NVCC_FLAGS "-Xcompiler" "-FS")
-  endif()
-elseif(CUDA_DEVICE_DEBUG)
+if(CUDA_DEVICE_DEBUG)
   list(APPEND CUDA_NVCC_FLAGS "-g" "-G")  # -G enables device code debugging symbols
 endif()
 
-# needed for compat with newer versions of clang that use C++20 mangling rules
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 18)
-  list(APPEND CUDA_NVCC_FLAGS "-Xcompiler=-fclang-abi-compat=17")
-endif()
-
-# Set expt-relaxed-constexpr to suppress Eigen warnings
+# Required by headers that call constexpr host functions from device code.
 list(APPEND CUDA_NVCC_FLAGS "--expt-relaxed-constexpr")
 
 # Set expt-extended-lambda to support lambda on device

@@ -5,8 +5,7 @@ import contextlib
 import functools
 import logging
 from dataclasses import dataclass
-from typing import Any, Literal, NamedTuple, TYPE_CHECKING
-from typing_extensions import TypeVarTuple
+from typing import Any, Literal, NamedTuple, TYPE_CHECKING, TypeVarTuple, Unpack
 
 import torch
 import torch.distributed as dist

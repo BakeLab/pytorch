@@ -13,10 +13,9 @@ from operator import mul
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.nn import _reduction as _Reduction
 from torch.testing._internal import common_utils
 from torch.testing._internal.common_utils import TestCase, to_gpu, freeze_rng_state, is_iterable, \
-    gradcheck, gradgradcheck, MI300_ARCH, set_default_dtype, skipIfRocmArch, skipIfTorchDynamo, TEST_WITH_ROCM, \
+    gradcheck, gradgradcheck, set_default_dtype, skipIfTorchDynamo, TEST_WITH_ROCM, \
     TEST_ACCELERATOR, TEST_MPS
 from torch.testing._internal.common_cuda import SM90OrLater
 from torch.autograd.gradcheck import _get_numerical_jacobian, _iter_tensors
@@ -35,7 +34,7 @@ PRECISION = 1e-5
 def get_reduction(m):
     result = getattr(m, 'reduction', None)
     if result is None:
-        result = _Reduction.legacy_get_string(getattr(m, 'sizeAverage', None), True, emit_warning=False)
+        result = 'mean' if getattr(m, 'sizeAverage', True) is not False else 'sum'
     if result is None:
         raise AssertionError("Expected result to not be None")
     return result
@@ -2537,11 +2536,6 @@ def get_new_module_tests():
             desc='multilayer_coder',
             with_tf32=True,
             tf32_precision=0.05 if SM90OrLater else 0.03,
-            # gfx942 runs TF32 on the XF32 hardware path; this K=4 multilayer entry
-            # amplifies the TF32-class per-gemm error to 4e-3..2e-2 relative on every
-            # compare, which no absolute tolerance describes. The _fp32 sibling keeps
-            # the correctness coverage; see https://github.com/pytorch/pytorch/issues/196605.
-            tf32_decorator=skipIfRocmArch(MI300_ARCH),
             default_dtype=torch.double,
         ),
         dict(
@@ -3292,7 +3286,7 @@ class NNTestCase(TestCase):
             to_cat = []
             for p in param:
                 jacobian = _get_numerical_jacobian(fw, input, target=p, eps=1e-6)
-                # get_numerical_jacobian returns a list of tuples but we require a tensor
+                # the numerical jacobian is a list of tuples but we require a tensor
                 to_cat.append(jacobian[0][0])
             res += (torch.cat(to_cat, 0),)
         return res

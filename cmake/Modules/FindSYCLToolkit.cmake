@@ -87,11 +87,7 @@ elseif("${XPU_SYCL_COMPILER}" MATCHES "icx")
     set(SYCL_ROOT $ENV{CMPLR_ROOT})
   else()
     # Use the default path to ensure proper linking with torch::xpurt when the user is working with libtorch.
-    if(CMAKE_SYSTEM_NAME MATCHES "Linux")
-      set(SYCL_ROOT "/opt/intel/oneapi/compiler/latest")
-    elseif(CMAKE_SYSTEM_NAME MATCHES "Windows")
-      set(SYCL_ROOT "C:/Program Files (x86)/Intel/oneAPI/compiler/latest")
-    endif()
+    set(SYCL_ROOT "/opt/intel/oneapi/compiler/latest")
     if(NOT EXISTS ${SYCL_ROOT})
       set(SYCL_ROOT "")
     endif()
@@ -170,6 +166,7 @@ endif()
 
 find_package_handle_standard_args(
   SYCL
+  NAME_MISMATCHED
   FOUND_VAR SYCL_FOUND
   REQUIRED_VARS SYCL_INCLUDE_DIR SYCL_LIBRARY_DIR SYCL_LIBRARY
   REASON_FAILURE_MESSAGE "${SYCL_REASON_FAILURE}"

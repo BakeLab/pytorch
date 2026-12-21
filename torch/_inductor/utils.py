@@ -6,7 +6,6 @@ import copy
 import dataclasses
 import enum
 import functools
-import hashlib
 import importlib
 import inspect
 import io
@@ -19,7 +18,6 @@ import re
 import shutil
 import statistics
 import sys
-import sysconfig
 import tempfile
 import time
 import unittest
@@ -48,7 +46,7 @@ from typing import (
     TypeAlias,
     TypeGuard,
 )
-from typing_extensions import dataclass_transform, ParamSpec, TypeVar
+from typing import ParamSpec, TypeVar, dataclass_transform
 from unittest import mock
 
 import sympy
@@ -239,8 +237,6 @@ from torch.utils._sympy.value_ranges import bound_sympy, ValueRanges
 from . import config
 from .runtime.runtime_utils import ceildiv as runtime_ceildiv
 
-
-_IS_WINDOWS = sys.platform == "win32"
 
 log = logging.getLogger(__name__)
 
@@ -547,9 +543,7 @@ def get_importable_constexpr_types(
     return sorted(result.values(), key=lambda spec: (spec.module, spec.root_name))
 
 
-XPU_KERNEL_FORMAT = (
-    "spv" if _IS_WINDOWS else os.getenv("TORCHINDUCTOR_XPU_KERNEL_FORMAT", "zebin")
-)
+XPU_KERNEL_FORMAT = os.getenv("TORCHINDUCTOR_XPU_KERNEL_FORMAT", "zebin")
 
 GPU_KERNEL_BIN_EXTS = {
     "cuda": ".cubin",
@@ -1459,13 +1453,6 @@ def get_fused_kernel_name(
     else:
         raise NotImplementedError
     name = "_".join(["fused"] + sources)
-    # On Windows the default MAX_PATH (260) limit means a long descriptive
-    # kernel name can push the Triton cache path past the limit, making the
-    # generated .ttir unopenable. Cap the name and append a hash to keep it
-    # both short and unique.
-    if is_windows() and len(name) > 50:
-        h = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
-        name = f"{name[:41].rstrip('_')}_{h}"
     return name
 
 
@@ -1851,8 +1838,6 @@ def any_is_symbolic(*args: object) -> bool:
 # (e.g., CPU synchronization, dynamic memory allocation, etc.)
 FORBIDDEN_CUDAGRAPH_OPS = frozenset(
     [
-        "aten._fused_moving_avg_obs_fq_helper.default",
-        "aten._fused_moving_avg_obs_fq_helper_functional.default",
         "fbgemm.dense_to_jagged.default",
         "fbgemm.jagged_to_padded_dense.default",
         "run_and_save_rng_state",
@@ -2006,10 +1991,7 @@ def fresh_cache(
         if delete:
             shutil.rmtree(
                 inductor_cache_dir,
-                # Let's not fail if we can't clean up the temp dir. Also note that for
-                # Windows, we can't delete the loaded modules because the module binaries
-                # are open.
-                ignore_errors=is_windows(),
+                # Let's not fail if we can't clean up the temp dir.
                 onerror=lambda func, path, exc_info: log.warning(
                     "Failed to remove temporary cache dir at %s",
                     inductor_cache_dir,
@@ -2264,7 +2246,7 @@ class DelayReplaceLine(DeferredLineBase):
     def __call__(self) -> str:
         return self.line.replace(self.key, self.value_fn())
 
-    def _new_line(self, line: str) -> DelayReplaceLine:
+    def _new_line(self, line: str) -> "DelayReplaceLine":
         return DelayReplaceLine(self.key, self.value_fn, line)
 
 
@@ -2378,59 +2360,17 @@ def kpack_supported() -> bool:
 def get_default_kpack(block_k: int = 16) -> int:
     if not torch.version.hip:
         return 0
-    if rocm_gfx_arch() == "gfx942" and block_k <= 16:
-        return 1
-    if kpack_supported() and block_k >= 16:
-        return 2
-    return 1
-
-
-# K-extent (kdim) of the CDNA MFMA instruction Triton selects, keyed by
-# (element_byte_width, matrix_instr_nonkdim).
-_MFMA_KDIM_CDNA3 = {
-    # nonkdim == 16 : 16x16x{K}
-    (4, 16): 4,  # f32      -> 16x16x4
-    (2, 16): 16,  # f16/bf16 -> 16x16x16
-    (1, 16): 32,  # f8/i8    -> 16x16x32
-    # nonkdim == 32 : 32x32x{K}
-    (4, 32): 2,  # f32      -> 32x32x2
-    (2, 32): 8,  # f16/bf16 -> 32x32x8
-    (1, 32): 16,  # f8/i8    -> 32x32x16
-}
-
-# CDNA1 (gfx908) and CDNA2 (gfx90a) share this table: every (dtype_size, nonkdim)
-# entry resolves to the same K-extent on both, so they are merged.
-#   - CDNA2 is exact -- its bf16 MFMA (bf16_1k) matches f16 (16x16x16 / 32x32x8)
-#     and int8 is 16x16x16 / 32x32x8.
-#   - CDNA1 is exact for f16/int8/f32, but its bf16 MFMA is smaller (16x16x8 /
-#     32x32x4). dtype_size=2 cannot distinguish bf16 from f16, so it is keyed to
-#     the larger f16 extent: the underfill check stays conservative for CDNA1
-#     bf16 (may over-prune, never under-validate -> no packing garbage).
-# fp8 has no native instruction on either and is emulated with f16, landing on
-# the same K-extent as int8.
-_MFMA_KDIM_CDNA1_CDNA2 = {
-    # nonkdim == 16 : 16x16x{K}
-    (4, 16): 4,  # f32      -> 16x16x4
-    (2, 16): 16,  # f16/bf16 -> 16x16x16
-    (1, 16): 16,  # f8/i8    -> 16x16x16
-    # nonkdim == 32 : 32x32x{K}
-    (4, 32): 2,  # f32      -> 32x32x2
-    (2, 32): 8,  # f16/bf16 -> 32x32x8
-    (1, 32): 8,  # f8/i8    -> 32x32x8
-}
+    return 2
 
 
 def mfma_kdim(dtype_size: int, matrix_instr_nonkdim: int) -> int | None:
-    """MFMA K-extent for the current CDNA arch, None for an unknown
-    (dtype_size, nonkdim) pair. Only gfx908/gfx90a/gfx942 are distinguished since
-    kpack > 1 (the sole consumer) is limited to those archs."""
-    arch = rocm_gfx_arch()
-    if arch in ("gfx908", "gfx90a"):
-        return _MFMA_KDIM_CDNA1_CDNA2.get((dtype_size, matrix_instr_nonkdim))
-    elif arch == "gfx942":
-        return _MFMA_KDIM_CDNA3.get((dtype_size, matrix_instr_nonkdim))
-    else:
-        return None
+    """Return no MFMA K-extent for the supported ROCm target architectures.
+
+    The architecture-specific MFMA tables were removed when support below
+    gfx950 was dropped. gfx950 does not use packed MFMA configs, so the
+    underfill check has no K-extent to validate.
+    """
+    return None
 
 
 def _use_template_for_gpu(
@@ -2636,7 +2576,7 @@ def can_use_tma(
 
     def _is_tma_compatible(
         sizes: Sequence[sympy.Expr],
-        strides: Sequence[_IntLike],
+        strides: Sequence["_IntLike"],
         dtype: torch.dtype,
     ) -> bool:
         rank = len(sizes)
@@ -2672,7 +2612,7 @@ def can_use_tma(
 
     def _is_tma_compatible_xpu(
         sizes: Sequence[sympy.Expr],
-        strides: Sequence[_IntLike],
+        strides: Sequence["_IntLike"],
         dtype: torch.dtype,
     ) -> bool:
         # Make sure the last dimension is contiguous
@@ -3269,7 +3209,7 @@ def _ensure_fp4_dtype_registered():
 
     try:
         _dtype_utils.cutlass_type_from_torch_type(torch.float4_e2m1fn_x2)
-    except (KeyError, AttributeError):
+    except KeyError, AttributeError:
         import cutlass
 
         _orig = _dtype_utils.cutlass_type_from_torch_type
@@ -3296,32 +3236,6 @@ def ensure_nvmatmul_heuristics_available() -> bool:
         return importlib.util.find_spec("nvMatmulHeuristics") is not None
     except ImportError:
         return False
-
-
-def use_flydsl_gemm_template(layout: Layout) -> bool:
-    if not _use_autotune_backend("FLYDSL"):
-        return False
-    if not torch.version.hip:
-        return False
-    if not (config.max_autotune or config.max_autotune_gemm):
-        return False
-    if not _use_template_for_gpu(layout, [torch.float16, torch.bfloat16]):
-        return False
-
-    from .codegen.flydsl import flydsl_utils
-
-    if not flydsl_utils.runtime_available():
-        return False
-
-    from .codegen.flydsl.flydsl_scheduling import _get_flydsl_device_arch
-
-    # The vendored FlyDSL GEMM kernel targets the gfx950 (MI350) layout; its LDS
-    # capacity and MFMA assumptions do not hold on other archs, so gate strictly
-    # on gfx950 to avoid emitting kernels that fail to compile or run there.
-    device_index = layout.device.index if layout.device.index is not None else 0
-    if _get_flydsl_device_arch(device_index) != "gfx950":
-        return False
-    return True
 
 
 def use_blackwell_cutedsl_grouped_mm(
@@ -3427,13 +3341,13 @@ def use_cutlass_template(layout: Layout, m: int, n: int, k: int) -> bool:
 
 def use_nv_universal_gemm_template(
     layout: Layout,
-    m: _IntLike,
-    n: _IntLike,
-    k: _IntLike,
+    m: "_IntLike",
+    n: "_IntLike",
+    k: "_IntLike",
     mat_a: IRNode,
     mat_b: IRNode,
     offs: IRNode | None = None,
-    g: _IntLike | None = None,
+    g: "_IntLike" | None = None,
 ) -> bool:
     r"""
     Return True if we can use the NVIDIA Universal GEMM Template.
@@ -3499,7 +3413,7 @@ _IntLike: TypeAlias = int | sympy.Expr
 
 @functools.cache
 def use_decompose_k_choice(
-    m: _IntLike, n: _IntLike, k: _IntLike, threshold_multiple: int = 1
+    m: "_IntLike", n: "_IntLike", k: "_IntLike", threshold_multiple: int = 1
 ) -> bool:
     from torch._inductor.virtualized import V
 
@@ -3521,7 +3435,7 @@ def use_decompose_k_choice(
 
 
 @functools.cache
-def use_contiguous(m: _IntLike, n: _IntLike, k: _IntLike) -> bool:
+def use_contiguous(m: "_IntLike", n: "_IntLike", k: "_IntLike") -> bool:
     """
     Check if we should use the contiguous subgraph transform.
     This transform makes the second matrix contiguous before the matmul.
@@ -3545,7 +3459,7 @@ def use_contiguous(m: _IntLike, n: _IntLike, k: _IntLike) -> bool:
 
 
 @functools.cache
-def get_k_splits(m: _IntLike, n: _IntLike, k: _IntLike) -> list[int]:
+def get_k_splits(m: "_IntLike", n: "_IntLike", k: "_IntLike") -> list[int]:
     # To limit compile time
     k_splits_limit = config.triton.num_decompose_k_splits
 
@@ -3618,7 +3532,7 @@ def rocm_gfx_arch() -> str:
     Prefer this over get_device_capability() for target-specific behaviour. On
     ROCm that call reports the gfx major/minor, which does not order by
     capability and spans two product lines: gfx1250 (MI450) reports (12, 5) and
-    gfx1100 (RDNA3) reports (11, 0), both greater than gfx950's (9, 5). Target
+    gfx1151 (RDNA3.5) reports (11, 5), both greater than gfx950's (9, 5). Target
     features are stripped, so "gfx950:sramecc+:xnack-" becomes "gfx950".
     """
     if not torch.version.hip or not torch.cuda.is_available():
@@ -4356,10 +4270,6 @@ def is_linux() -> bool:
     return platform.system() == "Linux"
 
 
-def is_windows() -> bool:
-    return sys.platform == "win32"
-
-
 def has_free_symbols(itr: Iterable[object]) -> bool:
     return any(isinstance(x, sympy.Expr) and not x.is_number for x in itr)
 
@@ -4764,7 +4674,7 @@ def _triton_supported_fp8_dtypes(
         # This is the same option Triton checks when lowering tl.float8* types.
         target = GPUTarget(backend_name, arch, warp_size)
         options = make_backend(target).parse_options({})
-    except (AttributeError, ImportError, KeyError, TypeError):
+    except AttributeError, ImportError, KeyError, TypeError:
         return None
 
     supported_fp8_dtypes = getattr(options, "supported_fp8_dtypes", None)
@@ -5172,20 +5082,7 @@ def set_tracing_context_output_strides(
 def should_use_remote_fx_graph_cache() -> bool:
     if config.fx_graph_remote_cache is not None:
         return config.fx_graph_remote_cache
-    if not config.is_fbcode():
-        return False
-
-    if torch._utils_internal.is_fb_unit_test():
-        return False
-
-    try:
-        from torch._inductor.fb.remote_cache import REMOTE_CACHE_VERSION
-    except ModuleNotFoundError:
-        return False
-
-    return REMOTE_CACHE_VERSION >= torch._utils_internal.justknobs_getval_int(
-        "pytorch/remote_cache:fx_graph_memcache_version"
-    )
+    return False
 
 
 def normalize_name(name: str) -> str:
@@ -5234,16 +5131,6 @@ def is_same_tensor(data: torch.Tensor, value: torch.Tensor) -> bool:
         and data.device == value.device
         and data.untyped_storage().data_ptr() == value.untyped_storage().data_ptr()
         and data.storage_offset() == value.storage_offset()
-    )
-
-
-def is_same_mkldnn_tensor(data: torch.Tensor, value: torch.Tensor) -> bool:
-    return (
-        data.is_mkldnn
-        and data.size() == value.size()
-        and data.dtype == value.dtype
-        and data.device == value.device
-        and torch.ops.mkldnn.data_ptr(data) == torch.ops.mkldnn.data_ptr(value)
     )
 
 
@@ -5304,8 +5191,6 @@ def get_current_backend(device_type: str | None = None) -> str:
         return "mps"
     elif device_type == "xpu":
         return config.xpu_backend
-    elif device_type == "tpu":
-        return config.tpu_backend
     else:
         return config.cuda_backend
 
@@ -5564,13 +5449,6 @@ def is_cudagraph_unsafe_op(node: Operation) -> bool:
 
 def get_ld_library_path() -> str:
     path = os.environ.get("LD_LIBRARY_PATH", "")
-    if config.is_fbcode():
-        from libfb.py.parutil import get_runtime_path
-
-        runtime_path = get_runtime_path()
-        if runtime_path:
-            lib_path = os.path.join(runtime_path, "runtime", "lib")
-            path = os.pathsep.join([lib_path, path]) if path else lib_path
 
     return path
 
@@ -5595,16 +5473,11 @@ def dtype_from_size(size: int) -> torch.dtype:
         return torch.int64
 
 
-SUPPORTED_MKLDNN_DEVICES = ("cpu", "xpu")
-
-
 def is_mkldnn_bf16_supported(device_type: str) -> bool:
     """
     Returns True if the device supports MKL-DNN BF16.
     """
-    if device_type == "cpu":
-        return torch.ops.mkldnn._is_mkldnn_bf16_supported()
-    elif "xpu" in device_type:
+    if "xpu" in device_type:
         # match "xpu", "xpu:0", "xpu:1", etc.
         return True
     return False
@@ -5614,9 +5487,7 @@ def is_mkldnn_fp16_supported(device_type: str) -> bool:
     """
     Returns True if the device supports MKL-DNN FP16.
     """
-    if device_type == "cpu":
-        return torch.ops.mkldnn._is_mkldnn_fp16_supported()
-    elif "xpu" in device_type:
+    if "xpu" in device_type:
         # match "xpu", "xpu:0", "xpu:1", etc.
         return True
     return False
@@ -5742,22 +5613,6 @@ def maybe_aoti_standalone_config(config_patches: dict[str, Any]) -> dict[str, An
         )
         force_patch_config(config_patches, "aot_inductor.dynamic_linkage", False)
 
-    cross_target_platform = config_patches.get(
-        "aot_inductor.cross_target_platform",
-        config.aot_inductor.cross_target_platform,
-    )
-
-    package_constants_in_so = config_patches.get(
-        "aot_inductor.package_constants_in_so",
-        config.aot_inductor.package_constants_in_so,
-    )
-
-    if cross_target_platform == "windows" and package_constants_in_so:
-        raise RuntimeError(
-            "config.aot_inductor.package_constants_in_so is not supported for windows cross-compilation. "
-            "Please use config.aot_inductor.package_constants_on_disk_format = binary_blob."
-        )
-
     return config_patches
 
 
@@ -5780,10 +5635,6 @@ def determine_aoti_mmap_flags(consts_size: int) -> tuple[bool, bool]:
         )
 
     if config.aot_inductor.force_mmap_weights:
-        if config.aot_inductor.cross_target_platform == "windows":
-            raise RuntimeError(
-                "when cross_target_platform is windows, use_mmap_weights should not be true."
-            )
         use_mmap_weights = True
         use_external_weights = False
         return use_external_weights, use_mmap_weights
@@ -5797,7 +5648,7 @@ def determine_aoti_mmap_flags(consts_size: int) -> tuple[bool, bool]:
         return False, False
 
     use_external_weights = False
-    use_mmap_weights = not config.is_fbcode()
+    use_mmap_weights = True
 
     return use_external_weights, use_mmap_weights
 
@@ -5861,8 +5712,6 @@ def python_subprocess_env() -> dict[str, str]:
     # This can't be done for external builds.  The process can be run from a
     # venv and that won't include Python headers.  The process needs to be able
     # to search for and find the platform runtime.
-    if config.is_fbcode():
-        env["PYTHONHOME"] = sysconfig.get_path("data")
 
     return env
 

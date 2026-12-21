@@ -1,14 +1,10 @@
 #include <ATen/ATen.h>
 #include <ATen/EmptyTensor.h>
 #include <ATen/core/Dict.h>
-#ifdef USE_RPC
-#include <torch/csrc/distributed/rpc/rref_context.h>
-#endif
 #include <c10/util/FbcodeMaps.h>
 #include <c10/util/safe_numerics.h>
-#include <torch/csrc/jit/api/function_impl.h>
-#include <torch/csrc/jit/mobile/type_parser.h>
 #include <torch/csrc/jit/serialization/storage_context.h>
+#include <torch/csrc/autograd/variable.h>
 #include <torch/csrc/jit/serialization/unpickler.h>
 #include <torch/csrc/utils/byte_order.h>
 #include <string>
@@ -68,7 +64,6 @@ void restoreAccurateTypeTags(const IValue& root, const TypePtr& type_tag) {
       case IntType::Kind:
       case NoneType::Kind:
       case GeneratorType::Kind:
-      case QuantizerType::Kind:
       case BoolType::Kind:
       case VarType::Kind:
       case CapsuleType::Kind:
@@ -325,25 +320,25 @@ PickleOpCode Unpickler::readInstruction() {
       stack_.emplace_back(int64_t(value));
     } break;
     case PickleOpCode::BININT2: {
-      uint16_t value = from_le16(read<uint16_t>());
+      uint16_t value = torch::utils::swapLittleEndian(read<uint16_t>());
       stack_.emplace_back(int64_t(value));
     } break;
     case PickleOpCode::BININT: {
-      int32_t value = from_le32(read<int32_t>());
+      int32_t value = torch::utils::swapLittleEndian(read<int32_t>());
       stack_.emplace_back(int64_t(value));
     } break;
     case PickleOpCode::LONG1: {
       // Only read LONG1s with 8 as the length
       uint8_t length = read<uint8_t>();
       TORCH_CHECK(length == 8, "Expected length to be 8, got ", int(length));
-      stack_.emplace_back(int64_t(from_le64(read<int64_t>())));
+      stack_.emplace_back(int64_t(torch::utils::swapLittleEndian(read<int64_t>())));
     } break;
     case PickleOpCode::BINUNICODE: {
-      uint32_t length = from_le32(read<uint32_t>());
+      uint32_t length = torch::utils::swapLittleEndian(read<uint32_t>());
       stack_.emplace_back(readBytes(length));
     } break;
     case PickleOpCode::BINUNICODE8: {
-      int64_t length = from_le64(read<int64_t>());
+      int64_t length = torch::utils::swapLittleEndian(read<int64_t>());
       stack_.emplace_back(readBytes(length));
     } break;
     case PickleOpCode::BINFLOAT:
@@ -607,17 +602,14 @@ PickleOpCode Unpickler::readInstruction() {
         device = storage.device();
       }
 
-      at::Tensor tensor;
-      if (options.backend() == c10::Backend::QuantizedCPU) {
-        tensor = at::_empty_affine_quantized({}, options, 0, 0)
-                     .set_(storage, 0, {}, {});
-      } else {
-        tensor = at::empty({0}, options).set_(storage);
-      }
+      TORCH_CHECK(
+          options.backend() != c10::Backend::QuantizedCPU,
+          "Quantized tensors are not supported in this build and cannot be "
+          "deserialized.");
+      at::Tensor tensor = at::empty({0}, options).set_(storage);
 
       if (device.is_cuda() || device.is_xpu() || device.is_meta() ||
-          device.is_mtia() || device.is_hpu() || device.is_mps() ||
-          device.is_privateuseone()) {
+          device.is_mps() || device.is_privateuseone()) {
         tensor = tensor.to(device, tensor.scalar_type());
       } else if (device.type() != DeviceType::CPU) {
         TORCH_CHECK(
@@ -827,16 +819,8 @@ void Unpickler::readGlobal(
     stack_.emplace_back(int64_t(globals_.size() - 1));
     return;
   } else if (module_name == "torch.distributed.rpc" && class_name == "rref") {
-#ifdef USE_RPC
-    return rebuildRRef();
-#else
     TORCH_INTERNAL_ASSERT(
-        false,
-        "RRef unpickling is only supported with the distributed package");
-#endif
-  } else if (module_name == "torch.storage" && class_name == "UntypedStorage") {
-    stack_.emplace_back(int64_t(c10::kByte));
-    return;
+        false, "RRef unpickling is not supported in this build");
   } else if (module_name == "torch") {
     // Try to manually resolve several global enums
     // NOTE: this does not put a global into the global table,
@@ -967,33 +951,11 @@ void Unpickler::rebuildTensor(bool quantized, bool has_explicit_dtype) {
     int64_t storage_offset = elements.at(idx++).toInt();
     std::vector<int64_t> size = tupleToIntList(elements.at(idx++));
     std::vector<int64_t> stride = tupleToIntList(elements.at(idx++));
-    at::Tensor result;
-    if (quantized) {
-      auto qparams_tuple = elements.at(idx++).toTuple();
-      const auto& qparams = qparams_tuple->elements();
-      auto qscheme = static_cast<at::QScheme>(qparams.at(0).toInt());
-      switch (qscheme) {
-        case at::kPerTensorAffine: {
-          double q_scale = qparams.at(1).toDouble();
-          int64_t q_zero_point = qparams.at(2).toInt();
-          result = at::_empty_affine_quantized(
-              {0}, storage_tensor.options(), q_scale, q_zero_point);
-        } break;
-        case at::kPerChannelAffineFloatQParams:
-        case at::kPerChannelAffine: {
-          const auto& scales = qparams.at(1).toTensor();
-          const auto& zero_points = qparams.at(2).toTensor();
-          int64_t axis = qparams.at(3).toInt();
-          result = at::_empty_per_channel_affine_quantized(
-              {0}, scales, zero_points, axis, storage_tensor.options());
-        } break;
-        default:
-          TORCH_CHECK(
-              false,
-              "Unsupported tensor quantization type in serialization ",
-              toString(qscheme));
-      }
-    }
+    TORCH_CHECK(
+        !quantized,
+        "Quantized tensors are not supported in this build and cannot be "
+        "deserialized.");
+    at::Tensor result = at::empty({0}, storage_tensor.options());
     bool requires_grad = elements.at(idx++).toBool();
     idx++; // backwards hooks is empty
     auto scalar_type = storage_tensor.scalar_type();
@@ -1132,48 +1094,6 @@ void Unpickler::rebuildParameter() {
     stack_.emplace_back(std::move(result));
   });
 }
-
-#ifdef USE_RPC
-void Unpickler::rebuildRRef() {
-  globals_.emplace_back([this] {
-    // It is the same as how rref is unpickled in python,
-    // see PyRRef::unpickle
-    auto tuple = std::move(stack_.back()).toTuple();
-    const auto& args = tuple->elements();
-    stack_.pop_back();
-    TORCH_INTERNAL_ASSERT(
-        args.size() == distributed::rpc::RFD_TUPLE_SIZE,
-        "Pickled RRefForkData must contain 7 numbers.");
-    auto ownerId =
-        static_cast<int16_t>(args.at(distributed::rpc::OWNER_IDX).toInt());
-    // const reference will extend the lifetime of the temporary variable
-    const auto& rrefId = distributed::rpc::RRefId(
-        static_cast<int16_t>(args.at(distributed::rpc::RREFID_ON_IDX).toInt()),
-        args.at(distributed::rpc::RREFID_ID_IDX).toInt());
-    const auto& forkId = distributed::rpc::RRefId(
-        static_cast<int16_t>(args.at(distributed::rpc::FORKID_ON_IDX).toInt()),
-        args.at(distributed::rpc::FORKID_ID_IDX).toInt());
-    auto parent =
-        static_cast<int16_t>(args.at(distributed::rpc::PARENT_IDX).toInt());
-    const auto& typeStr = static_cast<std::string>(
-        args.at(distributed::rpc::TYPE_IDX).toStringRef());
-    auto rrefForkData = distributed::rpc::RRefForkData(
-        ownerId, rrefId, forkId, parent, typeStr);
-    auto& ctx = distributed::rpc::RRefContext::getInstance();
-    c10::intrusive_ptr<distributed::rpc::RRef> rref;
-    TORCH_INTERNAL_ASSERT(
-        type_resolver_ != nullptr, "type_resolver_ is nullptr.");
-    at::StrongTypePtr type = type_resolver_(c10::QualifiedName(typeStr));
-    rref = ctx.getOrCreateRRef(rrefForkData, type.type_);
-    ctx.notifyOwnerAndParentOfFork(
-        rrefForkData.forkId_, rrefForkData.parent_, rref);
-    stack_.emplace_back(
-        c10::static_intrusive_pointer_cast<c10::RRefInterface>(rref));
-  });
-  stack_.emplace_back(int64_t(globals_.size() - 1));
-  return;
-}
-#endif
 
 void Unpickler::readSlowWithBuffer(char* dest, size_t sz) {
   // First, read any partial from buffer (may be 0).

@@ -1,8 +1,4 @@
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/empty.h>
-#endif
 #include <ATen/core/IListRef.h>
 #include <c10/util/irange.h>
 #include <gtest/gtest.h>
@@ -173,11 +169,7 @@ TEST(ITensorListRefIteratorTest, CtorEmpty_ThrowsError) {
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-goto,hicpp-avoid-goto)
   EXPECT_THROW(**it, c10::Error);
 
-#if defined(_MSC_VER) && _ITERATOR_DEBUG_LEVEL == 2
-  EXPECT_THROW({ delete it; }, c10::Error);
-#else
   delete it;
-#endif
 }
 
 TEST(ITensorListRefIteratorTest, Boxed_GetFirstElement) {

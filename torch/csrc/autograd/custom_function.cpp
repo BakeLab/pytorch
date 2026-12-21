@@ -5,6 +5,7 @@
 #include <torch/csrc/autograd/forward_grad.h>
 #include <torch/csrc/autograd/functions/accumulate_grad.h>
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -150,12 +151,12 @@ static void _process_forward_mode_AD(
     if (!raw_outputs[i].has_value()) {
       continue;
     }
-    const auto& out =
-        outputs[i].has_value() ? outputs[i].value() : at::Tensor();
-    auto out_tensor_impl = raw_outputs[i].value().unsafeGetTensorImpl();
+    const auto& raw_out = raw_outputs[i].value();
+    const auto out = outputs[i].value_or(at::Tensor());
+    auto out_tensor_impl = raw_out.unsafeGetTensorImpl();
     bool is_differentiable =
         (!non_differentiable.contains(out_tensor_impl) &&
-         isDifferentiableType(raw_outputs[i].value().scalar_type()));
+         isDifferentiableType(raw_out.scalar_type()));
     const auto& out_grad = forward_grads[i];
     if (!out.defined() || !is_differentiable) {
       TORCH_CHECK(
@@ -687,7 +688,7 @@ bool AutogradContext::needs_input_grad(size_t output_edge_index) const {
 bool AutogradContext::needs_input_grad(
     std::initializer_list<IndexRange> idxs) const {
   if (needs_input_grad_override_.has_value()) {
-    return std::any_of(idxs.begin(), idxs.end(), [this](IndexRange range) {
+    return std::ranges::any_of(idxs, [this](IndexRange range) {
       bool result = false;
       for (const auto i : c10::irange(range.first, range.second)) {
         result |= needs_input_grad_override_.value().at(i);

@@ -66,7 +66,7 @@
  *
  *   #define TORCH_ILISTREF_FORALL_TAGS(_, ...) \
  *     ...
- *     _(Chest, ##__VA_ARGS__)
+ *     _(Chest __VA_OPT__(,) __VA_ARGS__)
  *
  * 2. Add type aliases, union members, and constructors.
  *
@@ -161,9 +161,9 @@ class IListRef;
  * Applies arbitrary macros to each `IListRefTag`.
  */
 #define TORCH_ILISTREF_FORALL_TAGS(_, ...) \
-  _(Unboxed, ##__VA_ARGS__)                \
-  _(Boxed, ##__VA_ARGS__)                  \
-  _(Materialized, ##__VA_ARGS__)
+  _(Unboxed __VA_OPT__(,) __VA_ARGS__)                \
+  _(Boxed __VA_OPT__(,) __VA_ARGS__)                  \
+  _(Materialized __VA_OPT__(,) __VA_ARGS__)
 
 /*
  * Defines a "switch-case" for `TAG`. Inside, it executes `BODY`,
@@ -190,14 +190,13 @@ class IListRef;
  * it to a function (e.g. `ImplT::<dispatch-function>(this_)`).
  */
 #define TORCH_ILISTREF_UNWRAP(TAG, BODY)                         \
-  C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-enum")    \
   switch (TAG) {                                                 \
     TORCH_ILISTREF_FORALL_TAGS(TORCH_ILISTREF_UNWRAP_CASE, BODY) \
     break;                                                       \
+    case c10::IListRefTag::None:                                 \
     default:                                                     \
       TORCH_INTERNAL_ASSERT(false, "invalid IListRef tag.");     \
   } \
-  C10_DIAGNOSTIC_POP()
 
 enum class IListRefTag {
 #define DEFINE_TAG(tag, ...) tag,
@@ -332,33 +331,13 @@ using MaterializedIListRef = std::vector<MaterializedIListRefElem<T>>;
  *
  * One should be able to use it, as if it were the unwrapped
  * iterators themselves.
-
+ *
  * What does it do?
  * ================
  * Similarly to `IListRef<T>`, this is a wrapper class. Specifically, it
  * wraps each container's `const_iterator` type alias. So, for example,
  * given that the container for `IListRefTag::Boxed` is `c10::List`, this
  * iterator will wrap a `c10::List::const_iterator`.
- *
- * [Note: MSVC Iterator Debug]
- * ===========================
- * MSVC `vector<T>::iterator` implementation (used in the boxed variant)
- * makes it so this union's destructor, copy-constructor (assignment), and
- * move-constructor (assignment) are implicitly deleted.
- *
- * Therefore, we need to explicitly define them as needed. Follows a list
- * of places where these are needed and their reason:
- *
- *   - `Payload` destructor:
- *     it is deleted only if the macro `_ITERATOR_DEBUG_LEVEL` is set to 2.
- *
- *   - `IListRefIterator` destructor:
- *     same as above. However, we need to explicitly call the variant
- *     destructor explicitly.
- *
- *   - `IListRefIterator` copy-constructor:
- *     it is deleted only if the macro `_ITERATOR_DEBUG_LEVEL` is different
- *     than 0.
  */
 template <typename T>
 class IListRefIterator {
@@ -388,45 +367,6 @@ class IListRefIterator {
       typename detail::MaterializedIListRef<T>::const_iterator;
 
   IListRefIterator() : tag_(IListRefTag::None) {}
-
-#if defined(_MSC_VER) && _ITERATOR_DEBUG_LEVEL != 0
-  // See [Note: MSVC Iterator Debug]
-  IListRefIterator(const IListRefIterator& iterator)
-      : tag_(iterator.tag_) {
-    switch (tag_) {
-      case IListRefTag::Boxed:
-        payload_.boxed_iterator = iterator.payload_.boxed_iterator;
-        break;
-      case IListRefTag::Unboxed:
-        payload_.unboxed_iterator = iterator.payload_.unboxed_iterator;
-        break;
-      case IListRefTag::Materialized:
-        payload_.materialized_iterator = iterator.payload_.materialized_iterator;
-        break;
-      default:
-        TORCH_INTERNAL_ASSERT(false, "invalid IListRef tag.");
-    }
-  }
-#endif
-
-#if defined(_MSC_VER) && _ITERATOR_DEBUG_LEVEL == 2
-  // See [Note: MSVC Iterator Debug]
-  ~IListRefIterator() noexcept(false) {
-    switch (tag_) {
-      case IListRefTag::Boxed:
-        payload_.boxed_iterator.~boxed_iterator_type();
-        break;
-      case IListRefTag::Unboxed:
-        payload_.unboxed_iterator.~unboxed_iterator_type();
-        break;
-      case IListRefTag::Materialized:
-        payload_.materialized_iterator.~materialized_iterator_type();
-        break;
-      default:
-        TORCH_INTERNAL_ASSERT(false, "invalid IListRef tag.");
-    }
-  }
-#endif
 
   IListRefIterator(boxed_iterator_type boxed) : tag_(IListRefTag::Boxed) {
     payload_.boxed_iterator = boxed;
@@ -487,10 +427,6 @@ class IListRefIterator {
     materialized_iterator_type materialized_iterator;
     void* _init_ptr;
     Payload() : _init_ptr(nullptr) {}
-#if defined(_MSC_VER)
-    // See [Note: MSVC Iterator Debug]
-    ~Payload() {}
-#endif
   };
 
   Payload payload_;
@@ -540,10 +476,8 @@ class IListRef {
   }
 
   template <
-      typename... UnboxedConstructorArgs,
-      typename = std::enable_if_t<
-          std::is_constructible_v<unboxed_type, UnboxedConstructorArgs...>>>
-  IListRef(UnboxedConstructorArgs&&... args) : tag_(IListRefTag::Unboxed) {
+      typename... UnboxedConstructorArgs>
+  IListRef(UnboxedConstructorArgs&&... args) requires (std::is_constructible_v<unboxed_type, UnboxedConstructorArgs...>) : tag_(IListRefTag::Unboxed) {
     payload_.unboxed = unboxed_type(std::forward<UnboxedConstructorArgs>(args)...);
   }
 

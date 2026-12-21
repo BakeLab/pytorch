@@ -6,8 +6,7 @@ from __future__ import annotations
 import importlib
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, TYPE_CHECKING
-from typing_extensions import TypeVarTuple
+from typing import Any, TYPE_CHECKING, TypeVarTuple, Unpack
 
 from . import _registry
 from ._utils import _empty_with_matching_layout

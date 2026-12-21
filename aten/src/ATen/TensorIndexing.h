@@ -9,19 +9,16 @@
 #include <c10/util/irange.h>
 #include <optional>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/alias.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/scalar_tensor.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 #include <ATen/core/List.h>
 
 #include <utility>
+
+#include <ranges>
 
 namespace at::indexing {
 
@@ -133,8 +130,8 @@ struct TORCH_API TensorIndex final {
   TensorIndex(int integer) : TensorIndex(SymInt(integer)) {}
 
   // Case 4: Boolean value
-  template <class T, class = std::enable_if_t<std::is_same_v<bool, T>>>
-  TensorIndex(T boolean) : boolean_(boolean), type_(TensorIndexType::Boolean) {}
+  template <class T>
+  TensorIndex(T boolean) requires (std::is_same_v<bool, T>) : boolean_(boolean), type_(TensorIndexType::Boolean) {}
 
   // Case 5: Slice represented in `at::indexing::Slice` form
   TensorIndex(Slice slice)
@@ -467,13 +464,7 @@ inline Tensor asTensor(const Tensor& value, const Tensor& target) {
 }
 inline Tensor asTensor(const Scalar& value, const Tensor& target) {
   at::AutoDispatchBelowADInplaceOrView guard;
-  // TODO: This qint special case looks very suspicious...
-  if (isQIntType(target.scalar_type())) {
-    return scalarToTensor(
-        value, at::device(kCPU).dtype(kFloat), at::Device(kCPU));
-  } else {
-    return scalarToTensor(value, target.options(), target.device());
-  }
+  return scalarToTensor(value, target.options(), target.device());
 }
 
 // To match numpy semantics:
@@ -481,11 +472,11 @@ inline Tensor asTensor(const Scalar& value, const Tensor& target) {
 // strip away unit dimensions from the left of 'src'
 inline SymIntArrayRef slicePrefix1sSize(const SymIntArrayRef& sizes) {
   size_t first_non1_src = sizes.size();
-  for (const auto i : c10::irange(sizes.size())) {
+  for (auto&& [i, size] : std::views::enumerate(sizes)) {
     // Unbacked SymInt has different behavior, but this is sound because
     // failing to slice will only ever cause an error, not divergent
     // behavior
-    if (!sizes[i].has_hint() || sizes[i] != 1) {
+    if (!size.has_hint() || size != 1) {
       first_non1_src = i;
       break;
     }
@@ -654,8 +645,8 @@ inline Tensor applySlicing(
   }
 
   Tensor result = self;
-  for (const auto i : c10::irange(indices.size())) {
-    auto& obj = indices[i];
+  for (auto&& [i, indice] : std::views::enumerate(indices)) {
+    auto& obj = indice;
     // See NOTE [nested tensor size for indexing]
     std::optional<SymIntArrayRef> result_sizes = result.is_nested()
         ? std::optional<SymIntArrayRef>(std::nullopt)
@@ -719,7 +710,7 @@ inline bool try_dispatch_index_fill_(
     const std::vector<Tensor>& indices,
     const Scalar& value) {
   const auto self_dtype = self.scalar_type();
-  if (isQIntType(self_dtype) || isFloat8Type(self_dtype)) {
+  if (isFloat8Type(self_dtype)) {
     return false;
   }
 

@@ -52,8 +52,7 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, NoReturn, Protocol, Self, TypeVar
-from typing_extensions import TypeIs
+from typing import Any, NoReturn, Protocol, Self, TypeIs, TypeVar
 
 import torch
 import torch._guards

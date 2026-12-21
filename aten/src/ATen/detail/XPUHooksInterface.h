@@ -50,14 +50,6 @@ struct TORCH_API XPUHooksInterface : AcceleratorHooksInterface{
     TORCH_CHECK(false, "Cannot get XPU generator without ATen_xpu library.");
   }
 
-  virtual DeviceIndex getNumGPUs() const {
-    return 0;
-  }
-
-  virtual DeviceIndex current_device() const {
-    TORCH_CHECK(false, "Cannot get current device on XPU without ATen_xpu library.");
-  }
-
   Device getDeviceFromPtr(void* /*data*/) const override {
     TORCH_CHECK(false, "Cannot get device of pointer on XPU without ATen_xpu library.");
   }
@@ -82,9 +74,6 @@ struct TORCH_API XPUHooksInterface : AcceleratorHooksInterface{
     TORCH_CHECK(false, "Level zero requires XPU.");
   }
 };
-
-// Deprecated: no longer used internally, kept for ABI compatibility.
-struct TORCH_API XPUHooksArgs {};
 
 TORCH_DECLARE_REGISTRY(XPUHooksRegistry, XPUHooksInterface);
 #define REGISTER_XPU_HOOKS(clsname) \

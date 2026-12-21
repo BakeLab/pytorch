@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import SymInt, Tensor
 from torch.overrides import is_tensor_like
-from torch.types import _dtype, _Number, Device, Number
+from torch.types import _dtype, Number, Device
 
 
 euler_constant: Final[float] = 0.57721566490153286060  # Euler Mascheroni Constant
@@ -41,7 +41,7 @@ def broadcast_all(*values: Tensor | Number) -> tuple[Tensor, ...]:
         ValueError: if any of the values is not a `Number` instance,
             a `torch.*Tensor` instance, or an instance implementing __torch_function__
     """
-    if not all(is_tensor_like(v) or isinstance(v, _Number) for v in values):
+    if not all(is_tensor_like(v) or isinstance(v, Number) for v in values):
         raise ValueError(
             "Input arguments must all be instances of Number, "
             "torch.Tensor or objects implementing __torch_function__."
@@ -64,12 +64,6 @@ def _standard_normal(
     dtype: _dtype | None,
     device: Device | None,
 ) -> Tensor:
-    if torch._C._get_tracing_state():
-        # [JIT WORKAROUND] lack of support for .normal_()
-        return torch.normal(
-            torch.zeros(shape, dtype=dtype, device=device),
-            torch.ones(shape, dtype=dtype, device=device),
-        )
     return torch.empty(shape, dtype=dtype, device=device).normal_()
 
 
@@ -190,7 +184,7 @@ def tril_matrix_to_vec(mat: Tensor, diag: int = 0) -> Tensor:
     which comprises lower triangular elements from the matrix in row order.
     """
     n = mat.shape[-1]
-    if not torch._C._get_tracing_state() and (diag < -n or diag >= n):
+    if diag < -n or diag >= n:
         raise ValueError(f"diag ({diag}) provided is outside [{-n}, {n - 1}].")
     arange = torch.arange(n, device=mat.device)
     tril_mask = arange < arange.view(-1, 1) + (diag + 1)
@@ -209,7 +203,7 @@ def vec_to_tril_matrix(vec: Tensor, diag: int = 0) -> Tensor:
         + ((1 + 2 * diag) ** 2 + 8 * vec.shape[-1] + 4 * abs(diag) * (diag + 1)) ** 0.5
     ) / 2
     eps = torch.finfo(vec.dtype).eps
-    if not torch._C._get_tracing_state() and (round(n) - n > eps):
+    if round(n) - n > eps:
         raise ValueError(
             f"The size of last dimension is {vec.shape[-1]} which cannot be expressed as "
             + "the lower triangular part of a square D x D matrix."

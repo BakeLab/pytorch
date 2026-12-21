@@ -82,7 +82,6 @@ TYPE_STUBS = [
         [
             "aten/src/ATen/native/native_functions.yaml",
             "aten/src/ATen/native/tags.yaml",
-            "tools/autograd/deprecated.yaml",
         ],
         [
             sys.executable,
@@ -92,17 +91,6 @@ TYPE_STUBS = [
             "aten/src/ATen/native/native_functions.yaml",
             "--tags-path",
             "aten/src/ATen/native/tags.yaml",
-            "--deprecated-functions-path",
-            "tools/autograd/deprecated.yaml",
-        ],
-    ),
-    (
-        "Datapipes type stubs",
-        None,
-        [],
-        [
-            sys.executable,
-            "torch/utils/data/datapipes/gen_pyi.py",
         ],
     ),
 ]
@@ -147,7 +135,6 @@ VERY_FAST_LINTERS = {
     "ATEN_CPU_GPU_AGNOSTIC",
     "C10_NODISCARD",
     "C10_UNUSED",
-    "CALL_ONCE",
     "CMAKE_INSTALL_PREFIX_ROOT",
     "CMAKE_MINIMUM_REQUIRED",
     "CMAKE_PLATLIB_DESTINATION",
@@ -169,7 +156,6 @@ VERY_FAST_LINTERS = {
     "NEWLINE",
     "NOQA",
     "NO_WORKFLOWS_ON_FORK",
-    "ONCE_FLAG",
     "PYBIND11_INCLUDE",
     "PYBIND11_SPECIALIZATION",
     "PYPIDEP",
@@ -191,7 +177,6 @@ VERY_FAST_LINTERS = {
 
 #: These linters are expected to take a few seconds, but less than 10s cpu time total
 FAST_LINTERS = {
-    "CLANGTIDY_EXECUTORCH_COMPATIBILITY",
     "CMAKE",
     "DOCSTRING_LINTER",
     "GHA",
@@ -261,14 +246,15 @@ def _check_linter_python_versions():
             python_index = command.index("--python")
         except ValueError:
             python_index = -1
+        expected_python = "3.15" if linter["code"] == "FLAKE8" else "3.10"
         if python_index == -1 or command[python_index + 1 : python_index + 2] != [
-            "3.11"
+            expected_python
         ]:
-            invalid_linters.append(linter["code"])
+            invalid_linters.append(f"{linter['code']} (expected {expected_python})")
 
     if invalid_linters:
         raise click.ClickException(
-            "Linters using `uv run --script` must specify `--python 3.11`: "
+            "Linters using `uv run --script` must specify their expected Python version: "
             + ", ".join(invalid_linters)
         )
 

@@ -11,7 +11,7 @@ from torch.distributions.utils import (
     probs_to_logits,
 )
 from torch.nn.functional import binary_cross_entropy_with_logits
-from torch.types import _Number, Number
+from torch.types import Number
 
 
 __all__ = ["Geometric"]
@@ -66,7 +66,7 @@ class Geometric(Distribution):
             # pyrefly: ignore [read-only]
             (self.logits,) = broadcast_all(logits)
         probs_or_logits = probs if probs is not None else logits
-        if isinstance(probs_or_logits, _Number):
+        if isinstance(probs_or_logits, Number):
             batch_shape = torch.Size()
         else:
             if probs_or_logits is None:
@@ -121,12 +121,7 @@ class Geometric(Distribution):
         shape = self._extended_shape(sample_shape)
         tiny = torch.finfo(self.probs.dtype).tiny
         with torch.no_grad():
-            if torch._C._get_tracing_state():
-                # [JIT WORKAROUND] lack of support for .uniform_()
-                u = torch.rand(shape, dtype=self.probs.dtype, device=self.probs.device)
-                u = u.clamp(min=tiny)
-            else:
-                u = self.probs.new(shape).uniform_(tiny, 1)
+            u = self.probs.new(shape).uniform_(tiny, 1)
             return (u.log() / (-self.probs).log1p()).floor()
 
     def log_prob(self, value):

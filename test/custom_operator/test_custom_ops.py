@@ -1,9 +1,8 @@
 # Owner(s): ["module: cpp-extensions"]
 
 import sys
-import unittest
 
-from model import get_custom_op_library_path, Model
+from model import get_custom_op_library_path
 
 import torch
 import torch._library.utils as utils
@@ -11,7 +10,6 @@ from torch import ops
 from torch.testing._internal.common_utils import (
     expectedIfCppFakeTensor,
     HardwareClassification,
-    IS_WINDOWS,
     run_tests,
     TestCase,
 )
@@ -45,7 +43,6 @@ class TestCustomOperators(TestCase):
         with self.assertRaisesRegex(RuntimeError, "pointwise"):
             torch.ops.custom.cos(x)
 
-    @unittest.skipIf(IS_WINDOWS, "torch.compile not supported on windows")
     def test_dynamo_pystub_suggestion(self):
         x = torch.randn(3)
 
@@ -141,12 +138,6 @@ def forward(self, arg0_1):
             y = torch.randn((5, 5), requires_grad=True)
             output = ops.custom.op_with_autograd(x, 2, y)
             self.assertTrue(output.allclose(x + 2 * y + x * y))
-
-    def test_calling_custom_op_inside_script_module(self):
-        model = Model()
-        output = model.forward(torch.ones(5))
-        self.assertTrue(output.allclose(torch.ones(5) + 1))
-
 
 if __name__ == "__main__":
     run_tests()

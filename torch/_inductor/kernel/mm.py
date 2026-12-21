@@ -2,7 +2,7 @@
 import functools
 import logging
 from collections.abc import Sequence
-from typing import Any, cast, Literal
+from typing import Any, cast
 
 import torch
 from torch._dynamo.utils import counters
@@ -17,13 +17,12 @@ from torch._inductor.codegen.cpp_gemm_template import CppGemmTemplate
 from torch._inductor.remote_gemm_autotune_cache import gen_best_config
 from torch._inductor.virtualized import ops, V
 from torch.fx.experimental.proxy_tensor import make_fx
-from torch.nn.functional import ScalingType, SwizzleType  # type: ignore[attr-defined]
+from torch.nn.functional import ScalingType  # type: ignore[attr-defined]
 from torch.torch_version import TorchVersion
 from torch.utils._ordered_set import OrderedSet
 
 from .. import config as inductor_config, distributed_autotune, lowering as L
 from ..codegen.cutlass.gemm_template import CUTLASS2xGemmTemplate, CUTLASS3xGemmTemplate
-from ..codegen.flydsl.flydsl_template import FlyDSLTemplate
 from ..codegen.rocm.ck_tile_universal_gemm_template import CKTileGemmTemplate
 from ..codegen.rocm.ck_universal_gemm_template import CKGemmTemplate
 from ..codegen.subgraph import SubgraphChoiceCaller, SubgraphTemplate
@@ -36,7 +35,6 @@ from ..ir import (
     FallbackKernel,
     IRNode,
     is_triton,
-    is_unaligned,
     Layout,
 )
 from ..kernel_inputs import MMKernelInputs
@@ -62,7 +60,6 @@ from ..utils import (
     _use_cutlass_for_op,
     ceildiv,
     FOLDED_SCALED_MM_OUTPUT_SCALE,
-    GPU_ALIGN_BYTES,
     is_bf16x9_matmul,
     use_aten_gemm_kernels,
     use_ck_gemm_template,
@@ -70,7 +67,6 @@ from ..utils import (
     use_cpp_gemm_template,
     use_cutlass_template,
     use_decompose_k_choice,
-    use_flydsl_gemm_template,
     use_nv_universal_gemm_template,
     use_triton_blackwell_tma_template,
     use_triton_scaling_template,
@@ -81,7 +77,6 @@ from ..utils import (
 )
 from .decompose_k import decompose_k_subgraph_template
 from .mm_common import (
-    _fits_int32_buffer_span,
     _is_static_problem,
     _use_small_mm_pointwise,
     blackwell_persistent_mm_grid,
@@ -106,7 +101,6 @@ except ImportError:
 log = logging.getLogger(__name__)
 aten = torch.ops.aten
 prims = torch.ops.prims
-MXFPFormat = Literal["mxfp4", "mxfp8"]
 
 # We define each template kernel in a separate file which is the name of the input to load_kernel_template
 # (e.g. triton_mm for templates/triton_mm.py.jinja).
@@ -172,11 +166,6 @@ scaled_mm_device_tma_main_loop_scaling_template = TritonTemplate(
     name="scaled_mm_device_tma_main_loop_scaling",
     grid=persistent_mm_grid,
     source=load_kernel_template("triton_main_loop_scaled_mm"),
-)
-
-flydsl_mm_template = FlyDSLTemplate(
-    name="mm_flydsl",
-    source=load_kernel_template("flydsl_mm"),
 )
 
 blackwell_ws_persistent_tma_mm_template = TritonTemplate(
@@ -336,163 +325,6 @@ def check_supported_striding(mat_a, mat_b) -> None:
         is_col_major(mat_b.get_stride()) or has_zero_dim(mat_b.get_size()),
         lambda: f"mat_b must be col_major, got stride {mat_b.get_stride()}",
     )
-
-
-def get_flydsl_mm_template_kwargs(
-    layout,
-    mat1,
-    mat2,
-    static_shape,
-    is_nonzero,
-    *,
-    mxfp_format=None,
-    has_bias=False,
-) -> list[dict[str, Any]]:
-    """Return shape-compatible FlyDSL GEMM template configurations."""
-    # scaled_mm_v2_constraint forces MXFP to TN before lowering; non-TN layout
-    # handling is shared with dense mm, but currently unreachable for MXFP.
-    from ..heuristics.template.flydsl import (
-        get_gemm_configs,
-        is_gemm_config_valid_for_shape,
-    )
-
-    if not (static_shape and is_nonzero and use_flydsl_gemm_template(layout)):
-        return []
-
-    if len(mat1.get_size()) != 2 or len(mat2.get_size()) != 2:
-        return []
-
-    sizevars = V.graph.sizevars
-    mat1_stride = mat1.get_stride()
-    mat2_stride = mat2.get_stride()
-    out_stride = layout.stride
-
-    if sizevars.statically_known_equals(mat1_stride[1], 1):
-        a_is_transposed = False
-    elif sizevars.statically_known_equals(mat1_stride[0], 1):
-        a_is_transposed = True
-    else:
-        return []
-
-    # FlyDSL consumes aten.mm's logical [K, N] RHS view directly.
-    if sizevars.statically_known_equals(mat2_stride[0], 1):
-        b_is_transposed = True
-    elif sizevars.statically_known_equals(mat2_stride[1], 1):
-        b_is_transposed = False
-    else:
-        return []
-
-    if not sizevars.statically_known_equals(out_stride[1], 1):
-        return []
-
-    dtype = mat1.get_dtype()
-    if mxfp_format is None:
-        if mat2.get_dtype() != dtype or layout.dtype != dtype:
-            return []
-        if dtype not in (torch.float16, torch.bfloat16):
-            return []
-
-    a_leading_stride = mat1_stride[1] if a_is_transposed else mat1_stride[0]
-    b_leading_stride = mat2_stride[1] if b_is_transposed else mat2_stride[0]
-
-    # Require vectorized tensor origins and row increments to stay GPU-aligned.
-    itemsize = dtype.itemsize
-    aligned_byte_expressions = (
-        mat1.get_layout().offset * itemsize,
-        a_leading_stride * itemsize,
-        mat2.get_layout().offset * itemsize,
-        b_leading_stride * itemsize,
-    )
-    if (
-        is_unaligned(mat1)
-        or is_unaligned(mat2)
-        or any(
-            not sizevars.statically_known_multiple_of(expr, GPU_ALIGN_BYTES)
-            for expr in aligned_byte_expressions
-        )
-    ):
-        return []
-
-    m = mat1.get_size()[0]
-    _, n = mat2.get_size()
-    k = mat1.get_size()[1]
-    m_static = PythonWrapperCodegen.statically_known_int_or_none(m)
-    n_static = PythonWrapperCodegen.statically_known_int_or_none(n)
-    k_static = PythonWrapperCodegen.statically_known_int_or_none(k)
-    if m_static is None or n_static is None or k_static is None:
-        return []
-    if k_static % 32 != 0:
-        return []
-
-    tensor_spans = (
-        (
-            k_static if a_is_transposed else m_static,
-            a_leading_stride,
-            m_static if a_is_transposed else k_static,
-        ),
-        (
-            n_static if b_is_transposed else k_static,
-            b_leading_stride,
-            k_static if b_is_transposed else n_static,
-        ),
-        (m_static, out_stride[0], n_static),
-    )
-    if any(
-        not _fits_int32_buffer_span(
-            rows,
-            PythonWrapperCodegen.statically_known_int_or_none(stride),
-            cols,
-            span_itemsize,
-        )
-        for (rows, stride, cols), span_itemsize in zip(
-            tensor_spans, (itemsize, itemsize, layout.dtype.itemsize)
-        )
-    ):
-        return []
-
-    from .vendored_templates.flydsl.kernels import (
-        GEMM_DTYPE_BF16,
-        GEMM_DTYPE_FP16,
-        GEMM_DTYPE_MXFP4,
-        GEMM_DTYPE_MXFP8,
-    )
-
-    gemm_dtype_id = GEMM_DTYPE_FP16 if dtype == torch.float16 else GEMM_DTYPE_BF16
-    extra = {"IS_MXFP": mxfp_format is not None, "HAS_BIAS": has_bias}
-    validity = {}
-    if mxfp_format is not None:
-        gemm_dtype_id = GEMM_DTYPE_MXFP4 if mxfp_format == "mxfp4" else GEMM_DTYPE_MXFP8
-        k_static *= 2 if mxfp_format == "mxfp4" else 1
-        out_dtype_id = (
-            GEMM_DTYPE_FP16 if layout.dtype == torch.float16 else GEMM_DTYPE_BF16
-        )
-        extra["OUT_DTYPE_ID"] = out_dtype_id
-        validity["out_dtype_id"] = out_dtype_id
-        validity["has_bias"] = has_bias
-    # Filter shape-incompatible configs before autotuning.
-    return [
-        {
-            **gemm_config,
-            **extra,
-            "GEMM_DTYPE_ID": gemm_dtype_id,
-            "GEMM_M": m_static,
-            "GEMM_N": n_static,
-            "GEMM_K": k_static,
-            "A_IS_TRANSPOSED": a_is_transposed,
-            "B_IS_TRANSPOSED": b_is_transposed,
-        }
-        for gemm_config in get_gemm_configs(m_static, n_static, k_static, mxfp_format)
-        if is_gemm_config_valid_for_shape(
-            m_static,
-            n_static,
-            k_static,
-            gemm_dtype_id,
-            gemm_config,
-            a_is_transposed=a_is_transposed,
-            b_is_transposed=b_is_transposed,
-            **validity,
-        )
-    ]
 
 
 aten_bias_addmm = ExternKernelChoice(bias_addmm, None)
@@ -753,20 +585,6 @@ def tuned_mm(mat1, mat2, out_dtype=None, *, layout=None):
         CKGemmTemplate.add_ck_gemm_choices(choices, layout, kernel_inputs.nodes())
     if out_dtype is None and is_nonzero and use_ck_tile_gemm_template(layout, m, n, k):
         CKTileGemmTemplate.add_choices(choices, layout, kernel_inputs.nodes())
-
-    if out_dtype is None:
-        flydsl_configs = get_flydsl_mm_template_kwargs(
-            layout, mat1, mat2, static_shape, is_nonzero
-        )
-        if flydsl_configs:
-            flydsl_input_nodes = list(kernel_inputs.nodes())
-            for flydsl_kwargs in flydsl_configs:
-                flydsl_mm_template.maybe_append_choice(
-                    choices,
-                    input_nodes=flydsl_input_nodes,
-                    layout=layout,
-                    **flydsl_kwargs,
-                )
 
     if (
         out_dtype is None
@@ -1386,142 +1204,6 @@ def get_scaling_options(
     )  # verify that shapes are supported by at least one existing pairing
 
 
-def _flydsl_mxfp_bias_supported(
-    bias: Any, mat_b: Any, out_dtype: torch.dtype | None
-) -> bool:
-    if bias is None:
-        return True
-    if not isinstance(bias, IRNode):
-        return False
-    size = bias.get_size()
-    if len(size) != 1:
-        return False
-    if bias.get_device() != mat_b.get_device():
-        return False
-    # Bias dtype must match the output. The JIT name only records bias presence,
-    # so a different bias dtype would reuse the same cached symbol.
-    if bias.get_dtype() != out_dtype:
-        return False
-    return V.graph.sizevars.statically_known_equals(size[0], mat_b.get_size()[-1])
-
-
-def _get_rocm_mxfp_v2_format(
-    mat_a: Any,
-    mat_b: Any,
-    scale_a: list[Any],
-    recipe_a: list[int],
-    swizzle_a: list[int],
-    scale_b: list[Any],
-    recipe_b: list[int],
-    swizzle_b: list[int],
-    bias: Any,
-    out_dtype: torch.dtype | None,
-    contraction_dim: list[int] | None,
-    use_fast_accum: bool,
-) -> MXFPFormat | None:
-    common_contract = (
-        torch.version.hip is not None
-        and len(scale_a) == 1
-        and len(scale_b) == 1
-        and recipe_a == [ScalingType.BlockWise1x32.value]
-        and recipe_b == [ScalingType.BlockWise1x32.value]
-        and swizzle_a == [SwizzleType.NO_SWIZZLE.value]
-        and swizzle_b == [SwizzleType.NO_SWIZZLE.value]
-        and scale_a[0].get_dtype() == torch.float8_e8m0fnu
-        and scale_b[0].get_dtype() == torch.float8_e8m0fnu
-        and out_dtype in (torch.bfloat16, torch.float16)
-        and _flydsl_mxfp_bias_supported(bias, mat_b, out_dtype)
-        and not contraction_dim
-        and use_fast_accum is False
-    )
-    if not common_contract:
-        return None
-    if mat_a.get_dtype() != mat_b.get_dtype():
-        return None
-    formats: dict[torch.dtype, MXFPFormat] = {
-        torch.float8_e4m3fn: "mxfp8",
-        torch.float4_e2m1fn_x2: "mxfp4",
-    }
-    return formats.get(mat_a.get_dtype())
-
-
-def get_flydsl_mxfp_template_kwargs(
-    mxfp_format: MXFPFormat,
-    layout: Layout,
-    mat_a: Any,
-    mat_b: Any,
-    scale_a: Any,
-    scale_b: Any,
-    bias: Any = None,
-) -> list[dict[str, Any]]:
-    """Return shape-compatible configs for one gfx950 MXFP operand format."""
-
-    if not use_flydsl_gemm_template(layout):
-        return []
-
-    nodes = (mat_a, mat_b, scale_a, scale_b)
-    if any(
-        node.get_device() != layout.device or len(node.get_size()) != 2
-        for node in nodes
-    ):
-        return []
-    if is_unaligned(scale_a) or is_unaligned(scale_b):
-        return []
-
-    if mxfp_format not in ("mxfp4", "mxfp8"):
-        raise AssertionError(f"unsupported MXFP format: {mxfp_format}")
-    elements_per_byte = 2 if mxfp_format == "mxfp4" else 1
-    expected_dtype = (
-        torch.float4_e2m1fn_x2 if mxfp_format == "mxfp4" else torch.float8_e4m3fn
-    )
-
-    static_ints = PythonWrapperCodegen.statically_known_list_of_ints_or_none
-    a_shape, b_shape, out_shape, out_stride = map(
-        static_ints, (mat_a.get_size(), mat_b.get_size(), layout.size, layout.stride)
-    )
-    if any(value is None for value in (a_shape, b_shape, out_shape, out_stride)):
-        return []
-    m, k_storage = a_shape
-    b_k_storage, n = b_shape
-    k = k_storage * elements_per_byte
-    if (
-        min(m, n, k_storage) <= 0
-        or b_k_storage != k_storage
-        or k % 128 != 0
-        or k > 2**31 - 1
-        or out_shape != [m, n]
-        or out_stride != [n, 1]
-        or (mat_a.get_dtype(), mat_b.get_dtype()) != (expected_dtype, expected_dtype)
-        or layout.dtype not in (torch.bfloat16, torch.float16)
-    ):
-        return []
-    for scale, rows in ((scale_a, m), (scale_b, n)):
-        if (
-            static_ints(scale.get_size()) != [rows, k // 32]
-            or static_ints(scale.get_stride()) != [k // 32, 1]
-            or scale.get_dtype() != torch.float8_e8m0fnu
-            or not _fits_int32_buffer_span(
-                rows, k // 32, k // 32, scale.get_dtype().itemsize
-            )
-        ):
-            return []
-    static_int = PythonWrapperCodegen.statically_known_int_or_none
-    if static_int(layout.offset) != 0 or any(
-        static_int(node.get_layout().offset) != 0 for node in nodes
-    ):
-        return []
-
-    return get_flydsl_mm_template_kwargs(
-        layout,
-        mat_a,
-        mat_b,
-        True,
-        True,
-        mxfp_format=mxfp_format,
-        has_bias=bias is not None,
-    )
-
-
 def scaled_mm_v2_constraint(
     fx_node: torch.fx.Node, *args: Any, **kwargs: Any
 ) -> tuple[tuple[Any, ...], dict[str, Any]]:
@@ -1628,82 +1310,6 @@ def tuned_scaled_mm_v2(
     swizzle patterns alongside the scale tensors, and supports multi-level
     scaling via lists.
     """
-
-    mxfp_format = _get_rocm_mxfp_v2_format(
-        mat_a,
-        mat_b,
-        scale_a,
-        recipe_a,
-        swizzle_a,
-        scale_b,
-        recipe_b,
-        swizzle_b,
-        bias,
-        out_dtype,
-        contraction_dim,
-        use_fast_accum,
-    )
-    if mxfp_format is not None:
-        m, n, k, mxfp_layout, mxfp_a, mxfp_b = mm_args(
-            mat_a, mat_b, layout=layout, out_dtype=out_dtype
-        )
-        mxfp_scale_a, mxfp_scale_b = realize_inputs(scale_a[0], scale_b[0])
-        mxfp_nodes = [mxfp_a, mxfp_b, mxfp_scale_a, mxfp_scale_b]
-        mxfp_bias = realize_inputs(bias) if bias is not None else None
-        if mxfp_bias is not None:
-            mxfp_nodes.append(mxfp_bias)
-        mxfp_choices: list[ChoiceCaller] = []
-        for mxfp_kwargs in get_flydsl_mxfp_template_kwargs(
-            mxfp_format,
-            mxfp_layout,
-            mxfp_a,
-            mxfp_b,
-            mxfp_scale_a,
-            mxfp_scale_b,
-            mxfp_bias,
-        ):
-            flydsl_mm_template.maybe_append_choice(
-                mxfp_choices,
-                input_nodes=mxfp_nodes,
-                layout=mxfp_layout,
-                **mxfp_kwargs,
-            )
-        if mxfp_choices:
-            # ATen rejects non-multiples of 32 with ValueError, which autotune
-            # does not treat as a skipped choice. k is the packed storage dim.
-            aten_mxfp_ok = all(
-                V.graph.sizevars.statically_known_multiple_of(dim, 32)
-                for dim in (m, n, k)
-            )
-            if use_aten_gemm_kernels() and aten_mxfp_ok:
-                mxfp_choices.insert(
-                    0,
-                    aten__fp8_mm_v2.bind(
-                        mxfp_nodes,
-                        mxfp_layout,
-                        recipe_a=recipe_a[0],
-                        recipe_b=recipe_b[0],
-                        out_dtype=out_dtype,
-                        use_fast_accum=use_fast_accum,
-                    ),
-                )
-            logical_k = k * (2 if mxfp_format == "mxfp4" else 1)
-            counters["aten_mm_info"][
-                f"aten._scaled_mm_v2.default_{m}_{n}_{logical_k}"
-            ] += 1
-            log.info(
-                "Tuned FlyDSL MXFP scaled_mm: m=%s, n=%s, k=%s",
-                m,
-                n,
-                logical_k,
-            )
-            node, _ = autotune_select_algorithm(
-                "scaled_mm",
-                mxfp_choices,
-                mxfp_nodes,
-                mxfp_layout,
-            )
-            return node
 
     # Inductor only has Triton/extern lowerings for single-level, fp32-scaled,
     # non-swizzled _scaled_mm_v2 with the "supported" recipes (TensorWise,

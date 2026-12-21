@@ -37,7 +37,7 @@ def _get_main_cpp_file(
             "#include <fstream>",
             "#include <iostream>",
             "#include <memory>",
-            "#include <torch/torch.h>",
+            "#include <torch/all.h>",
             "#include <vector>",
             "#include <torch/csrc/inductor/aoti_torch/tensor_converter.h>",
         ]
@@ -202,7 +202,7 @@ def _get_make_file(package_name: str, model_names: list[str], device_type: str) 
             "cmake_minimum_required(VERSION 3.10)",
             "project(TestProject)",
             "",
-            "set(CMAKE_CXX_STANDARD 20)",
+            "set(CMAKE_CXX_STANDARD 23)",
             "",
         ]
     )

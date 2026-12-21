@@ -60,9 +60,7 @@ from torch.testing._internal.common_device_type import (
 from torch.testing._internal.common_utils import (
     instantiate_parametrized_tests,
     IS_ARM64,
-    IS_CI,
     IS_LINUX,
-    IS_WINDOWS,
     IS_X86,
     parametrize,
     skipIfRocm,
@@ -82,15 +80,6 @@ from torch.utils._triton import (
     has_triton_cuda_tma_device,
     has_triton_tensor_descriptor_host_tma,
 )
-
-
-if IS_WINDOWS and IS_CI:
-    sys.stderr.write(
-        "Windows CI does not have necessary dependencies for test_torchinductor yet\n"
-    )
-    if __name__ == "__main__":
-        sys.exit(0)
-    raise unittest.SkipTest("requires sympy/functorch/filelock")
 
 importlib.import_module("functorch")
 importlib.import_module("filelock")

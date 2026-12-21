@@ -66,7 +66,6 @@
 #include <ATen/TensorSubclassLikeUtils.h>
 #include <ATen/TensorUtils.h>
 #include <ATen/WrapDimUtils.h>
-#include <ATen/core/IListRef.h>
 #include <ATen/core/Tensor.h>
 #include <ATen/native/BinaryOps.h>
 #include <ATen/native/Copy.h>
@@ -74,10 +73,6 @@
 #include <ATen/native/ScatterGatherChecks.h>
 #include <ATen/native/TensorAdvancedIndexingUtils.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_gather_sparse_backward.h>
 #include <ATen/ops/_gather_sparse_backward_native.h>
 #include <ATen/ops/_index_put_impl.h>
@@ -92,7 +87,6 @@
 #include <ATen/ops/count_nonzero.h>
 #include <ATen/ops/count_nonzero_native.h>
 #include <ATen/ops/empty.h>
-#include <ATen/ops/empty_quantized.h>
 #include <ATen/ops/gather.h>
 #include <ATen/ops/gather_backward_native.h>
 #include <ATen/ops/gather_meta.h>
@@ -119,7 +113,6 @@
 #include <ATen/ops/nonzero_static_native.h>
 #include <ATen/ops/ones_like.h>
 #include <ATen/ops/put_native.h>
-#include <ATen/ops/quantize_per_tensor.h>
 #include <ATen/ops/scatter_add_meta.h>
 #include <ATen/ops/scatter_add_native.h>
 #include <ATen/ops/scatter_meta.h>
@@ -129,19 +122,19 @@
 #include <ATen/ops/take_along_dim_native.h>
 #include <ATen/ops/take_native.h>
 #include <ATen/ops/zeros_like.h>
-#endif
 
-#ifdef USE_FBGEMM
 #include <fbgemm/Utils.h>
-#endif
 
 #include <c10/util/Unroll.h>
 #include <c10/util/irange.h>
 
 #include <algorithm>
+#include <iterator>
 #include <numeric>
 #include <utility>
 #include <vector>
+
+#include <ranges>
 
 namespace at::meta {
 
@@ -213,18 +206,6 @@ TORCH_META_FUNC2(scatter, src)
 TORCH_META_FUNC2(scatter, value)
 (const Tensor& self, int64_t dim, const Tensor& index, const Scalar& value) {
   scatter_meta_impl(*this, self, dim, index);
-}
-
-TORCH_META_FUNC2(scatter, reduce)
-(const Tensor& self,
- int64_t dim,
- const Tensor& index,
- const Tensor& src,
- const std::string_view reduce) {
-  TORCH_WARN_ONCE(
-      "The reduce argument of torch.scatter with Tensor src is deprecated and will be removed ",
-      "in a future PyTorch release. Use torch.scatter_reduce instead for more reduction options.");
-  scatter_meta_impl(*this, self, dim, index, src, reduce);
 }
 
 TORCH_META_FUNC2(scatter, value_reduce)
@@ -499,8 +480,8 @@ static void check_indices_on_cpu_or_selfdevice(
     const Tensor& self,
     const at::MaterializedIOptTensorListRef& indices) {
   auto dev = self.device();
-  bool indices_on_cpu_or_dev = std::all_of(
-      indices.begin(), indices.end(), [=](const at::OptionalTensorRef& opt) {
+  bool indices_on_cpu_or_dev = std::ranges::all_of(
+      indices, [=](const at::OptionalTensorRef& opt) {
         return opt.has_value() ? (opt->is_cpu() || opt->device() == dev) : true;
       });
   TORCH_CHECK(
@@ -548,7 +529,7 @@ TORCH_PRECOMPUTE_META_FUNC2(index, Tensor)
     }
   }
 
-  auto info = at::native::make_info(self, std::move(indices));
+  auto info = at::native::make_info(self, indices);
   build_index_op(*this, info, result);
   return TORCH_PRECOMPUTE_STRUCT2(index, Tensor)()
       .set_sizes(std::move(info.indexed_sizes))
@@ -568,7 +549,6 @@ DEFINE_DISPATCH(put_stub);
 DEFINE_DISPATCH(take_stub);
 DEFINE_DISPATCH(masked_fill_stub);
 REGISTER_NO_CPU_DISPATCH(index_put_with_sort_stub)
-REGISTER_NO_CPU_DISPATCH(index_put_with_sort_quantized_stub)
 DEFINE_DISPATCH(masked_select_serial_stub);
 DEFINE_DISPATCH(masked_select_stub);
 DEFINE_DISPATCH(masked_scatter_stub);
@@ -637,8 +617,8 @@ AdvancedIndex::AdvancedIndex(const Tensor& src, TensorList indices_list) {
   int64_t element_size_bytes = src.element_size();
   int64_t dims_before = 0, dims_after = 0, dims_indexed = 0;
   IntArrayRef replacement_shape;
-  for (const auto dim : c10::irange(indices_list.size())) {
-    if (!indices_list[dim].defined()) {
+  for (auto&& [dim, indices_list_elem] : std::views::enumerate(indices_list)) {
+    if (!indices_list_elem.defined()) {
       if (dims_indexed == 0) {
         dims_before++;
       } else {
@@ -646,7 +626,7 @@ AdvancedIndex::AdvancedIndex(const Tensor& src, TensorList indices_list) {
       }
     } else {
       dims_indexed++;
-      replacement_shape = indices_list[dim].sizes();
+      replacement_shape = indices_list_elem.sizes();
       indexed_sizes.push_back(src.size(dim));
       indexed_strides.push_back(src.stride(dim) * element_size_bytes);
     }
@@ -657,9 +637,9 @@ AdvancedIndex::AdvancedIndex(const Tensor& src, TensorList indices_list) {
   // is no number that's a valid index for an empty tensor. Normally, out of
   // bounds is handled in the indexing kernel, but this case fails earlier in
   // restride_src with an unhelpful error message.
-  if (std::find(indexed_sizes.begin(), indexed_sizes.end(), 0) !=
+  if (std::ranges::find(indexed_sizes, 0) !=
           indexed_sizes.end() &&
-      std::find(replacement_shape.begin(), replacement_shape.end(), 0) ==
+      std::ranges::find(replacement_shape, 0) ==
           replacement_shape.end()) {
     TORCH_CHECK_INDEX(
         false, "index is out of bounds for dimension with size 0");
@@ -725,22 +705,6 @@ TORCH_IMPL_FUNC(index_out)
   index_stub(device_type(), *this, sizes, strides);
 }
 
-Tensor quantized_index(
-    const Tensor& self,
-    const torch::List<std::optional<Tensor>>& indices) {
-  TORCH_INTERNAL_ASSERT(
-      self.qscheme() == c10::kPerTensorAffine ||
-          self.qscheme() == c10::kPerTensorSymmetric,
-      "Indexing is only supported for per-Tensor quantized Tensors.");
-
-  // For now, this is a naive implementation which does dq -> index -> q.
-  // TODO(future PR): improve performance by removing the copies.
-  const auto& self_dq = self.dequantize();
-  auto result = at::index(self_dq, indices);
-  return at::quantize_per_tensor(
-      result, self.q_scale(), self.q_zero_point(), self.scalar_type());
-}
-
 Tensor _unsafe_index(
     const Tensor& self,
     const torch::List<std::optional<Tensor>>& indices) {
@@ -756,6 +720,30 @@ Tensor _unsafe_index(
     }
   }
   return at::index(self, indices);
+}
+
+static torch::List<std::optional<Tensor>> clamp_indices(
+    const torch::List<std::optional<Tensor>>& indices,
+    IntArrayRef sizes) {
+  auto clamp = [](const std::optional<Tensor>& index,
+                  auto size) -> std::optional<Tensor> {
+    if (!index) {
+      return index;
+    }
+    // Disallow bool
+    auto dtype = index->scalar_type();
+    TORCH_CHECK(
+        dtype == kLong || dtype == kInt,
+        "_unsafe_masked_index found unexpected index type ",
+        dtype);
+    return at::clamp(*index, -size, size - 1);
+  };
+
+  torch::List<std::optional<Tensor>> clamped_indices;
+  clamped_indices.reserve(indices.size());
+  std::ranges::transform(
+      indices, sizes, std::back_inserter(clamped_indices), clamp);
+  return clamped_indices;
 }
 
 Tensor _unsafe_masked_index(
@@ -776,27 +764,7 @@ Tensor _unsafe_masked_index(
   //
   // compiler backends should implement this op such that `self[indices]` is not
   // loaded when `mask` is true. See inductor for a reference.
-  auto clamp = [](const std::optional<Tensor>& index,
-                  auto size) -> std::optional<Tensor> {
-    if (!index) {
-      return index;
-    }
-    // Disallow bool
-    auto dtype = index->scalar_type();
-    TORCH_CHECK(
-        dtype == kLong || dtype == kInt,
-        "_unsafe_masked_index found unexpected index type ",
-        dtype);
-    return at::clamp(*index, -size, size - 1);
-  };
-
-  torch::List<std::optional<Tensor>> clamped_indices(indices);
-  std::transform(
-      indices.begin(),
-      indices.end(),
-      self.sizes().begin(),
-      clamped_indices.begin(),
-      clamp);
+  auto clamped_indices = clamp_indices(indices, self.sizes());
 
   if (self.numel() == 0) {
     // Returns a tensor filled with `fill` value
@@ -812,10 +780,9 @@ Tensor _unsafe_masked_index(
         return size;
       }
     };
-    std::transform(
-        indices.begin(),
-        indices.end(),
-        self.sizes().begin(),
+    std::ranges::transform(
+        indices,
+        self.sizes(),
         new_sizes.begin(),
         compute_new_size);
     auto result = self.new_full(new_sizes, fill);
@@ -840,27 +807,7 @@ Tensor _unsafe_masked_index_put_accumulate(
 
   // We recompute the clamped indices and rely on inductor to CSE the
   // computation
-  auto clamp = [](const std::optional<Tensor>& index,
-                  auto size) -> std::optional<Tensor> {
-    if (!index) {
-      return index;
-    }
-    // Disallow bool
-    auto dtype = index->scalar_type();
-    TORCH_CHECK(
-        dtype == kLong || dtype == kInt,
-        "_unsafe_masked_index found unexpected index type ",
-        dtype);
-    return at::clamp(*index, -size, size - 1);
-  };
-
-  torch::List<std::optional<Tensor>> clamped_indices(indices);
-  std::transform(
-      indices.begin(),
-      indices.end(),
-      self.sizes().begin(),
-      clamped_indices.begin(),
-      clamp);
+  auto clamped_indices = clamp_indices(indices, self.sizes());
 
   auto masked_value = values.masked_fill(at::logical_not(mask), 0);
   return at::_unsafe_index_put(self, clamped_indices, masked_value, true);
@@ -1087,6 +1034,53 @@ Tensor& index_put_(
       self, indices, value, accumulate, /*unsafe=*/false);
 }
 
+// index_copy and index_fill_ walk `target` along `dim` at the positions `index`
+// names. Both restride `index` to broadcast over `target` and restride `target`
+// so it does not advance in `dim`; index_copy differs only in feeding `source`
+// in as a second input. `target` must already be non-0-dim and `dim` wrapped.
+static TensorIterator make_index_along_dim_iterator(
+    const Tensor& target,
+    int64_t dim,
+    const Tensor& index,
+    const std::optional<Tensor>& source) {
+  // `index` is restrided to be broadcastable over `target`.
+  auto index_sizes = std::vector<int64_t>(target.dim(), 1);
+  auto index_strides = std::vector<int64_t>(target.dim(), 0);
+  index_sizes[dim] = index.numel();
+  index_strides[dim] =
+      (index.dim() > 0) ? index.stride(0) : 1; // `index` is 1d or scalar
+  auto index_restrided = index.as_strided(index_sizes, index_strides);
+
+  // Restride `target` to not advance in dimension `dim`.
+  // We do not use squash_dim here because `index` will
+  // need to advance in this dimension.
+  // Note that target_sizes[dim] is set to index.numel().
+  // This is done so that target_sizes[dim] and index_sizes[dim]
+  // match as required by TensorIterator (input shape should
+  // strictly broadcast over output shape, i.e.
+  // output.shape[i] >= input.shape[i] for i in range(dims)).
+  auto target_sizes = target.sizes().vec();
+  auto target_strides = target.strides().vec();
+  target_sizes[dim] = index.numel();
+  target_strides[dim] = 0;
+  auto target_restrided = target.as_strided(target_sizes, target_strides);
+
+  TensorIteratorConfig config;
+  config
+      // We do not check for overlap because `target` is restrided
+      // with zero stride. Zero strides trigger memory overlap
+      // assert within TensorIterator.
+      .set_check_mem_overlap(false)
+      .check_all_same_dtype(false)
+      .resize_outputs(false)
+      .add_output(target_restrided)
+      .add_const_input(index_restrided);
+  if (source.has_value()) {
+    config.add_const_input(*source);
+  }
+  return config.build();
+}
+
 void index_copy_out_impl(
     const Tensor& self,
     int64_t dim,
@@ -1110,46 +1104,8 @@ void index_copy_out_impl(
   Tensor result_nonzero = result.dim() == 0 ? result.unsqueeze(0) : result;
   Tensor source_nonzero = source.dim() == 0 ? source.unsqueeze(0) : source;
 
-  // The only difference between the following  tensor iterator and that of
-  // index_fill_ is that this one has also source as an input. We should
-  // refactor it when if constexpr is available (C++17)
-
-  // Prepare `index` for TensorIterator.
-  // It is restrided to be broadcastable over `self` in TensorIterator.
-  auto index_sizes = std::vector<int64_t>(result_nonzero.dim(), 1);
-  auto index_strides = std::vector<int64_t>(result_nonzero.dim(), 0);
-  index_sizes[dim] = index.numel();
-  index_strides[dim] =
-      (index.dim() > 0) ? index.stride(0) : 1; // `index` is 1d or scalar
-  auto index_restrided = index.as_strided(index_sizes, index_strides);
-
-  // Prepare `result` for TensorIterator.
-  // Restride `result` to not advance in dimension `dim`.
-  // We do not use squash_dim here because `index` will
-  // need to advance in this dimension.
-  // Note that self_sizes[dim] is set to index.numel().
-  // This is done so that self_sizes[dim] and index_sizes[dim]
-  // match as required by TensorIterator (input shape should
-  // strictly broadcast over output shape, i.e.
-  // output.shape[i] >= input.shape[i] for i in range(dims)).
-  auto result_sizes = result_nonzero.sizes().vec();
-  auto result_strides = result_nonzero.strides().vec();
-  result_sizes[dim] = index.numel();
-  result_strides[dim] = 0;
-  auto result_restrided =
-      result_nonzero.as_strided(result_sizes, result_strides);
-
-  auto iter = TensorIteratorConfig()
-                  // We do not check for overlap because `result` is restrided
-                  // with zero stride. Zero strides trigger memory overlap
-                  // assert within TensorIterator.
-                  .set_check_mem_overlap(false)
-                  .check_all_same_dtype(false)
-                  .resize_outputs(false)
-                  .add_output(result_restrided)
-                  .add_const_input(index_restrided)
-                  .add_const_input(source_nonzero)
-                  .build();
+  auto iter = make_index_along_dim_iterator(
+      result_nonzero, dim, index, source_nonzero);
 
   auto result_dim_size = result_nonzero.size(dim);
   auto result_dim_stride = result_nonzero.stride(dim);
@@ -1632,11 +1588,6 @@ Tensor& index_select_out_cpu_(
     int64_t dim,
     const Tensor& index,
     Tensor& result) {
-  if (self.is_quantized()) {
-    TORCH_CHECK(
-        self.qscheme() == kPerTensorAffine,
-        "Only per_tensor quantized quantized tensors are supported by index_select.")
-  }
   dim = maybe_wrap_dim(dim, self.dim());
   auto numel = index.numel();
   TORCH_CHECK_INDEX(
@@ -1815,79 +1766,45 @@ Tensor& index_select_out_cpu_(
     // explicitly capture all required variables to work around windows build
     // TODO: fix this when windows can correctly capture variables in nested
     // lambda
-    if (self.is_quantized()) {
-      AT_DISPATCH_QINT_TYPES(
-          self.scalar_type(),
-          "index_select_quant",
-          [&index_contig, &self, &result, &dim, &numel] {
-            auto self_stride = self.dim() == 0 ? 1 : self.stride(dim);
-            auto result_stride = result.dim() == 0 ? 1 : result.stride(dim);
-            auto self_data_ptr = self.const_data_ptr<scalar_t>();
-            auto result_data_ptr = result.data_ptr<scalar_t>();
-            auto self_numel = self.numel();
-            AT_DISPATCH_INDEX_TYPES(
-                index_contig.scalar_type(),
-                "index_select_out_cpu_quant_",
-                [&index_contig,
-                 &numel,
-                 &self_numel,
-                 &self_data_ptr,
-                 &self_stride,
-                 &result_data_ptr,
-                 &result_stride] {
-                  auto index_data = index_contig.const_data_ptr<index_t>();
-                  for (const auto i : c10::irange(numel)) {
-                    auto self_i = index_data[i];
-                    TORCH_CHECK_INDEX(
-                        (self_i >= 0) && (self_i < self_numel),
-                        "index out of range in self");
-                    const scalar_t* self_ip =
-                        self_data_ptr + self_i * self_stride;
-                    *(result_data_ptr + i * result_stride) = *self_ip;
-                  }
-                });
-          });
-    } else {
-      AT_DISPATCH_V2(
-          self.scalar_type(),
-          "index_select",
-          AT_WRAP([&index_contig, &self, &result, &dim, &numel] {
-            auto self_stride = self.dim() == 0 ? 1 : self.stride(dim);
-            auto result_stride = result.dim() == 0 ? 1 : result.stride(dim);
+    AT_DISPATCH_V2(
+        self.scalar_type(),
+        "index_select",
+        AT_WRAP([&index_contig, &self, &result, &dim, &numel] {
+          auto self_stride = self.dim() == 0 ? 1 : self.stride(dim);
+          auto result_stride = result.dim() == 0 ? 1 : result.stride(dim);
 
-            auto self_data_ptr = self.const_data_ptr<scalar_t>();
-            auto result_data_ptr = result.data_ptr<scalar_t>();
-            auto self_numel = self.numel();
-            AT_DISPATCH_INDEX_TYPES(
-                index_contig.scalar_type(),
-                "index_select_out_cpu_",
-                [&index_contig,
-                 &numel,
-                 &self_numel,
-                 &self_data_ptr,
-                 &self_stride,
-                 &result_data_ptr,
-                 &result_stride] {
-                  auto index_data = index_contig.const_data_ptr<index_t>();
-                  for (const auto i : c10::irange(numel)) {
-                    auto self_i = index_data[i];
-                    TORCH_CHECK_INDEX(
-                        (self_i >= 0) && (self_i < self_numel),
-                        "index out of range in self");
-                    const scalar_t* self_ip =
-                        self_data_ptr + self_i * self_stride;
-                    *(result_data_ptr + i * result_stride) = *self_ip;
-                  }
-                });
-          }),
-          AT_EXPAND(AT_ALL_TYPES_AND_COMPLEX),
-          ScalarType::ComplexHalf,
-          ScalarType::Half,
-          ScalarType::Bool,
-          ScalarType::BFloat16,
-          AT_EXPAND(AT_FLOAT8_TYPES),
-          AT_EXPAND(AT_BAREBONES_UNSIGNED_TYPES));
-    }
+          auto self_data_ptr = self.const_data_ptr<scalar_t>();
+          auto result_data_ptr = result.data_ptr<scalar_t>();
+          auto self_numel = self.numel();
+          AT_DISPATCH_INDEX_TYPES(
+              index_contig.scalar_type(),
+              "index_select_out_cpu_",
+              [&index_contig,
+               &numel,
+               &self_numel,
+               &self_data_ptr,
+               &self_stride,
+               &result_data_ptr,
+               &result_stride] {
+                auto index_data = index_contig.const_data_ptr<index_t>();
+                for (const auto i : c10::irange(numel)) {
+                  auto self_i = index_data[i];
+                  TORCH_CHECK_INDEX(
+                      (self_i >= 0) && (self_i < self_numel),
+                      "index out of range in self");
+                  const scalar_t* self_ip =
+                      self_data_ptr + self_i * self_stride;
+                  *(result_data_ptr + i * result_stride) = *self_ip;
+                }
+              });
+        }),
+        AT_EXPAND(AT_ALL_TYPES_AND_COMPLEX),
+        ScalarType::ComplexHalf,
+        ScalarType::Half,
+        ScalarType::Bool,
+        ScalarType::BFloat16,
+        AT_EXPAND(AT_FLOAT8_TYPES),
+        AT_EXPAND(AT_BAREBONES_UNSIGNED_TYPES));
   }
 
   return result;
@@ -1898,16 +1815,6 @@ Tensor index_select_cpu_(const Tensor& self, int64_t dim, const Tensor& index) {
   return at::native::index_select_out_cpu_(self, dim, index, result);
 }
 
-Tensor index_select_quantized_cpu_(
-    const Tensor& self,
-    int64_t dim,
-    const Tensor& index) {
-  TORCH_CHECK(
-      self.qscheme() == kPerTensorAffine,
-      "Only per_tensor quantized quantized tensors are supported by index_select.")
-  Tensor result = at::empty_quantized({0}, self);
-  return at::native::index_select_out_cpu_(self, dim, index, result);
-}
 
 Tensor index_select_backward_symint(
     const Tensor& grad,
@@ -1951,40 +1858,8 @@ Tensor& index_fill_(
   dim = at::maybe_wrap_dim(dim, self_nonzero_dim);
   TORCH_CHECK(index.dim() <= 1, "Index has to be a vector/scalar");
 
-  // Prepare `index` for TensorIterator.
-  // It is restrided to be broadcastable over `self` in TensorIterator.
-  auto index_sizes = std::vector<int64_t>(self_nonzero_dim.dim(), 1);
-  auto index_strides = std::vector<int64_t>(self_nonzero_dim.dim(), 0);
-  index_sizes[dim] = index.numel();
-  index_strides[dim] =
-      (index.dim() > 0) ? index.stride(0) : 1; // `index` is 1d or scalar
-  auto index_restrided = index.as_strided(index_sizes, index_strides);
-
-  // Prepare `self` for TensorIterator.
-  // Restride `self` to not advance in dimension `dim`.
-  // We do not use squash_dim here because `index` will
-  // need to advance in this dimension.
-  // Note that self_sizes[dim] is set to index.numel().
-  // This is done so that self_sizes[dim] and index_sizes[dim]
-  // match as required by TensorIterator (input shape should
-  // strictly broadcast over output shape, i.e.
-  // output.shape[i] >= input.shape[i] for i in range(dims)).
-  auto self_sizes = self_nonzero_dim.sizes().vec();
-  auto self_strides = self_nonzero_dim.strides().vec();
-  self_sizes[dim] = index.numel();
-  self_strides[dim] = 0;
-  auto self_restrided = self_nonzero_dim.as_strided(self_sizes, self_strides);
-
-  auto iter = TensorIteratorConfig()
-                  // We do not check for overlap because `self` is restrided
-                  // with zero stride. Zero strides trigger memory overlap
-                  // assert within TensorIterator.
-                  .set_check_mem_overlap(false)
-                  .check_all_same_dtype(false)
-                  .resize_outputs(false)
-                  .add_output(self_restrided)
-                  .add_const_input(index_restrided)
-                  .build();
+  auto iter = make_index_along_dim_iterator(
+      self_nonzero_dim, dim, index, std::nullopt);
 
   auto self_dim_size = (self_nonzero_dim.sizes())[dim];
   auto self_dim_stride = (self_nonzero_dim.strides())[dim];
@@ -2031,16 +1906,9 @@ static bool can_use_expanded_index_path(
     const Tensor& index,
     const Tensor& src,
     bool is_scatter_like) {
-#ifdef USE_FBGEMM
   if (!fbgemm::is_radix_sort_accelerated_with_openmp()) {
     return false;
   }
-#else
-// On non-FBGEMM platforms, allow fast path only if OpenMP is available
-#ifndef _OPENMP
-  return false;
-#endif
-#endif
 
   if (!self.device().is_cpu()) {
     return false;
@@ -2320,17 +2188,6 @@ TORCH_IMPL_FUNC(scatter_value_out)
       scatter_fill_stub);
 }
 
-TORCH_IMPL_FUNC(scatter_reduce_out)
-(const Tensor& self,
- int64_t dim,
- const Tensor& index,
- const Tensor& src,
- const std::string_view reduce,
- const Tensor& out) {
-  scatter_impl(
-      self, dim, index, src, out, scatter_reduce_stub, scatter_stub, reduce);
-}
-
 TORCH_IMPL_FUNC(scatter_value_reduce_out)
 (const Tensor& self,
  int64_t dim,
@@ -2601,10 +2458,9 @@ static Tensor& masked_select_out_impl_cpu(
   auto mask_prefix_sum = at::empty(shape, self.options().dtype(at::kLong));
   auto mask_long_data = mask_long.const_data_ptr<int64_t>();
   auto mask_prefix_sum_data = mask_prefix_sum.data_ptr<int64_t>();
-  // TODO: Here can only use std::partial_sum for C++14,
-  // use std::exclusive_scan when PyTorch upgrades to C++17, which have better
-  // performance. std::exclusive_scan(mask_long_data, mask_long_data +
-  // mask_long.numel(), mask_prefix_sum_data, 0);
+  // TODO: std::exclusive_scan is the better fit and is available now, but the
+  // consumers below index off the inclusive sum, so the switch needs them
+  // audited first.
   std::partial_sum(
       mask_long_data, mask_long_data + mask_long.numel(), mask_prefix_sum_data);
 
@@ -2697,7 +2553,7 @@ inline std::tuple<Tensor, Tensor, int64_t> _take_along_dim_helper(
   return std::make_tuple(
       std::move(self_broadcasted),
       std::move(indices_broadcasted),
-      std::move(dim));
+      dim);
 }
 
 inline void checkDevice(CheckedFrom c, const Tensor& t, Device device) {
@@ -2967,8 +2823,8 @@ Tensor& nonzero_out_cpu(const Tensor& self, Tensor& result) {
 
               // +1 faster than additional condition check inside loop
               c10::SmallVector<int64_t, 33> sizes(ndim + 1, -1);
-              std::copy(
-                  self_sizes.begin(), self_sizes.end(), sizes.begin() + 1);
+              std::ranges::copy(
+                  self_sizes, sizes.begin() + 1);
               c10::SmallVector<int64_t, 33> current_idx(ndim + 1);
               if (begin > 0) {
                 auto idx = begin;

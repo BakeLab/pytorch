@@ -7,8 +7,7 @@ import pickle
 import weakref
 from abc import abstractmethod
 from collections.abc import Callable, Generator
-from typing import Any, NewType, Self, TypeVar
-from typing_extensions import override
+from typing import Any, NewType, override, Self, TypeVar
 
 from torch.utils._import_utils import import_dill
 
@@ -768,7 +767,7 @@ class _OpPickleData:
     @staticmethod
     def _pickle_op(
         name: str,
-        datacls: type["_OpOverloadPickleData"] | type["_OpOverloadPacketPickleData"],
+        datacls: type["_OpOverloadPickleData" | "_OpOverloadPacketPickleData"],
         options: Options,
     ) -> "_OpPickleData":
         if (ops_filter := options.ops_filter) and not ops_filter(name):

@@ -1,5 +1,5 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
+#include <ATen/cuda/CUDASparseHandle.h>
 #include <ATen/Dispatch.h>
 #include <ATen/OpMathType.h>
 #include <ATen/cuda/CUDADataType.h>
@@ -10,21 +10,22 @@
 #include <ATen/native/sparse/SparseBlasImpl.h>
 #include <ATen/native/sparse/cuda/SparseBlasImpl.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_convert_indices_from_csr_to_coo.h>
 #include <ATen/ops/_sparse_csr_tensor_unsafe_native.h>
 #include <ATen/ops/add.h>
 #include <ATen/ops/empty_strided.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/util/MaybeOwned.h>
 
 #include <optional>
+
+#ifdef USE_ROCM
+#define AT_CUSPARSE_SPSM_SOLVE hipsparseSpSM_solve_ex
+#else
+#define AT_CUSPARSE_SPSM_SOLVE cusparseSpSM_solve
+#endif
 
 namespace at::native::sparse::impl::cuda {
 
@@ -42,7 +43,6 @@ c10::MaybeOwned<Tensor> prepare_column_major_matrix_for_cusparse(
 c10::MaybeOwned<Tensor> inline prepare_dense_matrix_for_cusparse(
     const Tensor& tensor) {
 #if defined(USE_ROCM)
-  // CUDA < 11.0 doesn't support row-major layout, return column-major in this case
   return prepare_column_major_matrix_for_cusparse(tensor);
 #else
   if (is_blas_compatible_row_major_order(tensor) ||
@@ -1395,12 +1395,6 @@ void triangular_solve_out_sparse_csr(
               desc_spsv.descriptor()));
         });
   } else {
-    // this macro must exist outside the DISPATCH macro for windows builds
-#ifdef USE_ROCM
-#define ROCM_EXTRA_ARG ,nullptr
-#else
-#define ROCM_EXTRA_ARG
-#endif
     AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES(
         X.scalar_type(), "triangular_solve_out_sparse_csr_cuda_impl", [&] {
           scalar_t alpha = 1;
@@ -1442,7 +1436,7 @@ void triangular_solve_out_sparse_csr(
               desc_spsm.descriptor(),
               work_data.get()));
 
-          TORCH_CUDASPARSE_CHECK(cusparseSpSM_solve(
+          TORCH_CUDASPARSE_CHECK(AT_CUSPARSE_SPSM_SOLVE(
               handle,
               opA,
               opB,
@@ -1452,9 +1446,7 @@ void triangular_solve_out_sparse_csr(
               descX.descriptor(),
               compute_type,
               CUSPARSE_SPSM_ALG_DEFAULT,
-              desc_spsm.descriptor()
-              ROCM_EXTRA_ARG
-            ));
+              desc_spsm.descriptor()));
         });
   }
   if (!X.is_same(*X_)) {
@@ -1564,3 +1556,5 @@ void sampled_addmm_out_sparse_csr(
 }
 
 } // namespace at::native::sparse::impl::cuda
+
+#undef AT_CUSPARSE_SPSM_SOLVE

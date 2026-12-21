@@ -25,13 +25,12 @@ import __future__
 import collections
 import contextlib
 import functools
-import sys
 import types
 import warnings
 from collections.abc import Callable, Iterable
 from functools import wraps
 from typing import Any, cast, TypeVar
-from typing_extensions import ParamSpec
+from typing import ParamSpec
 
 import torch
 from torch._C import (
@@ -125,7 +124,6 @@ def get_ignored_functions() -> set[Callable]:
         torch.typename,
         torch.is_tensor,
         torch.is_storage,
-        torch.set_default_tensor_type,
         torch.set_default_device,
         torch.get_default_device,
         torch.set_rng_state,
@@ -137,38 +135,27 @@ def get_ignored_functions() -> set[Callable]:
         torch.save,
         torch.load,
         torch.set_printoptions,
-        torch.fork,
         torch.get_default_dtype,
         torch.get_num_interop_threads,
         torch.get_num_threads,
         torch.init_num_threads,
-        torch.import_ir_module,
-        torch.import_ir_module_from_buffer,
         torch.is_anomaly_enabled,
         torch.is_anomaly_check_nan_enabled,
         torch.is_grad_enabled,
-        torch.merge_type_from_type_comment,
-        torch.parse_ir,
         torch.parse_schema,
-        torch.parse_type_comment,
         torch.set_anomaly_enabled,
         torch.set_flush_denormal,
         torch.set_num_interop_threads,
         torch.set_num_threads,
-        torch.wait,
         torch.as_tensor,
         torch.from_numpy,
         torch.tensor,
         torch.default_generator,
-        torch.has_cuda,
-        torch.has_cudnn,
         torch.has_lapack,
         torch.device,
         torch.dtype,
         torch.finfo,
         torch.has_mkl,
-        torch.has_mps,
-        torch.has_mkldnn,
         torch.has_openmp,
         torch.iinfo,
         torch.memory_format,
@@ -198,7 +185,6 @@ def get_ignored_functions() -> set[Callable]:
         torch.empty,
         torch.empty_permuted,
         torch.empty_strided,
-        torch.empty_quantized,
         torch.export.export,
         torch.export.load,
         torch.export.register_dataclass,
@@ -214,12 +200,6 @@ def get_ignored_functions() -> set[Callable]:
         torch.kaiser_window,
         torch.linspace,
         torch.logspace,
-        torch.mkldnn_adaptive_avg_pool2d,
-        torch.mkldnn_convolution,
-        torch.mkldnn_max_pool2d,
-        torch.mkldnn_max_pool3d,
-        torch.mkldnn_linear_backward_weights,
-        torch.mkldnn_rnn_layer,
         torch.normal,
         torch.ones,
         torch.promote_types,
@@ -270,17 +250,6 @@ def get_ignored_functions() -> set[Callable]:
         # Doesn't actually take or return tensor arguments
         torch.nn.init.calculate_gain,
         # These are deprecated; don't test them
-        torch.nn.init.uniform,
-        torch.nn.init.normal,
-        torch.nn.init.constant,
-        torch.nn.init.eye,
-        torch.nn.init.dirac,
-        torch.nn.init.xavier_uniform,
-        torch.nn.init.xavier_normal,
-        torch.nn.init.kaiming_uniform,
-        torch.nn.init.kaiming_normal,
-        torch.nn.init.orthogonal,
-        torch.nn.init.sparse,
         torch.nested.to_padded_tensor,
         has_torch_function,
         handle_torch_function,
@@ -289,26 +258,11 @@ def get_ignored_functions() -> set[Callable]:
         torch.set_autocast_dtype,
         torch.get_autocast_dtype,
         torch.clear_autocast_cache,
-        torch.set_autocast_cpu_enabled,
-        torch.is_autocast_cpu_enabled,
-        torch.set_autocast_xla_enabled,
-        torch.is_autocast_xla_enabled,
-        torch.set_autocast_ipu_enabled,
-        torch.is_autocast_ipu_enabled,
-        torch.set_autocast_cpu_dtype,
-        torch.get_autocast_cpu_dtype,
-        torch.set_autocast_ipu_dtype,
-        torch.get_autocast_ipu_dtype,
-        torch.get_autocast_gpu_dtype,
-        torch.set_autocast_gpu_dtype,
-        torch.get_autocast_xla_dtype,
-        torch.set_autocast_xla_dtype,
         torch.autocast_increment_nesting,
         torch.autocast_decrement_nesting,
         torch.is_autocast_cache_enabled,
         torch.set_autocast_cache_enabled,
         torch.nn.functional.hardswish,
-        torch.is_vulkan_available,
         torch.are_deterministic_algorithms_enabled,
         torch.use_deterministic_algorithms,
         torch.is_deterministic_algorithms_warn_only_enabled,
@@ -317,7 +271,6 @@ def get_ignored_functions() -> set[Callable]:
         torch.get_deterministic_debug_mode,
         torch.set_float32_matmul_precision,
         torch.get_float32_matmul_precision,
-        torch.unify_type_list,
         torch.is_warn_always_enabled,
         torch.set_warn_always,
         torch.vmap,
@@ -340,11 +293,7 @@ def get_ignored_functions() -> set[Callable]:
         Tensor.__class__,
         Tensor.__subclasshook__,
         Tensor.__hash__,
-        Tensor.cholesky,
         Tensor.as_subclass,
-        Tensor.eig,
-        Tensor.lstsq,
-        Tensor.qr,
         Tensor.reinforce,
         Tensor.new,
         Tensor.new_tensor,
@@ -354,8 +303,6 @@ def get_ignored_functions() -> set[Callable]:
         Tensor.new_ones,
         Tensor.new_full,
         Tensor._make_subclass,
-        Tensor.solve,
-        Tensor.symeig,
         Tensor.stride,
         Tensor.unflatten,
         Tensor.to_sparse_coo,
@@ -393,8 +340,7 @@ def get_ignored_functions() -> set[Callable]:
         Tensor._philox_uniform_,
     }
 
-    if sys.version_info >= (3, 14):
-        functions.add(Tensor.__annotate__)
+    functions.add(Tensor.__annotate__)
 
     return functions
 
@@ -509,7 +455,7 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.bernoulli: lambda input, generator=None, out=None: -1,
         torch.bilinear: lambda input1, input2, weight, bias: -1,
         torch.binary_cross_entropy_with_logits: (
-            lambda input, target, weight=None, size_average=None, reduce=None, reduction="mean", pos_weight=None: -1
+            lambda input, target, weight=None, reduction="mean", pos_weight=None: -1
         ),
         torch.bincount: lambda input, weights=None, minlength=0: -1,
         torch.binomial: lambda count, prob, generator=None: -1,
@@ -531,13 +477,11 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.cdist: lambda x1, x2, p=2.0, compute_mode="use_mm_for_euclid_dist_if_necessary": -1,
         torch.ceil: lambda input, out=None: -1,
         torch.celu: lambda input, alpha=1.0, inplace=False: -1,
-        torch.chain_matmul: lambda *matrices, out=None: -1,
         torch.channel_shuffle: lambda input, groups: -1,
         torch.linalg.cholesky: lambda input, out=None: -1,
         torch.linalg.cholesky_ex: lambda input, check_errors=False, out=None: -1,
         torch.cholesky_inverse: lambda input, upper=False, out=None: -1,
         torch.cholesky_solve: lambda input1, input2, upper=False, out=None: -1,
-        torch.choose_qparams_optimized: lambda input, numel, n_bins, ratio, bit_width: -1,
         torch.chunk: lambda input, chunks, dim=0: -1,
         torch.clamp: lambda input, min=None, max=None, out=None: -1,
         torch.clip: lambda input, min=None, max=None, out=None: -1,
@@ -566,7 +510,7 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.conv_transpose3d: lambda input, weight, bias=None, stride=1, padding=0, output_padding=0, groups=1, dilation=1: -1,
         torch.corrcoef: lambda input: -1,
         torch.cos: lambda input, out=None: -1,
-        torch.cosine_embedding_loss: lambda input1, input2, target, margin=0, size_average=None, reduce=None, reduction="mean": -1,
+        torch.cosine_embedding_loss: lambda input1, input2, target, margin=0, reduction="mean": -1,
         torch.cosh: lambda input, out=None: -1,
         torch.cosine_similarity: lambda x1, x2, dim=1, eps=1e-8: -1,
         torch.count_nonzero: lambda input: -1,
@@ -582,7 +526,6 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.cumulative_trapezoid: lambda y, x=None, dim=-1: -1,
         torch.logcumsumexp: lambda input, dim, out=None: -1,
         torch.deg2rad: lambda input, out=None: -1,
-        torch.dequantize: lambda input: -1,
         torch.det: lambda input: -1,
         torch.linalg.det: lambda input: -1,  # alias for torch.det  # type: ignore[attr-defined]
         torch.detach: lambda input: -1,
@@ -624,20 +567,6 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.exp: lambda input, out=None: -1,
         torch.exp2: lambda input, out=None: -1,
         torch.expm1: lambda input, out=None: -1,
-        torch.fake_quantize_per_channel_affine: lambda input, scale, zero_point, axis, quant_min, quant_max: -1,
-        torch.fake_quantize_per_tensor_affine: lambda input, scale, zero_point, quant_min, quant_max: -1,
-        torch.fused_moving_avg_obs_fake_quant: (
-            lambda x, observer_on, fake_quant_on, averaging_const, running_min, running_max, scale, zero_point, quant_min, quant_max, ch_axis, per_row_fake_quant=False, symmetric_quant=False: -1
-        ),
-        torch.fbgemm_linear_fp16_weight: lambda input, packed_weight, bias, output: -1,
-        torch.fbgemm_linear_fp16_weight_fp32_activation: lambda input, packed_weight, bias, output: -1,
-        torch.fbgemm_linear_int8_weight: lambda input, weight, packed, col_offsets, weight_scale, weight_zero_point, bias: -1,
-        torch.fbgemm_linear_int8_weight_fp32_activation: (
-            lambda input, weight, packed, col_offsets, weight_scale, weight_zero_point, bias: -1
-        ),
-        torch.fbgemm_linear_quantize_weight: lambda input: -1,
-        torch.fbgemm_pack_gemm_matrix_fp16: lambda input: -1,
-        torch.fbgemm_pack_quantized_matrix: lambda input, a, b: -1,
         torch.feature_alpha_dropout: lambda input, p, train: -1,
         torch.feature_dropout: lambda input, p, train: -1,
         torch.fft.ifft: lambda input, n=None, dim=-1, norm=None: -1,
@@ -665,7 +594,6 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.flip: lambda input, dims: -1,
         torch.fliplr: lambda input: -1,
         torch.flipud: lambda input: -1,
-        torch.frobenius_norm: lambda input, dim=None, keepdim=False, out=None: -1,
         torch.floor: lambda input, out=None: -1,
         torch.floor_divide: lambda input, other: -1,
         torch.float_power: lambda input, exponent, out=None: -1,
@@ -684,7 +612,6 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.i0: lambda input, out=None: -1,
         torch.inner: lambda input, other, out=None: -1,
         torch.outer: lambda input, vec2, out=None: -1,
-        torch.ger: lambda input, vec2, out=None: -1,  # alias for torch.outer
         torch.gradient: lambda input, spacing=None, dim=None, edge_order=1: -1,
         torch.grid_sampler: lambda input, grid, interpolation_mode, padding_mode, align_corners: -1,
         torch.grid_sampler_2d: lambda input, grid, interpolation_mode, padding_mode, align_corners: -1,
@@ -697,7 +624,7 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.hardshrink: lambda input, lambd=0.5: -1,
         torch.hash_tensor: lambda input, dim=None, keepdim=False, mode=0, out=None: -1,
         torch.heaviside: lambda input, values, out=None: -1,
-        torch.hinge_embedding_loss: lambda input, target, margin=1.0, size_average=None, reduce=None, reduction="mean": -1,
+        torch.hinge_embedding_loss: lambda input, target, margin=1.0, reduction="mean": -1,
         torch.histc: lambda input, bins=100, min=0, max=0, out=None: -1,
         torch.histogram: lambda input, bins=100, min=None, max=None, weight=None, density=False, out=None: -1,
         torch.histogramdd: lambda input, bins, range=None, weight=None, density=False: -1,
@@ -724,7 +651,6 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.instance_norm: (
             lambda input, running_mean, running_var, weight, bias, use_input_stats, momentum, eps, cudnn_enabled: -1
         ),
-        torch.int_repr: lambda input: -1,
         torch.inverse: lambda input, out=None: -1,
         torch.linalg.inv: lambda input, out=None: -1,
         torch.linalg.inv_ex: lambda input, check_errors=False, out=None: -1,
@@ -742,7 +668,7 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.istft: (
             lambda input, n_fft, hop_length=None, win_length=None, window=None, center=True, normalized=False, onesided=None, length=None, return_complex=False: -1
         ),
-        torch.kl_div: lambda input, target, size_average=None, reduce=None, reduction="mean", log_target=False: -1,
+        torch.kl_div: lambda input, target, reduction="mean", log_target=False: -1,
         torch.kron: lambda input, other: -1,
         torch.kthvalue: lambda input, k, dim=None, keepdim=False, out=None: -1,
         torch.linalg.ldl_factor_ex: lambda input, hermitian=False, check_errors=False, out=None: -1,
@@ -775,9 +701,7 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.lstm_cell: lambda input, hx, w_ih, w_hh, b_ih=None, b_hh=None: -1,
         torch.lt: lambda input, other, out=None: -1,
         torch.less: lambda input, other, out=None: -1,
-        torch.lu: lambda A, pivot=True, get_infos=False, out=None: -1,
-        torch.lu_solve: lambda b, LU_data, LU_pivots, out=None: -1,
-        torch.margin_ranking_loss: lambda input1, input2, target, margin=0, size_average=None, reduce=None, reduction="mean": -1,  # type: ignore[attr-defined]
+        torch.margin_ranking_loss: lambda input1, input2, target, margin=0, reduction="mean": -1,  # type: ignore[attr-defined]
         torch.masked_fill: lambda input, mask, value: -1,
         torch.masked_scatter: lambda input, mask, source: -1,
         torch.masked_select: lambda input, mask, out=None: -1,
@@ -872,17 +796,17 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         ),
         torch.nn.functional.bilinear: lambda input1, input2, weight, bias=None: -1,
         torch.nn.functional.binary_cross_entropy: (
-            lambda input, target, weight=None, size_average=None, reduce=None, reduction="mean": -1
+            lambda input, target, weight=None, reduction="mean": -1
         ),
         torch.nn.functional.binary_cross_entropy_with_logits: (
-            lambda input, target, weight=None, size_average=None, reduce=None, reduction="mean", pos_weight=None: -1
+            lambda input, target, weight=None, reduction="mean", pos_weight=None: -1
         ),
         torch.nn.functional.celu: lambda input, alpha=1.0, inplace=False: -1,
         torch.nn.functional.cosine_embedding_loss: (
-            lambda input1, input2, target, margin=0, size_average=None, reduce=None, reduction="mean": -1
+            lambda input1, input2, target, margin=0, reduction="mean": -1
         ),
         torch.nn.functional.cross_entropy: (
-            lambda input, target, weight=None, size_average=None, ignore_index=-100, reduce=None, reduction="mean", label_smoothing=0.0: -1
+            lambda input, target, weight=None, ignore_index=-100, reduction="mean", label_smoothing=0.0: -1
         ),
         torch.nn.functional.linear_cross_entropy: (
             lambda input, linear_weight, target, linear_bias=None, weight=None, reduction="mean", ignore_index=None, label_smoothing=0.0, options=None: -1
@@ -924,7 +848,7 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.nn.functional.hardshrink: lambda input, lambd=0.5: -1,
         torch.nn.functional.hardtanh: lambda input, min_val=-1.0, max_val=1.0, inplace=False: -1,
         torch.nn.functional.hinge_embedding_loss: (
-            lambda input, target, margin=1.0, size_average=None, reduce=None, reduction="mean": -1
+            lambda input, target, margin=1.0, reduction="mean": -1
         ),
         torch.nn.functional.instance_norm: (
             lambda input, running_mean=None, running_var=None, weight=None, bias=None, use_input_stats=True, momentum=0.1, eps=1e-05: -1
@@ -932,8 +856,8 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.nn.functional.interpolate: (
             lambda input, size=None, scale_factor=None, mode="nearest", align_corners=None, recompute_scale_factor=None, antialias=False: -1
         ),
-        torch.nn.functional.kl_div: lambda input, target, size_average=None, reduce=None, reduction="mean", log_target=False: -1,
-        torch.nn.functional.l1_loss: lambda input, target, size_average=None, reduce=None, reduction="mean", weight=None: -1,
+        torch.nn.functional.kl_div: lambda input, target, reduction="mean", log_target=False: -1,
+        torch.nn.functional.l1_loss: lambda input, target, reduction="mean", weight=None: -1,
         torch.nn.functional.layer_norm: lambda input, normalized_shape, weight=None, bias=None, eps=1e-05: -1,
         torch.nn.functional.leaky_relu: lambda input, negative_slope=0.01, inplace=False: -1,
         torch.nn.functional.linear: lambda input, weight, bias=None: -1,
@@ -944,7 +868,7 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.nn.functional.lp_pool2d: lambda input, norm_type, kernel_size, stride=None, ceil_mode=False: -1,
         torch.nn.functional.lp_pool3d: lambda input, norm_type, kernel_size, stride=None, ceil_mode=False: -1,
         torch.nn.functional.margin_ranking_loss: (
-            lambda input1, input2, target, margin=0, size_average=None, reduce=None, reduction="mean": -1
+            lambda input1, input2, target, margin=0, reduction="mean": -1
         ),
         torch.nn.functional.max_pool1d: (
             lambda input, kernel_size, stride=None, padding=0, dilation=1, ceil_mode=False, return_indices=False: -1
@@ -967,28 +891,28 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.nn.functional.max_unpool1d: lambda input, indices, kernel_size, stride=None, padding=0, output_size=None: -1,
         torch.nn.functional.max_unpool2d: lambda input, indices, kernel_size, stride=None, padding=0, output_size=None: -1,
         torch.nn.functional.max_unpool3d: lambda input, indices, kernel_size, stride=None, padding=0, output_size=None: -1,
-        torch.nn.functional.mse_loss: lambda input, target, size_average=None, reduce=None, reduction="mean", weight=None: -1,
+        torch.nn.functional.mse_loss: lambda input, target, reduction="mean", weight=None: -1,
         torch.nn.functional.multi_head_attention_forward: (
             lambda query, key, value, embed_dim_to_check, num_heads, in_proj_weight, in_proj_bias, bias_k, bias_v, add_zero_attn, dropout_p, out_proj_weight, out_proj_bias, training=True, key_padding_mask=None, need_weights=True, attn_mask=None, use_separate_proj_weight=False, q_proj_weight=None, k_proj_weight=None, v_proj_weight=None, static_k=None, static_v=None, average_attn_weights=None, is_causal=False: -1
         ),
         torch.nn.functional.multi_margin_loss: (
-            lambda input, target, p=1, margin=1.0, weight=None, size_average=None, reduce=None, reduction="mean": -1
+            lambda input, target, p=1, margin=1.0, weight=None, reduction="mean": -1
         ),
         torch.nn.functional.multilabel_margin_loss: (
-            lambda input, target, size_average=None, reduce=None, reduction="mean": -1
+            lambda input, target, reduction="mean": -1
         ),
         torch.nn.functional.multilabel_soft_margin_loss: (
-            lambda input, target, weight=None, size_average=None, reduce=None, reduction="mean": -1
+            lambda input, target, weight=None, reduction="mean": -1
         ),
         torch.nn.functional.nll_loss: (
-            lambda input, target, weight=None, size_average=None, ignore_index=-100, reduce=None, reduction="mean": -1
+            lambda input, target, weight=None, ignore_index=-100, reduction="mean": -1
         ),
         torch.nn.functional.normalize: lambda input, p=2, dim=1, eps=1e-12, out=None: -1,
         torch.nn.functional.one_hot: lambda tensor, num_classes=-1: -1,
         torch.nn.functional.pad: lambda input, pad, mode="constant", value=0: -1,
         torch.nn.functional.pairwise_distance: lambda x1, x2, p=2.0, eps=1e-06, keepdim=False: -1,
         torch.nn.functional.poisson_nll_loss: (
-            lambda input, target, log_input=True, full=False, size_average=None, eps=1e-08, reduce=None, reduction="mean": -1
+            lambda input, target, log_input=True, full=False, eps=1e-08, reduction="mean": -1
         ),
         torch.nn.functional.prelu: lambda input, weight: -1,
         torch.nn.functional.relu: lambda input, inplace=False: -1,
@@ -999,9 +923,9 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.nn.functional.silu: lambda input, inplace=False: -1,
         torch.nn.functional.mish: lambda input, inplace=False: -1,
         torch.nn.functional.scaled_dot_product_attention: lambda query, key, value, attn_mask=None, dropout_p=0.0: -1,
-        torch.nn.functional.smooth_l1_loss: lambda input, target, size_average=None, reduce=None, reduction="mean", beta=1.0: -1,
+        torch.nn.functional.smooth_l1_loss: lambda input, target, reduction="mean", beta=1.0: -1,
         torch.nn.functional.huber_loss: lambda input, target, reduction="mean", delta=1.0, weight=None: -1,
-        torch.nn.functional.soft_margin_loss: lambda input, target, size_average=None, reduce=None, reduction="mean": -1,
+        torch.nn.functional.soft_margin_loss: lambda input, target, reduction="mean": -1,
         torch.nn.functional.softmax: lambda input, dim=None, _stacklevel=3, dtype=None: -1,
         torch.nn.functional.softmin: lambda input, dim=None, _stacklevel=3, dtype=None: -1,
         torch.nn.functional.softplus: lambda input, beta=1, threshold=20: -1,
@@ -1010,7 +934,7 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.nn.functional.tanhshrink: lambda input: -1,
         torch.nn.functional.threshold: lambda input, threshold, value, inplace=False: -1,
         torch.nn.functional.triplet_margin_loss: (
-            lambda anchor, positive, negative, margin=1.0, p=2, eps=1e-06, swap=False, size_average=None, reduce=None, reduction="mean": -1
+            lambda anchor, positive, negative, margin=1.0, p=2, eps=1e-06, swap=False, reduction="mean": -1
         ),
         torch.nn.functional.triplet_margin_with_distance_loss: (
             lambda anchor, positive, negative, *, distance_function=None, margin=1.0, swap=False, reduction="mean": -1
@@ -1023,7 +947,6 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.nonzero: lambda input, as_tuple=False: -1,
         torch.nonzero_static: lambda input, *, size, fill_value=-1: -1,
         torch.argwhere: lambda input: -1,
-        torch.norm: lambda input, p="fro", dim=None, keepdim=False, out=None, dtype=None: -1,
         torch.linalg.norm: lambda input, ord=None, dim=None, keepdim=False, out=None, dtype=None: -1,
         torch.linalg.vector_norm: lambda input, ord=2, dim=None, keepdim=False, out=None, dtype=None: -1,
         torch.linalg.matrix_norm: lambda input, ord="fro", dim=(
@@ -1031,7 +954,6 @@ def get_testing_overrides() -> dict[Callable, Callable]:
             -1,
         ), keepdim=False, out=None, dtype=None: -1,
         torch.norm_except_dim: lambda v, pow=2, dim=0: -1,
-        torch.nuclear_norm: lambda input, p="fro", dim=None, keepdim=False, out=None, dtype=None: -1,
         torch.numel: lambda input: -1,
         torch.orgqr: lambda input, tau: -1,
         torch.ormqr: lambda input, input2, input3, left=True, transpose=False: -1,
@@ -1052,49 +974,10 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.pow: lambda input, exponent, out=None: -1,
         torch.prod: lambda input, dtype=None: -1,
         torch.put: lambda input, index, source, accumulate=False: -1,
-        torch.q_per_channel_axis: lambda input: -1,
-        torch.q_per_channel_scales: lambda input: -1,
-        torch.q_per_channel_zero_points: lambda input: -1,
-        torch.q_scale: lambda input: -1,
-        torch.q_zero_point: lambda input: -1,
         torch.linalg.qr: lambda input, mode="reduced", out=None: -1,
         torch.linalg.polar: lambda A, out=None: -1,
         torch.quantile: lambda input, q, dim=None, keepdim=False, interpolation="linear", out=None: -1,
         torch.nanquantile: lambda input, q, dim=None, keepdim=False, interpolation="linear", out=None: -1,
-        torch.quantize_per_channel: lambda input, scales, zero_points, axis, dtype: -1,
-        torch.quantize_per_tensor: lambda input, scale, zero_point, dtype: -1,
-        torch.quantize_per_tensor_dynamic: lambda input, dtype, reduce_range: -1,
-        torch.quantized_batch_norm: lambda input, weight, bias, mean, var, eps, output_scale, output_zero_point: -1,
-        torch.quantized_gru_cell: (
-            lambda input, hx, w_ih, w_hh, b_ih, b_hh, packed_ih, packed_hh, col_offsets_ih, col_offsets_hh, scale_ih, scale_hh, zero_point_ih, zero_point_hh: -1
-        ),
-        torch.quantized_lstm_cell: (
-            lambda input, hx, w_ih, w_hh, b_ih, b_hh, packed_ih, packed_hh, col_offsets_ih, col_offsets_hh, scale_ih, scale_hh, zero_point_ih, zero_point_hh: -1
-        ),
-        torch.quantized_max_pool1d: (
-            lambda input, kernel_size, stride=(), padding=(0,), dilation=(
-                1,
-            ), ceil_mode=False: -1
-        ),
-        torch.quantized_max_pool2d: (
-            lambda input, kernel_size, stride=(), padding=(0, 0), dilation=(
-                1,
-                1,
-            ), ceil_mode=False: -1
-        ),
-        torch.quantized_max_pool3d: (
-            lambda input, kernel_size, stride=(), padding=(0, 0, 0), dilation=(
-                1,
-                1,
-                1,
-            ), ceil_mode=False: -1
-        ),
-        torch.quantized_rnn_relu_cell: (
-            lambda input, hx, w_ih, w_hh, b_ih, b_hh, packed_ih, packed_hh, col_offsets_ih, col_offsets_hh, scale_ih, scale_hh, zero_point_ih, zero_point_hh: -1
-        ),
-        torch.quantized_rnn_tanh_cell: (
-            lambda input, hx, w_ih, w_hh, b_ih, b_hh, packed_ih, packed_hh, col_offsets_ih, col_offsets_hh, scale_ih, scale_hh, zero_point_ih, zero_point_hh: -1
-        ),
         torch.rad2deg: lambda input, out=None: -1,
         torch.ravel: lambda input: -1,
         torch.real: lambda input, out=None: -1,
@@ -1180,7 +1063,6 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch._sym_acos: lambda input: -1,
         torch._sym_atan: lambda input: -1,
         torch.nansum: lambda input, dim=None: -1,
-        torch.svd: lambda input, some=True, compute_uv=True, out=None: -1,
         torch.svd_lowrank: lambda input, q=6, niter=2, M=None: -1,
         torch.linalg.svd: lambda input, full_matrices=True, out=None: -1,
         torch.linalg.svdvals: lambda input, out=None: -1,
@@ -1262,7 +1144,7 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.linalg.solve_triangular: lambda input, B, upper, left=True, unitriangular=False: -1,
         torch.tril: lambda input, diagonal=0, out=None: -1,
         torch.triplet_margin_loss: (
-            lambda anchor, positive, negative, margin=1.0, p=2, eps=1e-06, swap=False, size_average=None, reduce=None, reduction="mean": -1
+            lambda anchor, positive, negative, margin=1.0, p=2, eps=1e-06, swap=False, reduction="mean": -1
         ),
         torch.triu: lambda input, diagonal=0, out=None: -1,
         torch.true_divide: lambda input, other: -1,
@@ -1282,10 +1164,6 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         torch.vsplit: lambda input, indices_or_sections: -1,
         torch.vstack: lambda tensors, out=None: -1,
         torch.where: lambda condition, x=None, y=None: -1,
-        torch._wrapped_linear_prepack: lambda weight, weight_scale, weight_zero_point, bias : -1,
-        torch._wrapped_quantized_linear_prepacked: (
-            lambda input, input_scale, input_zero_point, prepacked, out_scale, out_zero_point, out_channel : -1
-        ),
         torch.zeros_like: lambda input, dtype=None, layout=None, device=None, requires_grad=False: -1,
         torch._fw_primal_copy: lambda self, level: -1,
         torch._make_dual_copy: lambda primal, tangent, level: -1,
@@ -1382,21 +1260,16 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         Tensor.dtype.__get__: lambda self: -1,
         Tensor.is_cuda.__get__: lambda self: -1,
         Tensor.is_cpu.__get__: lambda self: -1,
-        Tensor.is_xla.__get__: lambda self: -1,
         Tensor.is_xpu.__get__: lambda self: -1,
-        Tensor.is_ipu.__get__: lambda self: -1,
         Tensor.is_leaf.__get__: lambda self: -1,
         Tensor.retains_grad.__get__: lambda self: -1,
         Tensor.is_meta.__get__: lambda self: -1,
         Tensor.is_mps.__get__: lambda self: -1,
-        Tensor.is_mtia.__get__: lambda self: -1,
         Tensor.is_nested.__get__: lambda self: -1,
-        Tensor.is_maia.__get__: lambda self: -1,
         Tensor.is_mkldnn.__get__: lambda self: -1,
         Tensor.is_quantized.__get__: lambda self: -1,
         Tensor.is_sparse.__get__: lambda self: -1,
         Tensor.is_sparse_csr.__get__: lambda self: -1,
-        Tensor.is_vulkan.__get__: lambda self: -1,
         Tensor.itemsize.__get__: lambda self: -1,
         Tensor.layout.__get__: lambda self: -1,
         Tensor.name.__get__: lambda self: -1,
@@ -1436,9 +1309,7 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         Tensor.copy_: lambda self, src, non_blocking=False: -1,
         Tensor.cpu: lambda self, memory_format=torch.preserve_format: -1,
         Tensor.cuda: lambda self, memory_format=torch.preserve_format: -1,
-        Tensor.mtia: lambda self, memory_format=torch.preserve_format: -1,
         Tensor.xpu: lambda self, memory_format=torch.preserve_format: -1,
-        Tensor.ipu: lambda self, memory_format=torch.preserve_format: -1,
         Tensor.const_data_ptr: lambda self: -1,
         Tensor.data_ptr: lambda self: -1,
         Tensor.dense_dim: lambda self: -1,
@@ -1486,7 +1357,6 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         Tensor.permute: lambda self, *dims: -1,
         Tensor.pin_memory: lambda self: -1,
         Tensor.put_: lambda self, indices, tensor, accumulate=False: -1,
-        Tensor.qscheme: lambda self: -1,
         Tensor.random_: lambda self, from_=0, to=None, *, generator=None: -1,
         Tensor.record_stream: lambda self, stream: -1,
         Tensor.register_hook: lambda self, hook: -1,
@@ -1522,7 +1392,6 @@ def get_testing_overrides() -> dict[Callable, Callable]:
         Tensor._to_dense: lambda self, dtype=None, masked_grad=None: -1,
         Tensor.to_sparse: lambda self: -1,
         Tensor.tolist: lambda self: -1,
-        Tensor.to_mkldnn: lambda self: -1,
         Tensor.type_as: lambda self, other: -1,
         Tensor.unfold: lambda self, dimension, size, step: -1,
         Tensor.uniform_: lambda self, from_=0, to=1: -1,

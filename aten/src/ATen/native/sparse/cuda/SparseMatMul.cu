@@ -10,14 +10,9 @@
 #include <cuda_runtime.h>
 #include <type_traits>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_sparse_sparse_matmul_native.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_like_native.h>
-#endif
 
 #include <thrust/device_ptr.h>
 #include <thrust/for_each.h>
@@ -25,6 +20,7 @@
 
 #include <ATen/cuda/cub.cuh>
 #include <ATen/cuda/CUDAContext.h>
+#include <ATen/cuda/CUDASparseHandle.h>
 #include <ATen/cuda/CUDADataType.h>
 #include <ATen/cuda/CUDAUtils.h>
 #include <ATen/cuda/ThrustAllocator.h>
@@ -46,8 +42,8 @@ namespace {
 using namespace at::sparse;
 
 Tensor _to_csr_int(const Tensor& rowIndices, int64_t dim, int64_t nnz) {
-  Tensor csr = at::empty({dim + 1}, CUDA(kInt));
-  Tensor rowIndicesInt = at::empty({rowIndices.size(0)}, CUDA(kInt));
+  Tensor csr = at::empty({dim + 1}, at::device(at::kCUDA).dtype(at::kInt));
+  Tensor rowIndicesInt = at::empty({rowIndices.size(0)}, at::device(at::kCUDA).dtype(at::kInt));
   rowIndicesInt.copy_(rowIndices);
   sparse::cuda::Xcoo2csr(
       rowIndicesInt.const_data_ptr<int32_t>(), nnz, dim, csr.mutable_data_ptr<int32_t>());
@@ -252,8 +248,6 @@ struct CusparseMatrixMultiplyOp {
         "sparse_mm: Float16 and BFloat16 are not supported on ROCm");
     #else // defined(USE_ROCM)
     cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
-    TORCH_CHECK(prop->major >= 5 && !((10*prop->major + prop->minor) < 53 && computeType == CUDA_R_16F),
-        "sparse_mm: CUDA Float16 requires compute capability >= 53 (current: ", prop->major, prop->minor, ")");
     TORCH_CHECK(!(prop->major < 8 && computeType == CUDA_R_16BF),
         "sparse_mm: CUDA BFloat16 requires compute capability >= 80 (current: ", prop->major, prop->minor, ")");
     #endif // defined(USE_ROCM)

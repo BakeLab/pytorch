@@ -3,13 +3,13 @@
  */
 
 #include <ATen/cuda/CUDAContextLight.h>
+#include <ATen/cuda/CUDABlasHandle.h>
 #include <ATen/cuda/CUDABlas.h>
 #include <ATen/cuda/Exceptions.h>
 #include <ATen/cuda/CUDADataType.h>
 #include <ATen/cuda/tunable/Tunable.h>
 #include <ATen/cuda/tunable/TunableGemm.h>
 #include <c10/macros/Export.h>
-#include <c10/util/irange.h>
 
 #include <ATen/cuda/detail/BLASConstants.h>
 #include <ATen/cuda/detail/CublasLtUtils.h>
@@ -22,8 +22,6 @@
 #include <rocblas/rocblas.h>
 #include <ATen/native/hip/ck_gemm.h>
 #include <ATen/native/hip/ck_bgemm.h>
-#define PYTORCH_ROCBLAS_VERSION_DECIMAL (ROCBLAS_VERSION_MAJOR * 100 + ROCBLAS_VERSION_MINOR)
-#define USE_GEMM_FLAGS_FP16_ALT_IMPL (PYTORCH_ROCBLAS_VERSION_DECIMAL >= 242)
 // needed to work around calling rocblas API instead of hipblas API
 static rocblas_operation hipOperationToRocOperation(hipblasOperation_t op)
 {
@@ -45,45 +43,32 @@ static hipblasStatus_t rocBLASStatusToHIPStatus(rocblas_status error)
     case rocblas_status_size_unchanged:
     case rocblas_status_size_increased:
     case rocblas_status_success:
+    case rocblas_status_continue:
+    case rocblas_status_perf_degraded:
         return HIPBLAS_STATUS_SUCCESS;
     case rocblas_status_invalid_handle:
         return HIPBLAS_STATUS_NOT_INITIALIZED;
     case rocblas_status_not_implemented:
+    case rocblas_status_excluded_from_build:
         return HIPBLAS_STATUS_NOT_SUPPORTED;
     case rocblas_status_invalid_pointer:
     case rocblas_status_invalid_size:
     case rocblas_status_invalid_value:
+    case rocblas_status_size_query_mismatch:
         return HIPBLAS_STATUS_INVALID_VALUE;
     case rocblas_status_memory_error:
         return HIPBLAS_STATUS_ALLOC_FAILED;
     case rocblas_status_internal_error:
         return HIPBLAS_STATUS_INTERNAL_ERROR;
+    case rocblas_status_check_numerics_fail:
+        return HIPBLAS_STATUS_EXECUTION_FAILED;
+    case rocblas_status_arch_mismatch:
+        return HIPBLAS_STATUS_ARCH_MISMATCH;
     }
     TORCH_CHECK(false, "HIPBLAS_STATUS_INVALID_ENUM");
 }
 // hipblas does not have hipblasSetMathMode
 #define hipblasSetMathMode(handle, flags) HIPBLAS_STATUS_SUCCESS
-// until we use hiblas v2
-// hipify correctly maps things like CUDA_R_16F to HIP_R_16F,
-// however hipblas v1 is still using its custom type
-#ifndef HIPBLAS_V2
-#define HIP_R_16F  HIPBLAS_R_16F
-#define HIP_R_32F  HIPBLAS_R_32F
-#define HIP_R_64F  HIPBLAS_R_64F
-#define HIP_C_16F  HIPBLAS_C_16F
-#define HIP_C_32F  HIPBLAS_C_32F
-#define HIP_C_64F  HIPBLAS_C_64F
-#define HIP_R_8I   HIPBLAS_R_8I
-#define HIP_R_8U   HIPBLAS_R_8U
-#define HIP_R_32I  HIPBLAS_R_32I
-#define HIP_R_32U  HIPBLAS_R_32U
-#define HIP_C_8I   HIPBLAS_C_8I
-#define HIP_C_8U   HIPBLAS_C_8U
-#define HIP_C_32I  HIPBLAS_C_32I
-#define HIP_C_32U  HIPBLAS_C_32U
-#define HIP_R_16BF HIPBLAS_R_16B
-#define HIP_C_16BF HIPBLAS_C_16B
-#endif
 #endif
 
 #define CUDABLAS_POSINT_CHECK(FD, X)         \
@@ -120,7 +105,7 @@ void _cublasAdjustLdLevel2(int64_t m, int64_t n, int64_t* lda) {
     *lda = std::max<int64_t>(m, 1);
 }
 
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 12000
+#if !defined(USE_ROCM)
 class CuBlasSMCarveoutGuard {
  public:
   explicit CuBlasSMCarveoutGuard(cublasHandle_t handle) : handle_(handle) {
@@ -223,7 +208,7 @@ using detail::CuBlasLtMatmulDescriptor;
 using detail::CuBlasLtMatrixLayout;
 using detail::CuBlasLtMatmulPreference;
 using detail::CublasLtWorkspace;
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 13030
+#if !defined(USE_ROCM)
 using detail::CuBlasLtGroupedMatrixLayout;
 #endif
 
@@ -252,15 +237,6 @@ using detail::CuBlasLtGroupedMatrixLayout;
 
 template <typename Dtype, typename C_Dtype = Dtype>
 static inline bool bgemm_internal_cublaslt(CUDABLAS_BGEMM_ARGTYPES_AND_C_DTYPE(Dtype, C_Dtype)) {
-#if defined(USE_ROCM) && ROCM_VERSION == 60400
-  // regression in ROCm 6.4, planned fixed in 6.4.1, hipblaslt TT fp32 calculation errors
-  // best to disallow hipblaslt for this specific case
-  if constexpr (std::is_same_v<Dtype, float>) {
-    if (detail::cublasOpFromChar(transa) == CUBLAS_OP_T && detail::cublasOpFromChar(transb) == CUBLAS_OP_T) {
-        return false;
-    }
-  }
-#endif
   const auto type_info = detail::getCublasLtTypeInfo<Dtype, C_Dtype>();
   const cudaDataType_t abType = type_info.ab_type;
   const cudaDataType_t cType = type_info.c_type;
@@ -505,7 +481,7 @@ void bgemm_internal_cublas<float>(CUDABLAS_BGEMM_ARGTYPES(float)) {
   detail::cublasAdjustLdLevel3(transa, transb, m, n, k, &lda, &ldb, &ldc);
   BGEMM_CHECK_ARGVALUES(float);
   auto compute_type = CUBLAS_COMPUTE_32F;
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 12090
+#if !defined(USE_ROCM)
   if (useBF16x9()) {
     compute_type = CUBLAS_COMPUTE_32F_EMULATED_16BFX9;
   }
@@ -583,12 +559,11 @@ inline void bgemm_internal_cublas_half_helper(CUDABLAS_BGEMM_ARGTYPES_AND_C_DTYP
   void * beta_ptr = &fbeta;
 #ifdef USE_ROCM
   auto raw_handle = static_cast<cublasHandle_t>(handle);
-  int flag = 0;
+  int flag = at::ROCmBackwardPassGuard::is_backward_pass()
+      ? rocblas_gemm_flags_fp16_alt_impl
+      : 0;
   rocblas_datatype c_type = std::is_same<C_Dtype, float>::value ? rocblas_datatype_f32_r : rocblas_datatype_f16_r;
   rocblas_datatype d_type = c_type;
-#if USE_GEMM_FLAGS_FP16_ALT_IMPL
-  flag = at::ROCmBackwardPassGuard::is_backward_pass() ? rocblas_gemm_flags_fp16_alt_impl : 0;
-#endif
   TORCH_CUDABLAS_CHECK(rocBLASStatusToHIPStatus(rocblas_gemm_strided_batched_ex(
                                     reinterpret_cast<rocblas_handle>(raw_handle),
                                    hipOperationToRocOperation(opa),
@@ -600,41 +575,19 @@ inline void bgemm_internal_cublas_half_helper(CUDABLAS_BGEMM_ARGTYPES_AND_C_DTYP
                                    (int) num_batches, rocblas_datatype_f32_r, rocblas_gemm_algo_standard,
                                    0, flag)));
 #else
-  cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
-  if (prop->major >= 7 && at::globalContext().allowFP16AccumulationCuBLAS()) {
+  if (at::globalContext().allowFP16AccumulationCuBLAS()) {
     halpha = alpha;
     hbeta = beta;
     compute_type = CUDA_R_16F;
     alpha_ptr = &halpha;
     beta_ptr = &hbeta;
   }
-  if (prop->major >= 5){
-    TORCH_CUDABLAS_CHECK(cublasGemmStridedBatchedEx(
-      handle, opa, opb, m, n, k,
-      alpha_ptr, a, CUDA_R_16F, lda, stridea,
-      b, CUDA_R_16F, ldb, strideb, beta_ptr,
-      c, std::is_same_v<C_Dtype, float> ? CUDA_R_32F : CUDA_R_16F, ldc, stridec,
-      num_batches, compute_type, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
-  } else {
-    for (const auto i : c10::irange(num_batches)) {
-      if (std::is_same_v<C_Dtype, float>) {
-        float* c_ptr = (float*)(c + i * stridec);
-        at::cuda::blas::gemm<at::Half, float>(
-            transa, transb,
-            m, n, k,
-            alpha, (a + i * stridea), lda,
-            (b + i * strideb), ldb, beta,
-            c_ptr, ldc);
-      } else {
-        at::cuda::blas::gemm<at::Half>(
-            transa, transb,
-            m, n, k,
-            alpha, (a + i * stridea), lda,
-            (b + i * strideb), ldb, beta,
-            (c + i * stridec), ldc);
-      }
-    }
-  }
+  TORCH_CUDABLAS_CHECK(cublasGemmStridedBatchedEx(
+    handle, opa, opb, m, n, k,
+    alpha_ptr, a, CUDA_R_16F, lda, stridea,
+    b, CUDA_R_16F, ldb, strideb, beta_ptr,
+    c, std::is_same_v<C_Dtype, float> ? CUDA_R_32F : CUDA_R_16F, ldc, stridec,
+    num_batches, compute_type, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
 #endif // USE_ROCM
 }
 
@@ -757,17 +710,6 @@ template <>
 void bgemm_internal<at::Half>(CUDABLAS_BGEMM_ARGTYPES(at::Half))
 {
   auto preferred = at::globalContext().blasPreferredBackend();
-#ifdef USE_ROCM
-  // hipBLASLt has no equivalent of rocblas_gemm_flags_fp16_alt_impl on gfx90a,
-  // so a backward fp16 GEMM on the hipBLASLt path silently flushes subnormals
-  // (issue #182952). Route fp16 backward GEMMs to rocBLAS so the
-  // ROCmBackwardPassGuard / fp16_alt_impl handling still applies.
-  if (preferred == BlasBackend::Cublaslt &&
-      at::ROCmBackwardPassGuard::is_backward_pass() &&
-      at::detail::getCUDAHooks().isGPUArch({"gfx90a"})) {
-    preferred = BlasBackend::Cublas;
-  }
-#endif
   if (preferred == BlasBackend::Cublaslt) {
     if (!bgemm_internal_cublaslt<at::Half>(CUDABLAS_BGEMM_ARGS(at::Half))) {
       bgemm_internal_cublas<at::Half>(CUDABLAS_BGEMM_ARGS(at::Half));
@@ -810,21 +752,12 @@ void bgemm_internal<at::Half, float>(CUDABLAS_BGEMM_ARGTYPES_AND_C_DTYPE(at::Hal
   }
 
   auto preferred = at::globalContext().blasPreferredBackend();
-#ifdef USE_ROCM
-  // See bgemm_internal<at::Half>: reroute fp16 backward GEMMs off hipBLASLt on
-  // gfx90a to preserve subnormals (issue #182952).
-  if (preferred == BlasBackend::Cublaslt &&
-      at::ROCmBackwardPassGuard::is_backward_pass() &&
-      at::detail::getCUDAHooks().isGPUArch({"gfx90a"})) {
-    preferred = BlasBackend::Cublas;
-  }
-#endif
   if (preferred == BlasBackend::Cublaslt) {
     if (!bgemm_internal_cublaslt<at::Half, float>(CUDABLAS_BGEMM_ARGS(at::Half))) {
       bgemm_internal_cublas<at::Half, float>(CUDABLAS_BGEMM_ARGS(at::Half));
     }
   }
-#if defined(USE_ROCM) && !defined(_MSC_VER)
+#if defined(USE_ROCM)
   else if (preferred == BlasBackend::Ck) {
     TORCH_CHECK(false, "gemm input type at::Half and output type float is not supported for ROCm");
   }
@@ -852,8 +785,8 @@ void bgemm_internal<at::BFloat16, float>(CUDABLAS_BGEMM_ARGTYPES_AND_C_DTYPE(at:
       bgemm_internal_cublas<at::BFloat16, float>(CUDABLAS_BGEMM_ARGS(at::BFloat16));
     }
   }
-#if defined(USE_ROCM) && !defined(_MSC_VER)
-  else if (preferred == BlasBackend::Ck) {
+#if defined(USE_ROCM)
+  else if (at::globalContext().blasPreferredBackend() == BlasBackend::Ck) {
     TORCH_CHECK(false, "gemm input type at::BFloat16 and output type float is not supported for ROCm");
   }
 #endif
@@ -1022,7 +955,7 @@ void gemm_internal_cublas<float>(CUDABLAS_GEMM_ARGTYPES(float)) {
   detail::cublasAdjustLdLevel3(transa, transb, m, n, k, &lda, &ldb, &ldc);
   GEMM_CHECK_ARGVALUES(float);
   auto compute_type = CUBLAS_COMPUTE_32F;
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 12090
+#if !defined(USE_ROCM)
   if (useBF16x9()) {
     compute_type = CUBLAS_COMPUTE_32F_EMULATED_16BFX9;
   }
@@ -1096,12 +1029,11 @@ inline void gemm_internal_cublas_half_helper(CUDABLAS_GEMM_ARGTYPES_AND_C_DTYPE(
   GEMM_CHECK_ARGVALUES(at::Half);
 #ifdef USE_ROCM
   auto raw_handle = static_cast<cublasHandle_t>(handle);
-  int flag = 0;
+  int flag = at::ROCmBackwardPassGuard::is_backward_pass()
+      ? rocblas_gemm_flags_fp16_alt_impl
+      : 0;
   rocblas_datatype c_type = std::is_same<C_Dtype, float>::value ? rocblas_datatype_f32_r : rocblas_datatype_f16_r;
   rocblas_datatype d_type = c_type;
-#if USE_GEMM_FLAGS_FP16_ALT_IMPL
-  flag = at::ROCmBackwardPassGuard::is_backward_pass() ? rocblas_gemm_flags_fp16_alt_impl : 0;
-#endif
   TORCH_CUDABLAS_CHECK(rocBLASStatusToHIPStatus(rocblas_gemm_ex(
       reinterpret_cast<rocblas_handle>(raw_handle),
       hipOperationToRocOperation(opa),
@@ -1128,69 +1060,47 @@ inline void gemm_internal_cublas_half_helper(CUDABLAS_GEMM_ARGTYPES_AND_C_DTYPE(
       0,
       flag)));
 #else
-  cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
-  if (prop->major >= 7 && at::globalContext().allowFP16AccumulationCuBLAS()) {
+  if (at::globalContext().allowFP16AccumulationCuBLAS()) {
     compute_type = CUDA_R_16F;
     halpha = alpha;
     hbeta = beta;
     alpha_ptr = &halpha;
     beta_ptr = &hbeta;
   }
-  if (prop->major >= 5) {
-    cublasMath_t cublas_flags = CUBLAS_DEFAULT_MATH;
-    auto fp16_reduction = at::globalContext().allowFP16ReductionCuBLAS();
-    TORCH_CHECK(fp16_reduction !=
-        at::CuBLASReductionOption::DisallowReducedPrecisionDisallowSplitK,
-          "torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction("
-          "..., allow_splitk=False) requires the cuBLASLt backend");
-    if (fp16_reduction !=
-        at::CuBLASReductionOption::AllowReducedPrecisionWithSplitK) {
-      cublas_flags = static_cast<cublasMath_t>(
-          cublas_flags | CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION);
-    }
-    // Disallow fp16 reductions that could lead to unexpected overflow issues.
-    TORCH_CUDABLAS_CHECK(cublasSetMathMode(handle, cublas_flags));
-    TORCH_CUDABLAS_CHECK(cublasGemmEx(
-        handle,
-        opa,
-        opb,
-        m,
-        n,
-        k,
-        alpha_ptr,
-        a,
-        CUDA_R_16F,
-        lda,
-        b,
-        CUDA_R_16F,
-        ldb,
-        beta_ptr,
-        c,
-        std::is_same_v<C_Dtype, float> ? CUDA_R_32F : CUDA_R_16F,
-        ldc,
-        compute_type,
-        CUBLAS_GEMM_DEFAULT_TENSOR_OP));
-    TORCH_CUDABLAS_CHECK(cublasSetMathMode(handle, CUBLAS_DEFAULT_MATH));
-  } else {
-    TORCH_CUDABLAS_CHECK(cublasSgemmEx(
-        handle,
-        opa,
-        opb,
-        m,
-        n,
-        k,
-        &falpha,
-        a,
-        CUDA_R_16F,
-        lda,
-        b,
-        CUDA_R_16F,
-        ldb,
-        &fbeta,
-        c,
-        std::is_same_v<C_Dtype, float> ? CUDA_R_32F : CUDA_R_16F,
-        ldc));
+  cublasMath_t cublas_flags = CUBLAS_DEFAULT_MATH;
+  auto fp16_reduction = at::globalContext().allowFP16ReductionCuBLAS();
+  TORCH_CHECK(fp16_reduction !=
+      at::CuBLASReductionOption::DisallowReducedPrecisionDisallowSplitK,
+        "torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction("
+        "..., allow_splitk=False) requires the cuBLASLt backend");
+  if (fp16_reduction !=
+      at::CuBLASReductionOption::AllowReducedPrecisionWithSplitK) {
+    cublas_flags = static_cast<cublasMath_t>(
+        cublas_flags | CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION);
   }
+  // Disallow fp16 reductions that could lead to unexpected overflow issues.
+  TORCH_CUDABLAS_CHECK(cublasSetMathMode(handle, cublas_flags));
+  TORCH_CUDABLAS_CHECK(cublasGemmEx(
+      handle,
+      opa,
+      opb,
+      m,
+      n,
+      k,
+      alpha_ptr,
+      a,
+      CUDA_R_16F,
+      lda,
+      b,
+      CUDA_R_16F,
+      ldb,
+      beta_ptr,
+      c,
+      std::is_same_v<C_Dtype, float> ? CUDA_R_32F : CUDA_R_16F,
+      ldc,
+      compute_type,
+      CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+  TORCH_CUDABLAS_CHECK(cublasSetMathMode(handle, CUBLAS_DEFAULT_MATH));
 #endif
 }
 
@@ -1363,17 +1273,6 @@ void gemm_internal<at::Half>(CUDABLAS_GEMM_ARGTYPES(at::Half))
     preferred = at::globalContext().blasDefaultBackend();
   }
 #endif
-#ifdef USE_ROCM
-  // hipBLASLt has no equivalent of rocblas_gemm_flags_fp16_alt_impl on gfx90a,
-  // so a backward fp16 GEMM on the hipBLASLt path silently flushes subnormals
-  // (issue #182952). Route fp16 backward GEMMs to rocBLAS so the
-  // ROCmBackwardPassGuard / fp16_alt_impl handling still applies.
-  if (preferred == BlasBackend::Cublaslt &&
-      at::ROCmBackwardPassGuard::is_backward_pass() &&
-      at::detail::getCUDAHooks().isGPUArch({"gfx90a"})) {
-    preferred = BlasBackend::Cublas;
-  }
-#endif
   if (preferred == BlasBackend::Cublaslt) {
     gemm_internal_cublaslt<at::Half>(CUDABLAS_GEMM_ARGS(at::Half));
   }
@@ -1411,19 +1310,10 @@ void gemm_internal<at::Half, float>(CUDABLAS_GEMM_ARGTYPES_AND_C_DTYPE(at::Half,
   }
 
   auto preferred = at::globalContext().blasPreferredBackend();
-#ifdef USE_ROCM
-  // See gemm_internal<at::Half>: reroute fp16 backward GEMMs off hipBLASLt on
-  // gfx90a to preserve subnormals (issue #182952).
-  if (preferred == BlasBackend::Cublaslt &&
-      at::ROCmBackwardPassGuard::is_backward_pass() &&
-      at::detail::getCUDAHooks().isGPUArch({"gfx90a"})) {
-    preferred = BlasBackend::Cublas;
-  }
-#endif
   if (preferred == BlasBackend::Cublaslt) {
     gemm_internal_cublaslt<at::Half, float>(CUDABLAS_GEMM_ARGS(at::Half));
   }
-#if defined(USE_ROCM) && !defined(_MSC_VER)
+#if defined(USE_ROCM)
   else if (preferred == BlasBackend::Ck) {
     TORCH_CHECK(false, "gemm input type at::Half and output type float is not supported for ROCm");
   }
@@ -1439,7 +1329,7 @@ void gemm_internal<at::BFloat16, float>(CUDABLAS_GEMM_ARGTYPES_AND_C_DTYPE(at::B
   if (at::globalContext().blasPreferredBackend() == BlasBackend::Cublaslt) {
     gemm_internal_cublaslt<at::BFloat16, float>(CUDABLAS_GEMM_ARGS(at::BFloat16));
   }
-#if defined(USE_ROCM) && !defined(_MSC_VER)
+#if defined(USE_ROCM)
   else if (at::globalContext().blasPreferredBackend() == BlasBackend::Ck) {
     TORCH_CHECK(false, "gemm input type at::Half and output type float is not supported for ROCm");
   }
@@ -1694,6 +1584,13 @@ bool gemm_and_bias(
   computeDesc.setAttribute(CUBLASLT_MATMUL_DESC_EPILOGUE, epilogue);
 
   if (bias) {
+#ifndef USE_ROCM
+    // cuBLASLt has no alignment preference for the bias pointer (unlike A/B/C/D),
+    // so an under-aligned bias can pick a kernel that faults on it.
+    if (detail::getAlignment(reinterpret_cast<uintptr_t>(bias)) < 16) {
+      return false;
+    }
+#endif
     computeDesc.setAttribute(CUBLASLT_MATMUL_DESC_BIAS_POINTER, bias);
   }
 
@@ -1963,41 +1860,8 @@ void scaled_gemm(
   CuBlasLtMatmulDescriptor computeDesc(computeType, scaleType);
   computeDesc.setAttribute(CUBLASLT_MATMUL_DESC_TRANSA, detail::cublasOpFromChar(transa));
   computeDesc.setAttribute(CUBLASLT_MATMUL_DESC_TRANSB, detail::cublasOpFromChar(transb));
-  cublasLtMatmulDescAttributes_t matmulDescA = CUBLASLT_MATMUL_DESC_A_SCALE_POINTER;
-  cublasLtMatmulDescAttributes_t matmulDescB = CUBLASLT_MATMUL_DESC_B_SCALE_POINTER;
-#if defined(USE_ROCM) && !defined(HIPBLASLT_OUTER_VEC) && defined(HIPBLASLT_VEC_EXT)
-  // hipblaslt supported row-wise before cublas, and did so their own way (via
-  // the SCALE_POINTERSs), but then migrated to match how cublas does it (via
-  // the SCALE_MODEs). Here we check for this early custom mode.
-  bool use_rowwise = (mat1_scaling_type == ScalingType::RowWise && mat2_scaling_type == ScalingType::RowWise);
-  if (use_rowwise) {
-    matmulDescA = HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER_VEC_EXT;
-    matmulDescB = HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER_VEC_EXT;
-  }
-  else if (mat1_scale_dtype == kFloat8_e8m0fnu && mat2_scale_dtype == kFloat8_e8m0fnu) {
-  #if ROCM_VERSION >= 70000
-            std::vector<std::string> mx_archs{"gfx950"};
-  #if ROCM_VERSION >= 71400
-            mx_archs.push_back("gfx1250");
-  #endif
-            if (at::detail::getCUDAHooks().isGPUArch(mx_archs)) {
-                // TODO: add constraints based on hipblaslt internals
-                TORCH_CHECK((m % 16 == 0) && (n % 16 == 0) && (k % 128 == 0),
-                           "M, N must be multiples of 16 and K should be multiple of 128 for MX format. "
-                           "Got m=", m, ", n=", n, ", k=", k);
-            }
-  #endif
-  }
-#elif (CUDA_VERSION < 12090) && !defined(USE_ROCM)
-  // hipblaslt supported row-wise before cublas, and did so their own way (via
-  // the SCALE_POINTERSs), but then migrated to match how cublas does it (via
-  // the SCALE_MODEs). Here we check for this early custom mode.
-  bool use_rowwise = (mat1_scaling_type == ScalingType::RowWise && mat2_scaling_type == ScalingType::RowWise);
-  // rowwise isn't supported using older cublaslt or older hipblaslt
-  TORCH_INTERNAL_ASSERT(use_rowwise == false, "rowwise scaled_gemm not supported with blaslt");
-#endif  // if defined(USE_ROCM) && !defined(HIPBLASLT_OUTER_VEC) && defined(HIPBLASLT_VEC_EXT)
-  computeDesc.setAttribute(matmulDescA, mat1_scale_ptr);
-  computeDesc.setAttribute(matmulDescB, mat2_scale_ptr);
+  computeDesc.setAttribute(CUBLASLT_MATMUL_DESC_A_SCALE_POINTER, mat1_scale_ptr);
+  computeDesc.setAttribute(CUBLASLT_MATMUL_DESC_B_SCALE_POINTER, mat2_scale_ptr);
   if (result_scale_ptr != nullptr) {
     computeDesc.setAttribute(CUBLASLT_MATMUL_DESC_D_SCALE_POINTER, result_scale_ptr);
   }
@@ -2072,15 +1936,14 @@ void scaled_gemm(
     }
   }
     // For other data types, use the get_scale_mode function based on scaling type
-    // The SCALE_MODE attrs only exist in cuBLAS 12.8+/ROCm 7.0 or in recent hipblaslt,
+    // The SCALE_MODE attrs only exist in cuBLAS 12.8+ or in recent hipblaslt,
     // but we must invoke get_scale_mode anyways to trigger the version checks.
     // Note that AMD/ROCm follows OCP Spec 1.0, which is different from NVIDIA's implementation. See get_scale_mode() for details.
     [[maybe_unused]] int a_scale_mode = detail::cublasLtMatmulScaleMode(mat1_scaling_type, mat1_swizzle_type, mat1_scale_dtype, use_fast_accum);
     [[maybe_unused]] int b_scale_mode = detail::cublasLtMatmulScaleMode(mat2_scaling_type, mat2_swizzle_type, mat2_scale_dtype, use_fast_accum);
-#if CUDA_VERSION >= 12080 || (defined(USE_ROCM) && ROCM_VERSION >= 70000 && defined(HIPBLASLT_OUTER_VEC))
+
     computeDesc.setAttribute(CUBLASLT_MATMUL_DESC_A_SCALE_MODE, a_scale_mode);
     computeDesc.setAttribute(CUBLASLT_MATMUL_DESC_B_SCALE_MODE, b_scale_mode);
-#endif // if CUDA_VERSION >= 12080 || (defined(USE_ROCM) && ROCM_VERSION >= 70000 && defined(HIPBLASLT_OUTER_VEC))
 
   CuBlasLtMatmulPreference preference;
   auto ltworkspace = CublasLtWorkspace();
@@ -2408,10 +2271,7 @@ void grouped_gemm(
     bool use_int64_dims,
     const std::optional<GroupedGemmScaleOptions>& scales) {
   const bool scaled = scales.has_value();
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 13030
-#if CUDA_VERSION < 13040
-  TORCH_CHECK(!scaled, "scaled grouped cublasLtMatmul requires CUDA >= 13.4");
-#endif
+#if !defined(USE_ROCM)
   cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
   const bool sm90 = prop->major == 9;
   TORCH_CHECK(cublaslt_grouped_gemm_arch_supported(), "grouped cublasLtMatmul requires SM9.x/SM10.x/SM11.x");
@@ -2544,9 +2404,8 @@ void grouped_gemm(
   TORCH_CHECK(
       false,
       scaled ? "scaled grouped cublasLtMatmul" : "grouped cublasLtMatmul",
-      " requires CUDA >= ", scaled ? "13.4" : "13.3",
-      " and is not supported on ROCm. Current build does not meet these requirements.");
-#endif // !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 13030
+      " is not supported on ROCm.");
+#endif // !defined(USE_ROCM)
 }
 
 template <>

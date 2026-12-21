@@ -7,7 +7,7 @@ from torch.autograd.grad_mode import no_grad
 
 def _get_foreach_kernels_supported_devices() -> list[str]:
     r"""Return the device type list that supports foreach kernels."""
-    return ["cuda", "xpu", "mtia", torch._C._get_privateuse1_backend_name()]
+    return ["cuda", "xpu", torch._C._get_privateuse1_backend_name()]
 
 
 def _get_fused_kernels_supported_devices() -> list[str]:
@@ -18,7 +18,6 @@ def _get_fused_kernels_supported_devices() -> list[str]:
         "xpu",
         "hpu",
         "cpu",
-        "mtia",
         torch._C._get_privateuse1_backend_name(),
     ]
 
@@ -48,10 +47,7 @@ def _group_tensors_by_device_and_dtype(
 
 
 def _device_has_foreach_support(device: torch.device) -> bool:
-    return (
-        device.type in (_get_foreach_kernels_supported_devices() + ["cpu"])
-        and not torch.jit.is_scripting()
-    )
+    return device.type in (_get_foreach_kernels_supported_devices() + ["cpu"])
 
 
 def _has_foreach_support(tensors: list[Tensor], device: torch.device) -> bool:

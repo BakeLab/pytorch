@@ -11,6 +11,8 @@
 #include <c10/util/accumulate.h>
 #include <c10/util/irange.h>
 
+#include <ranges>
+
 namespace at::native::detail {
 
 struct InputMeta {
@@ -21,11 +23,8 @@ struct InputMeta {
       : data_ptr(t.data_ptr()), inner_size(t.sizes()[dim] * inner) {}
 };
 
-// This kernel is used by two TensorList types:
-// 1. stack_serial_kernel uses at::ArrayRef<Tensor>
-// 2. Static runtime calls this kernel directly (csrc/jit/runtime/static/ops.cpp) with
-//    ProcessedNodeInputWrapper.
-// When making changes, make sure that they are compatible with both types!
+// This kernel is templated on TensorListType; stack_serial_kernel uses
+// at::ArrayRef<Tensor>.
 template <typename scalar_t, typename TensorListType>
 void stack_serial_kernel_impl(Tensor& result, TensorListType tensors, int64_t dim) {
   TORCH_INTERNAL_ASSERT_DEBUG_ONLY(
@@ -126,8 +125,8 @@ template <typename TensorListType>
 struct CanUseNativeSerialStack<TensorListType, false> {
   static bool call(Tensor& result, TensorListType tensors, int64_t dim) {
     // Inputs cannot alias the output tensor
-    for (const auto i : c10::irange(tensors.size())) {
-      auto lap = at::get_overlap_status(result, tensors[i]);
+    for (auto&& [i, tensors_elem] : std::views::enumerate(tensors)) {
+      auto lap = at::get_overlap_status(result, tensors_elem);
       TORCH_CHECK(lap != at::MemOverlapStatus::Partial &&
           lap != at::MemOverlapStatus::Full, 0,
           "unsupported operation: the input tensors cannot refer to any of the "

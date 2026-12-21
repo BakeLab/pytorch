@@ -39,15 +39,11 @@
 #    out of third_party/, cmake/PackageData.cmake installs the non-Python
 #    package data (stubs, headers, templates) into torch/, and
 #    cmake/PostBuildSteps.cmake merges compile_commands.json and registers the
-#    install-time fixups (TORCH_STABLE_ONLY header wrapping, Windows runtime
-#    DLL and macOS OpenMP bundling).
+#    install-time fixups (TORCH_STABLE_ONLY header wrapping and macOS OpenMP
+#    bundling).
 # 9. Summary (cmake/Summary.cmake): print the resolved configuration.
 
-cmake_minimum_required(VERSION 3.27 FATAL_ERROR)
-
-cmake_policy(SET CMP0126 OLD)
-# Don't remove the FindCUDA module
-cmake_policy(SET CMP0146 OLD)
+cmake_minimum_required(VERSION 4.4 FATAL_ERROR)
 
 # Prohibit in-source builds
 if(${CMAKE_SOURCE_DIR} STREQUAL ${CMAKE_BINARY_DIR})
@@ -90,6 +86,13 @@ endif()
 project(${SKBUILD_PROJECT_NAME}
         VERSION ${SKBUILD_PROJECT_VERSION}
         LANGUAGES CXX C)
+
+# This fork builds on Linux and macOS. The Windows paths were removed rather
+# than left to rot untested, so say so here instead of failing somewhere deep
+# in a toolchain check. After project(), which is what defines WIN32.
+if(WIN32)
+  message(FATAL_ERROR "This fork does not support Windows.")
+endif()
 
 # When built via scikit-build-core, Python_EXECUTABLE is already set.
 # For standalone cmake invocations, find it via find_package.
@@ -158,14 +161,19 @@ if(env_cxx_standard GREATER -1)
   message(
     WARNING
       "C++ standard version definition detected in environment variable. "
-      "PyTorch requires -std=c++20. Please remove -std=c++ settings in your environment."
+      "PyTorch requires -std=c++26. Please remove -std=c++ settings in your environment."
   )
 endif()
 set(CMAKE_CXX_STANDARD
-    20
+    26
     CACHE STRING
           "The C++ standard whose features are requested to build this target.")
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# CMake scans every C++ source for module dependencies once the standard is 20
+# or newer. Nothing here declares or imports a module, so the scan is a second
+# front-end pass over each translation unit for no result. Turn this back on
+# before introducing the first module.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_C_STANDARD
     17
     CACHE STRING
@@ -173,24 +181,27 @@ set(CMAKE_C_STANDARD
 
 # ---[ Utils
 include(cmake/public/utils.cmake)
+include(cmake/ThirdPartyPatches.cmake)
 
-# --- [ Check that minimal gcc version is 11.3+
-if(CMAKE_COMPILER_IS_GNUCXX AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 11.3)
+# --- [ Check that minimal gcc version is 16+
+# GCC 16 is the first whose C++26 support lines up with the clang floor below:
+# structured bindings reach 202411, and std::inplace_vector, owner_equal and
+# optional's range support appear. Older GCCs accept -std=c++26 but are missing
+# pieces of it, so they fail deep in the build instead of here.
+if(CMAKE_COMPILER_IS_GNUCXX AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
   message(
     FATAL_ERROR
-      "GCC-11.3 or newer is required to compile PyTorch, but found ${CMAKE_CXX_COMPILER_VERSION}"
+      "GCC-16 or newer is required to compile PyTorch, but found ${CMAKE_CXX_COMPILER_VERSION}"
   )
 endif()
 
-# --- [ Check that minimal clang version is 16+
-# Older clangs (e.g. clang-14) fail to compile C++20 ranges adaptors such as
-# `std::views::filter` over associative containers when paired with libstdc++,
-# see https://github.com/pytorch/pytorch/issues/184630. AppleClang uses its
-# own versioning scheme and is excluded from this check.
-if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
+# --- [ Check that minimal clang version is 20+
+# Matches the clang that ROCm 7.0 ships, the oldest clang this fork targets.
+# AppleClang uses its own versioning scheme and is excluded.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 20)
   message(
     FATAL_ERROR
-      "Clang-16 or newer is required to compile PyTorch, but found ${CMAKE_CXX_COMPILER_VERSION}"
+      "Clang-20 or newer is required to compile PyTorch, but found ${CMAKE_CXX_COMPILER_VERSION}"
   )
 endif()
 
@@ -201,7 +212,6 @@ string(APPEND CMAKE_CUDA_FLAGS
        " -DLIBCUDACXX_ENABLE_SIMPLIFIED_COMPLEX_OPERATIONS")
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-set(CMAKE_LINK_WHAT_YOU_USE TRUE)
 
 # One variable that determines whether the current cmake process is being run
 # with the main Caffe2 library. This is useful for building modules - if modules
@@ -242,81 +252,74 @@ if(APPLE)
                        CLANG_VERSION_STRING ${clang_full_version_string})
   message(STATUS "CLANG_VERSION_STRING:         " ${CLANG_VERSION_STRING})
 
-  if(NOT IOS)
-    # Determine if we can link against MPSGraph
-    set(MPS_FOUND OFF)
+  # Determine if we can link against MPSGraph
+  set(MPS_FOUND OFF)
+  execute_process(
+    COMMAND bash -c "xcrun --sdk macosx --show-sdk-version"
+    RESULT_VARIABLE _exit_code
+    OUTPUT_VARIABLE _macosx_sdk_version
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(_exit_code EQUAL 0)
+    set(_MPS_supported_os_version OFF)
+    if(_macosx_sdk_version VERSION_GREATER_EQUAL 26.0)
+      set(_MPS_supported_os_version ON)
+    endif()
+    message(
+      STATUS
+        "sdk version: ${_macosx_sdk_version}, mps supported: ${_MPS_supported_os_version}"
+    )
     execute_process(
-      COMMAND bash -c "xcrun --sdk macosx --show-sdk-version"
-      RESULT_VARIABLE _exit_code
-      OUTPUT_VARIABLE _macosx_sdk_version
+      COMMAND bash -c "xcrun --sdk macosx --show-sdk-path"
+      OUTPUT_VARIABLE _macosx_sdk_path
       OUTPUT_STRIP_TRAILING_WHITESPACE)
-    if(_exit_code EQUAL 0)
-      set(_MPS_supported_os_version OFF)
-      if(_macosx_sdk_version VERSION_GREATER_EQUAL 12.3)
-        set(_MPS_supported_os_version ON)
-      endif()
-      message(
-        STATUS
-          "sdk version: ${_macosx_sdk_version}, mps supported: ${_MPS_supported_os_version}"
-      )
-      execute_process(
-        COMMAND bash -c "xcrun --sdk macosx --show-sdk-path"
-        OUTPUT_VARIABLE _macosx_sdk_path
-        OUTPUT_STRIP_TRAILING_WHITESPACE)
-      set(_SDK_SEARCH_PATH "${_macosx_sdk_path}/System/Library/Frameworks/")
-      set(_FRAMEWORK_SEARCH_PATH "/System/Library/Frameworks/")
+    set(_SDK_SEARCH_PATH "${_macosx_sdk_path}/System/Library/Frameworks/")
+    set(_FRAMEWORK_SEARCH_PATH "/System/Library/Frameworks/")
 
-      find_library(
-        _MPS_fwrk_path_
-        NAMES MetalPerformanceShadersGraph MetalPerformanceShaders
-        PATHS ${_FRAMEWORK_SEARCH_PATH}
-        NO_DEFAULT_PATH)
-      find_library(
-        _MPS_sdk_path_
-        NAMES MetalPerformanceShadersGraph MetalPerformanceShaders
-        PATHS ${_SDK_SEARCH_PATH}
-        NO_DEFAULT_PATH)
+    find_library(
+      _MPS_fwrk_path_
+      NAMES MetalPerformanceShadersGraph MetalPerformanceShaders
+      PATHS ${_FRAMEWORK_SEARCH_PATH}
+      NO_DEFAULT_PATH)
+    find_library(
+      _MPS_sdk_path_
+      NAMES MetalPerformanceShadersGraph MetalPerformanceShaders
+      PATHS ${_SDK_SEARCH_PATH}
+      NO_DEFAULT_PATH)
 
-      if(_MPS_supported_os_version
-         AND _MPS_fwrk_path_
-         AND _MPS_sdk_path_)
-        set(MPS_FOUND ON)
-        message(STATUS "MPSGraph framework found")
-      else()
-        message(STATUS "MPSGraph framework not found")
-      endif()
+    if(_MPS_supported_os_version
+       AND _MPS_fwrk_path_
+       AND _MPS_sdk_path_)
+      set(MPS_FOUND ON)
+      message(STATUS "MPSGraph framework found")
     else()
-      message(STATUS "MPS: unable to get MacOS sdk version")
       message(STATUS "MPSGraph framework not found")
     endif()
+  else()
+    message(STATUS "MPS: unable to get MacOS sdk version")
+    message(STATUS "MPSGraph framework not found")
   endif()
 endif()
 
 set(CPU_AARCH64 OFF)
 set(CPU_INTEL OFF)
-set(CPU_POWER OFF)
-set(CPU_RISCV OFF)
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "(AMD64|x86_64)")
   set(CPU_INTEL ON)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)")
-  # Linux reports "aarch64", macOS "arm64", and native Windows on Arm "ARM64".
+  # Linux reports "aarch64" and macOS reports "arm64".
   # CMake MATCHES is case-sensitive, so accept each spelling.
   set(CPU_AARCH64 ON)
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ppc64le)")
-  set(CPU_POWER ON)
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(riscv64)")
-  set(CPU_RISCV ON)
 endif()
 
 # For non-supported platforms, turn USE_DISTRIBUTED off by default. It is not
 # tested and likely won't work without additional changes.
-if(NOT LINUX AND NOT WIN32)
+if(NOT LINUX)
   set(USE_DISTRIBUTED
       OFF
       CACHE STRING "Use distributed")
   # On macOS, if USE_DISTRIBUTED is enabled (specified by the user), then make
-  # Gloo build with the libuv transport.
+  # Gloo build with the libuv transport. This USE_LIBUV is gloo's own option
+  # ("Build libuv transport"), unrelated to TCPStore, which always uses libuv.
   if(APPLE AND USE_DISTRIBUTED)
     set(USE_LIBUV
         ON
@@ -330,28 +333,19 @@ endif()
 include(CMakeDependentOption)
 option(ATEN_NO_TEST "Do not build ATen test binaries" OFF)
 option(BUILD_BINARY "Build C++ binaries" OFF)
-option(BUILD_CUSTOM_PROTOBUF
-       "Build and use Caffe2's own protobuf under third_party" ON)
 option(BUILD_PYTHON "Build Python binaries" ON)
 option(BUILD_SHARED_LIBS "Build libcaffe2.so" ON)
-cmake_dependent_option(
-  CAFFE2_LINK_LOCAL_PROTOBUF "If set, build protobuf inside libcaffe2.so." ON
-  "BUILD_SHARED_LIBS AND BUILD_CUSTOM_PROTOBUF" OFF)
-cmake_dependent_option(
-  CAFFE2_USE_MSVC_STATIC_RUNTIME "Using MSVC static runtime libraries" ON
-  "NOT BUILD_SHARED_LIBS" OFF)
 option(BUILD_TEST "Build C++ test binaries (need gtest and gbenchmark)" ON)
 option(BUILD_AOT_INDUCTOR_TEST "Build C++ test binaries for aot-inductor" OFF)
-option(BUILD_STATIC_RUNTIME_BENCHMARK
-       "Build C++ binaries for static runtime benchmarks (need gbenchmark)" OFF)
 cmake_dependent_option(INSTALL_TEST "Install test binaries if BUILD_TEST is on"
                        ON "BUILD_TEST" OFF)
 option(USE_RELATIVE_PATHS "Use relative paths in generated files for ccache friendliness" OFF)
 option(USE_CPP_CODE_COVERAGE "Compile C/C++ with code coverage flags" OFF)
-option(USE_COLORIZE_OUTPUT "Colorize output during compilation" ON)
-option(USE_ASAN "Use Address+Undefined Sanitizers" OFF)
+option(USE_ASAN "Use AddressSanitizer" OFF)
+option(USE_UBSAN "Use UndefinedBehaviorSanitizer" OFF)
 option(USE_LSAN "Use Leak Sanitizer" OFF)
 option(USE_TSAN "Use Thread Sanitizer" OFF)
+option(USE_LTO "Enable link-time optimization in Release builds" OFF)
 
 # Track whether USE_CUDA was explicitly set by the user (before option() is called)
 # If USE_CUDA is already defined in cache, it means user explicitly set it
@@ -362,7 +356,7 @@ else()
 endif()
 
 # CUDA is incompatible with TSAN
-cmake_dependent_option(USE_CUDA "Use CUDA" ON "NOT USE_TSAN" OFF)
+cmake_dependent_option(USE_CUDA "Use CUDA" ON "NOT USE_TSAN;NOT APPLE" OFF)
 
 # If USE_XPU is already defined in cache, it means user explicitly set it
 if(DEFINED CACHE{USE_XPU})
@@ -371,47 +365,49 @@ else()
   set(_USE_XPU_EXPLICITLY_SET FALSE)
 endif()
 
-option(USE_XPU "Use XPU" ON)
-option(USE_MTIA "Use MTIA" OFF)
+cmake_dependent_option(USE_XPU "Use XPU" ON "NOT APPLE" OFF)
 cmake_dependent_option(
   BUILD_LAZY_CUDA_LINALG "Build cuda linalg ops as separate library" ON
   "USE_CUDA AND LINUX AND BUILD_PYTHON" OFF)
-cmake_dependent_option(USE_ROCM "Use ROCm" ON "LINUX OR WIN32" OFF)
-cmake_dependent_option(USE_ROCM_CK_GEMM "Use ROCm Composable Kernel for GEMMs" ON "USE_ROCM;NOT WIN32" OFF)
+cmake_dependent_option(USE_ROCM "Use ROCm" ON "LINUX" OFF)
+cmake_dependent_option(USE_ROCM_CK_GEMM "Use ROCm Composable Kernel for GEMMs" OFF "USE_ROCM" OFF)
 # Single source of truth for the GPU archs Composable Kernel GEMM supports. It
 # drives both the ck_gemm build arch filter (torch_filter_ck_gemm_arches in
 # cmake/public/utils.cmake) and the runtime support check / dispatch, which read
 # it through the generated ATen/ROCmCKGEMMConfig.h. Add a WMMA arch (e.g.
 # gfx1200) here to opt it back in without patching source.
-set(TORCH_CK_GEMM_ARCH_LIST "gfx90a;gfx942;gfx950" CACHE STRING
+set(TORCH_CK_GEMM_ARCH_LIST "gfx1201" CACHE STRING
     "Semicolon-separated GPU archs Composable Kernel GEMM is built and enabled for")
-cmake_dependent_option(USE_ROCM_CK_SDPA "Use ROCm Composable Kernel for SDPA" ON "USE_ROCM;NOT WIN32" OFF)
-# Off by default because enabling gfx11/gfx12 adds CK SDPA code generation and
-# compile cost to ROCm builds that already target those arches.
-cmake_dependent_option(USE_ROCM_CK_SDPA_GFX11 "Also build ROCm Composable Kernel SDPA for gfx11 (RDNA3, RDNA3.5)" OFF "USE_ROCM_CK_SDPA" OFF)
+cmake_dependent_option(USE_ROCM_CK_SDPA "Use ROCm Composable Kernel for SDPA" OFF "USE_ROCM" OFF)
+# Off by default because enabling gfx12 adds CK SDPA code generation and compile
+# cost to ROCm builds that already target gfx1200/gfx1201.
 cmake_dependent_option(USE_ROCM_CK_SDPA_GFX12 "Also build ROCm Composable Kernel SDPA for gfx12 (RDNA4)" OFF "USE_ROCM_CK_SDPA" OFF)
-option(CAFFE2_STATIC_LINK_CUDA "Statically link CUDA libraries" OFF)
 cmake_dependent_option(USE_CUDNN "Use cuDNN" ON "USE_CUDA" OFF)
 cmake_dependent_option(USE_STATIC_CUDNN "Use cuDNN static libraries" OFF
                        "USE_CUDNN" OFF)
 cmake_dependent_option(USE_CUSPARSELT "Use cuSPARSELt" ON "USE_CUDA" OFF)
 cmake_dependent_option(USE_HIPSPARSELT "Use hipSPARSELt" ON "USE_ROCM" OFF)
 cmake_dependent_option(USE_CUDSS "Use cuDSS" ON "USE_CUDA" OFF)
-cmake_dependent_option(USE_CUFILE "Use cuFile" ON "USE_CUDA OR USE_ROCM;NOT WIN32" OFF)
-option(USE_FBGEMM "Use FBGEMM (quantized 8-bit server operators)" ON)
+cmake_dependent_option(USE_CUFILE "Use cuFile" ON "USE_CUDA OR USE_ROCM" OFF)
+# Required: see the FBGEMM check below. A cache entry, because
+# caffe2_update_option reads the option helpstring back out of the cache.
+set(USE_FBGEMM ON CACHE BOOL "Use FBGEMM" FORCE)
 option(USE_KINETO "Use Kineto profiling library" ON)
 option(USE_CUPTI_SO "Use CUPTI as a shared library" ON)
-option(USE_GFLAGS "Use GFLAGS" OFF)
-option(USE_GLOG "Use GLOG" OFF)
-option(USE_MAGMA "Use MAGMA" ON)
 option(USE_NATIVE_ARCH "Use -march=native" OFF)
+cmake_dependent_option(USE_TBB
+    "Link oneTBB, which is what libstdc++'s C++17 parallel algorithms run on"
+    ON "CPU_INTEL" OFF)
 cmake_dependent_option(USE_MPS "Use MPS for macOS build" ON "MPS_FOUND" OFF)
 option(USE_DISTRIBUTED "Use distributed" ON)
+cmake_dependent_option(
+  USE_BUNDLED_LIBUV "Download and statically link libuv" OFF
+  "USE_DISTRIBUTED" OFF)
 cmake_dependent_option(USE_NCCL "Use NCCL" ON
                        "USE_DISTRIBUTED;USE_CUDA OR USE_ROCM;UNIX;NOT APPLE" OFF)
 cmake_dependent_option(USE_XCCL "Use XCCL" ON
                        "USE_XPU;UNIX;NOT APPLE" OFF)
-cmake_dependent_option(USE_RCCL "Use RCCL" ON "USE_NCCL;NOT WIN32" OFF)
+cmake_dependent_option(USE_RCCL "Use RCCL" ON "USE_NCCL" OFF)
 cmake_dependent_option(USE_STATIC_NCCL "Use static NCCL" OFF "USE_NCCL" OFF)
 cmake_dependent_option(USE_SYSTEM_NCCL "Use system-wide NCCL" OFF "USE_NCCL"
                        OFF)
@@ -420,8 +416,9 @@ cmake_dependent_option(USE_NCCL_EP "Build NCCL EP library" ON
                        "USE_NCCL;USE_CUDA" OFF)
 cmake_dependent_option(USE_NVSHMEM "Use NVSHMEM" ON
                        "USE_DISTRIBUTED;USE_CUDA OR USE_ROCM;UNIX;NOT APPLE" OFF)
-# NNPACK has been removed; still reported via caffe2/core/macros.h.in
-set(USE_NNPACK OFF)
+if(USE_CUDA AND USE_DISTRIBUTED AND UNIX AND NOT APPLE AND NOT USE_NVSHMEM)
+  message(FATAL_ERROR "CUDA distributed builds require NVSHMEM")
+endif()
 cmake_dependent_option(USE_NUMA "Use NUMA. Only available on Linux." ON "LINUX"
                        OFF)
 cmake_dependent_option(USE_NVRTC "Use NVRTC. Only available if USE_CUDA is on."
@@ -431,49 +428,16 @@ option(USE_OPENMP "Use OpenMP for parallel code" ON)
 option(USE_PRECOMPILED_HEADERS "Use pre-compiled headers to accelerate build."
        OFF)
 
-option(USE_PYTORCH_QNNPACK "Use ATen/QNNPACK (quantized 8-bit operators)" ON)
-option(USE_EIGEN_SPARSE "Use Eigen Sparse Matrices" OFF)
-option(USE_SYSTEM_EIGEN_INSTALL
-    "Use system Eigen instead of the one under third_party" OFF)
-cmake_dependent_option(
-    USE_VALGRIND "Use Valgrind. Only available on Linux." ON
-    "LINUX" OFF)
-# option USE_XNNPACK: try to enable xnnpack by default.
-option(USE_XNNPACK "Use XNNPACK" OFF)
 option(USE_ROCM_KERNEL_ASSERT "Use Kernel Assert for ROCm" OFF)
-# Ensure that an ITT build is the default for x86 CPUs
-cmake_dependent_option(USE_ITT "Use Intel(R) VTune Profiler ITT functionality"
-                       ON "CPU_INTEL" OFF)
-# Ensure that an MKLDNN build is the default for x86 and AArch64 CPUs
-if(CPU_INTEL OR CPU_AARCH64)
-  set(USE_MKLDNN_DEFAULT ON)
-else()
-  set(USE_MKLDNN_DEFAULT OFF)
-endif()
-cmake_dependent_option(
-  USE_MKLDNN "Use MKLDNN. Only available on x86, x86_64, AArch64, ppc64le and riscv64."
-  "${USE_MKLDNN_DEFAULT}" "CPU_INTEL OR CPU_AARCH64 OR CPU_POWER OR CPU_RISCV" OFF)
-cmake_dependent_option(
-  USE_MKLDNN_ACL "Use Compute Library for the Arm architecture." OFF
-  "USE_MKLDNN AND CPU_AARCH64" OFF)
 option(USE_STATIC_MKL "Prefer to link with MKL statically (Unix only)" OFF)
-cmake_dependent_option(
-  USE_MPI "Use MPI for Caffe2. Only available if USE_DISTRIBUTED is on." ON
-  "USE_DISTRIBUTED" OFF)
-cmake_dependent_option(
-  USE_UCC "Use UCC. Only available if USE_DISTRIBUTED is on." OFF
-  "USE_DISTRIBUTED" OFF)
-cmake_dependent_option(USE_SYSTEM_UCC "Use system-wide UCC" OFF "USE_UCC" OFF)
-cmake_dependent_option(USE_C10D_UCC "USE C10D UCC" ON "USE_DISTRIBUTED;USE_UCC"
-                       OFF)
 cmake_dependent_option(
     USE_GLOO "Use Gloo. Only available if USE_DISTRIBUTED is on." ON
     "USE_DISTRIBUTED" OFF)
 cmake_dependent_option(
-  USE_GLOO_WITH_OPENSSL "Use Gloo with OpenSSL. Only available if USE_GLOO is on." OFF
+    USE_GLOO_WITH_OPENSSL "Use Gloo with OpenSSL. Only available if USE_GLOO is on." OFF
     "USE_GLOO AND LINUX" OFF)
 cmake_dependent_option(
-  USE_GLOO_IBVERBS "Use Gloo with ibverbs backend. Only available if USE_GLOO is on." OFF
+    USE_GLOO_IBVERBS "Use Gloo with ibverbs backend. Only available if USE_GLOO is on." OFF
     "USE_GLOO AND LINUX" OFF)
 cmake_dependent_option(
     USE_C10D_GLOO "USE C10D GLOO" ON "USE_DISTRIBUTED;USE_GLOO" OFF)
@@ -481,25 +445,16 @@ cmake_dependent_option(
     USE_C10D_NCCL "USE C10D NCCL" ON "USE_DISTRIBUTED;USE_NCCL" OFF)
 cmake_dependent_option(
     USE_C10D_XCCL "USE C10D XCCL" ON "USE_DISTRIBUTED;USE_XCCL" OFF)
-cmake_dependent_option(
-    USE_C10D_MPI "USE C10D MPI" ON "USE_DISTRIBUTED;USE_MPI" OFF)
-cmake_dependent_option(
-    USE_TENSORPIPE "Use TensorPipe. Only available if USE_DISTRIBUTED is on." ON
-    "USE_DISTRIBUTED AND NOT WIN32" OFF)
-option(ONNX_ML "Enable traditional ONNX ML API." ON)
 option(HAVE_SOVERSION "Whether to add SOVERSION to the shared objects" OFF)
 option(BUILD_LIBTORCH_CPU_WITH_DEBUG
        "Enable RelWithDebInfo for libtorch_cpu target only" OFF)
 cmake_dependent_option(
   USE_CCACHE "Attempt using [S]CCache to wrap the compilation" ON "UNIX" OFF)
-option(WERROR "Build with -Werror supported by the compiler" OFF)
+option(WERROR "Build with -Werror supported by the compiler" ON)
 option(
   DEBUG_CUDA
   "When compiling DEBUG, also attempt to compile CUDA with debug flags (may cause nvcc to OOM)"
   OFF)
-option(USE_PER_OPERATOR_HEADERS
-       "Whether ATen should generate separate headers for each operator" ON)
-option(BUILD_LAZY_TS_BACKEND "Build the lazy Torchscript backend" ON)
 cmake_dependent_option(BUILD_BUNDLE_PTXAS "Bundle PTX into torch/bin folder"
                        OFF "USE_CUDA" OFF)
 cmake_dependent_option(
@@ -518,20 +473,13 @@ if(USE_CMAKE_INSTRUMENTATION)
     CALLBACK "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/build_trace_summary.py" --root "${CMAKE_CURRENT_SOURCE_DIR}" --index
   )
 endif()
-cmake_dependent_option(USE_KLEIDIAI "Use KleidiAI for the ARM CPU & AARCH64 architecture." ON
-                        "CPU_AARCH64" OFF)
-# prioritized text linker, ON by default for AArch64+Linux, option visible to all AArch64, x86 and ppc64le.
-set(USE_PRIORITIZED_TEXT_DEFAULT OFF)
-if(LINUX AND CPU_AARCH64)
-  set(USE_PRIORITIZED_TEXT_DEFAULT ON)
-endif()
+# The linker script feeds a GNU ld/lld section ordering, so it is Linux only.
 cmake_dependent_option(USE_PRIORITIZED_TEXT_FOR_LD "Use prioritized text linker for ld."
-  "${USE_PRIORITIZED_TEXT_DEFAULT}" "CPU_INTEL OR CPU_AARCH64 OR CPU_POWER" OFF)
+  OFF "LINUX" OFF)
 
-# LLVM BOLT post-link binary optimization. Visible on AArch64, x86 and ppc64le.
-# Defaults ON for aarch64+linux+CUDA builds that also apply the linker script
-# optimization and a suitable llvm-bolt (>=21) is available. Depends on the
-# linker script because the committed profiles were collected with it enabled.
+# LLVM BOLT post-link binary optimization. BOLT rewrites ELF, so Linux only.
+# The committed profiles were collected with the linker script enabled, so
+# enable USE_PRIORITIZED_TEXT_FOR_LD alongside it.
 function(check_llvm_bolt_version var item)
   execute_process(COMMAND ${item} --version OUTPUT_VARIABLE _cmd_out)
   string(REGEX MATCH "[0-9]+\.[0-9]+\.[0-9]+" _bolt_version "${_cmd_out}")
@@ -541,50 +489,24 @@ function(check_llvm_bolt_version var item)
 endfunction()
 find_program(LLVM_BOLT_EXECUTABLE NAMES llvm-bolt VALIDATOR check_llvm_bolt_version)
 
-set(USE_LLVM_BOLT_DEFAULT OFF)
-if(LINUX AND USE_CUDA AND CPU_AARCH64 AND USE_PRIORITIZED_TEXT_FOR_LD AND LLVM_BOLT_EXECUTABLE)
-  set(USE_LLVM_BOLT_DEFAULT ON)
-endif()
 cmake_dependent_option(USE_LLVM_BOLT "Optimize libraries with LLVM BOLT."
-  "${USE_LLVM_BOLT_DEFAULT}" "CPU_INTEL OR CPU_AARCH64 OR CPU_POWER" OFF)
-set(LLVM_BOLT_PROFILES_DIR "" CACHE PATH
-  "Directory containing LLVM BOLT profiles; empty uses bundled profiles.")
+  OFF "LINUX;LLVM_BOLT_EXECUTABLE" OFF)
 
-# Enable third party mimalloc library to improve memory allocation performance
-# on Windows and AArch64.
-set(USE_MIMALLOC_DEFAULT OFF)
-if(WIN32 OR (CPU_AARCH64 AND NOT APPLE))
-  set(USE_MIMALLOC_DEFAULT ON)
-endif()
-option(USE_MIMALLOC "Use mimalloc" "${USE_MIMALLOC_DEFAULT}")
+option(USE_MIMALLOC "Use mimalloc" OFF)
 option(USE_MIMALLOC_ON_MKL "Use mimalloc on MKL" OFF)
-if(USE_MIMALLOC_DEFAULT)
-  # Disable OPT flags for mimalloc on aarch64 as it breaks ARMv8.0
-  # See https://github.com/pytorch/pytorch/issues/174344
-  if(CPU_AARCH64)
-    set(MI_NO_OPT_ARCH ON)
-  endif()
-
-  # Not enable USE_MIMALLOC_ON_MKL due to it caused issue:
-  # https://github.com/pytorch/pytorch/issues/138994
-  # Will turn on when we can fix USE_STATIC_MKL lost functionality:
-  # https://github.com/pytorch/pytorch/pull/138996
-  # set(USE_MIMALLOC_ON_MKL ON)
-endif()
-
 if(USE_CCACHE)
   find_program(CCACHE_PROGRAM ccache)
   find_program(SCCACHE_EXECUTABLE sccache)
   # torch-xpu-ops consumes CMAKE_SYCL_COMPILER_LAUNCHER directly; this does not
   # require CMake to provide native SYCL language support.
   if(CCACHE_PROGRAM)
-    foreach(LANG CXX C CUDA SYCL)
+    foreach(LANG CXX C CUDA HIP SYCL)
       set(CMAKE_${LANG}_COMPILER_LAUNCHER
           "${CCACHE_PROGRAM}"
           CACHE STRING "${LANG} compiler launcher")
     endforeach()
   elseif(SCCACHE_EXECUTABLE)
-    foreach(LANG CXX C CUDA SYCL)
+    foreach(LANG CXX C CUDA HIP SYCL)
       set(CMAKE_${LANG}_COMPILER_LAUNCHER
           "${SCCACHE_EXECUTABLE}"
           CACHE STRING "${LANG} compiler launcher")
@@ -594,36 +516,6 @@ if(USE_CCACHE)
       STATUS
         "Could not find neither ccache nor sccache. Consider installing ccache to speed up compilation."
     )
-  endif()
-endif()
-
-# Since TensorPipe does not support Windows, set it to OFF when WIN32 detected
-# On Windows platform, if user does not install libuv in build conda env and
-# does not set libuv_ROOT environment variable. Set USE_DISTRIBUTED to OFF.
-if(WIN32)
-  set(USE_TENSORPIPE OFF)
-  message(WARNING "TensorPipe cannot be used on Windows. Set it to OFF")
-  set(USE_KLEIDIAI OFF)
-  message(WARNING "KleidiAI cannot be used on Windows. Set it to OFF")
-
-  if(USE_DISTRIBUTED AND NOT DEFINED ENV{libuv_ROOT})
-    find_library(
-      libuv_tmp_LIBRARY
-      NAMES uv libuv
-      HINTS $ENV{CONDA_PREFIX}\\Library $ENV{PREFIX}\\Library
-      PATH_SUFFIXES lib
-      NO_DEFAULT_PATH)
-    if(NOT libuv_tmp_LIBRARY)
-      set(USE_DISTRIBUTED OFF)
-      set(USE_GLOO OFF)
-      message(
-        WARNING
-          "Libuv is not installed in current conda env. Set USE_DISTRIBUTED to OFF. "
-          "Please run command 'conda install -c conda-forge libuv=1.51' to install libuv."
-      )
-    else()
-      set(ENV{libuv_ROOT} ${libuv_tmp_LIBRARY}/../../)
-    endif()
   endif()
 endif()
 
@@ -642,88 +534,21 @@ option(USE_SYSTEM_LIBS "Use all available system-provided libraries." OFF)
 option(USE_SYSTEM_CPUINFO "Use system-provided cpuinfo." OFF)
 option(USE_SYSTEM_SLEEF "Use system-provided sleef." OFF)
 option(USE_SYSTEM_GLOO "Use system-provided gloo." OFF)
-option(USE_SYSTEM_FP16 "Use system-provided fp16." OFF)
 option(USE_SYSTEM_PYBIND11 "Use system-provided PyBind11." OFF)
-option(USE_SYSTEM_PTHREADPOOL "Use system-provided pthreadpool." OFF)
-option(USE_SYSTEM_PSIMD "Use system-provided psimd." OFF)
-option(USE_SYSTEM_FXDIV "Use system-provided fxdiv." OFF)
 option(USE_SYSTEM_BENCHMARK "Use system-provided google benchmark." OFF)
-option(USE_SYSTEM_ONNX "Use system-provided onnx." OFF)
-option(USE_SYSTEM_XNNPACK "Use system-provided xnnpack." OFF)
-option(USE_SYSTEM_NVTX "Use system-provided nvtx." OFF)
-option(USE_GOLD_LINKER "Use ld.gold to link" OFF)
 if(USE_SYSTEM_LIBS)
   set(USE_SYSTEM_CPUINFO ON)
   set(USE_SYSTEM_SLEEF ON)
   set(USE_SYSTEM_GLOO ON)
-  set(BUILD_CUSTOM_PROTOBUF OFF)
   set(USE_SYSTEM_EIGEN_INSTALL ON)
-  set(USE_SYSTEM_FP16 ON)
-  set(USE_SYSTEM_PTHREADPOOL ON)
-  set(USE_SYSTEM_PSIMD ON)
-  set(USE_SYSTEM_FXDIV ON)
   set(USE_SYSTEM_BENCHMARK ON)
-  set(USE_SYSTEM_ONNX ON)
-  set(USE_SYSTEM_XNNPACK ON)
   set(USE_SYSTEM_PYBIND11 ON)
   if(USE_NCCL)
     set(USE_SYSTEM_NCCL ON)
   endif()
-  set(USE_SYSTEM_NVTX ON)
 endif()
 
-# /Z7 override option When generating debug symbols, CMake default to use the
-# flag /Zi. However, it is not compatible with sccache. So we rewrite it off.
-# But some users don't use sccache; this override is for them.
-cmake_dependent_option(
-  MSVC_Z7_OVERRIDE
-  "Work around sccache bug by replacing /Zi and /ZI with /Z7 when using MSVC (if you are not using sccache, you can turn this OFF)"
-  ON
-  "MSVC"
-  OFF)
-
-if(NOT USE_SYSTEM_ONNX)
-  set(ONNX_NAMESPACE
-      "onnx_torch"
-      CACHE
-        STRING
-        "A namespace for ONNX; needed to build with other frameworks that share ONNX."
-  )
-else()
-  set(ONNX_NAMESPACE
-      "onnx"
-      CACHE
-        STRING
-        "A namespace for ONNX; needed to build with other frameworks that share ONNX."
-  )
-endif()
-set(SELECTED_OP_LIST
-    ""
-    CACHE
-      STRING
-      "Path to the yaml file that contains the list of operators to include for custom build. Include all operators by default."
-)
-option(
-  STATIC_DISPATCH_BACKEND
-  "Name of the backend for which static dispatch code is generated, e.g.: CPU."
-  "")
-option(
-  USE_LIGHTWEIGHT_DISPATCH
-  "Enable codegen unboxing for ATen ops, need to work with static dispatch in order to work properly."
-  OFF)
-if(USE_LIGHTWEIGHT_DISPATCH AND NOT STATIC_DISPATCH_BACKEND)
-  message(
-    FATAL_ERROR
-      "Need to enable static dispatch after enabling USE_LIGHTWEIGHT_DISPATCH.")
-endif()
-# This is a fix for a rare build issue on Ubuntu: symbol lookup error:
-# miniconda3/envs/pytorch-py3.7/lib/libmkl_intel_lp64.so: undefined symbol:
-# mkl_blas_dsyrk
-# https://software.intel.com/en-us/articles/symbol-lookup-error-when-linking-intel-mkl-with-gcc-on-ubuntu
 if(LINUX)
-  set(CMAKE_SHARED_LINKER_FLAGS
-      "${CMAKE_SHARED_LINKER_FLAGS} -Wl,--no-as-needed")
-
   set(ENV_LDFLAGS "$ENV{LDFLAGS}")
   string(STRIP "${ENV_LDFLAGS}" ENV_LDFLAGS)
   # Do not append linker flags passed via env var if they already there
@@ -733,129 +558,19 @@ if(LINUX)
   endif()
 endif()
 
-if(MSVC)
-  # MSVC by default does not apply the correct __cplusplus version as specified
-  # by the C++ standard because MSVC is not a completely compliant
-  # implementation. This option forces MSVC to use the appropriate value given
-  # the requested --std option. This fixes a compilation issue mismatch between
-  # GCC/Clang and MSVC.
-  #
-  # See: *
-  # https://learn.microsoft.com/en-us/cpp/build/reference/zc-cplusplus?view=msvc-170
-  # * https://en.cppreference.com/w/cpp/preprocessor/replace#Predefined_macros
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /Zc:__cplusplus")
-  set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xcompiler /Zc:__cplusplus -Xcompiler /Zc:preprocessor")
 
-  # Since VS 2022 17.10 (MSVC 14.40) std::mutex has a constexpr constructor
-  # that zero-initializes the mutex and relies on msvcp140.dll >= 14.40 to
-  # cope with that layout. If an older msvcp140.dll is already loaded in the
-  # process (stale VC redist, or a copy bundled by another package such as
-  # PyQt), the first lock during c10.dll static init faults inside DllMain and
-  # `import torch` fails with WinError 1114. Opt back into the classic
-  # constructor so the wheels work with any 14.x runtime.
-  # See https://github.com/pytorch/pytorch/issues/169429 and
-  # https://github.com/microsoft/STL/issues/4730
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR")
-  set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR")
+string(APPEND CMAKE_CUDA_FLAGS " -compress-mode=size")
 
-  set(CMAKE_NINJA_CMCLDEPS_RC OFF)
-  if(MSVC_Z7_OVERRIDE)
-    # CMake set debug flags to use /Z7
-    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
-  endif()
-  foreach(
-    flag_var
-    CMAKE_C_FLAGS
-    CMAKE_C_FLAGS_DEBUG
-    CMAKE_C_FLAGS_RELEASE
-    CMAKE_C_FLAGS_MINSIZEREL
-    CMAKE_C_FLAGS_RELWITHDEBINFO
-    CMAKE_CXX_FLAGS
-    CMAKE_CXX_FLAGS_DEBUG
-    CMAKE_CXX_FLAGS_RELEASE
-    CMAKE_CXX_FLAGS_MINSIZEREL
-    CMAKE_CXX_FLAGS_RELWITHDEBINFO)
+# nvcc's host pass needs the section flags forwarded; see the CXX ones below.
+string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler=-ffunction-sections")
+string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler=-fdata-sections")
+string(APPEND CMAKE_HIP_FLAGS " -ffunction-sections")
+string(APPEND CMAKE_HIP_FLAGS " -fdata-sections")
 
-    if(${CAFFE2_USE_MSVC_STATIC_RUNTIME})
-      if(${flag_var} MATCHES "/MD")
-        string(REGEX REPLACE "/MD" "/MT" ${flag_var} "${${flag_var}}")
-      endif(${flag_var} MATCHES "/MD")
-    else()
-      if(${flag_var} MATCHES "/MT")
-        string(REGEX REPLACE "/MT" "/MD" ${flag_var} "${${flag_var}}")
-      endif()
-    endif()
-
-    # /bigobj increases number of sections in .obj file, which is needed to link
-    # against libraries in Python 2.7 under Windows For Visual Studio
-    # generators, if /MP is not added, then we may need to add /MP to the flags.
-    # For other generators like ninja, we don't need to add /MP because it is
-    # already handled by the generator itself.
-    if(CMAKE_GENERATOR MATCHES "Visual Studio" AND NOT ${flag_var} MATCHES
-                                                   "/MP")
-      set(${flag_var} "${${flag_var}} /MP /bigobj")
-    else()
-      set(${flag_var} "${${flag_var}} /bigobj")
-    endif()
-  endforeach(flag_var)
-
-  foreach(flag_var
-          CMAKE_C_FLAGS CMAKE_C_FLAGS_RELEASE CMAKE_C_FLAGS_MINSIZEREL
-          CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_RELEASE CMAKE_CXX_FLAGS_MINSIZEREL)
-    if(${flag_var} MATCHES "/Z[iI7]")
-      string(REGEX REPLACE "/Z[iI7]" "" ${flag_var} "${${flag_var}}")
-    endif()
-  endforeach(flag_var)
-
-  foreach(
-    flag_var
-    CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO
-    CMAKE_STATIC_LINKER_FLAGS_RELWITHDEBINFO
-    CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO
-    CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO
-    CMAKE_SHARED_LINKER_FLAGS_DEBUG
-    CMAKE_STATIC_LINKER_FLAGS_DEBUG
-    CMAKE_EXE_LINKER_FLAGS_DEBUG
-    CMAKE_MODULE_LINKER_FLAGS_DEBUG)
-    # Switch off incremental linking in debug/relwithdebinfo builds
-    if(${flag_var} MATCHES "/INCREMENTAL" AND NOT ${flag_var} MATCHES
-                                              "/INCREMENTAL:NO")
-      string(REGEX REPLACE "/INCREMENTAL" "/INCREMENTAL:NO" ${flag_var}
-                           "${${flag_var}}")
-    endif()
-  endforeach(flag_var)
-
-  foreach(flag_var CMAKE_SHARED_LINKER_FLAGS CMAKE_STATIC_LINKER_FLAGS
-                   CMAKE_EXE_LINKER_FLAGS CMAKE_MODULE_LINKER_FLAGS)
-    string(APPEND ${flag_var} " /ignore:4049 /ignore:4217 /ignore:4099")
-  endforeach(flag_var)
-
-  foreach(flag_var CMAKE_SHARED_LINKER_FLAGS)
-    # https://github.com/pytorch/pytorch/issues/91933: Don't set the manifest
-    # filename explicitly helps fix the linker error when linking
-    # torch_python.dll. The manifest file would still be there in the correct
-    # format torch_python.dll.manifest
-    if(${flag_var} MATCHES "/MANIFESTFILE:.*\\.manifest")
-      string(REGEX REPLACE "/MANIFESTFILE:.*\\.manifest" "" ${flag_var}
-                           "${${flag_var}}")
-    endif()
-  endforeach(flag_var)
-
-  # Try harder
-  string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler /w -w")
-
-  string(APPEND CMAKE_CXX_FLAGS " /FS")
-  string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler /FS")
-endif(MSVC)
-
-string(APPEND CMAKE_CUDA_FLAGS " -Xfatbin -compress-all")
-
-# Set linker max-page-size to 64KiB on AArch64 Linux
-# And stub group size to 32MiB to workaround R_AARCH64_CALL26
-# relocation errors
-if(LINUX AND CPU_AARCH64)
-  add_link_options_if_supported("-z,max-page-size=0x10000")
-  add_link_options_if_supported("--stub-group-size=0x2000000")
+# Let nvcc split device codegen across threads. Two keeps the product with
+# MAX_JOBS within the core count on the machines this fork is built on.
+if(NOT "$ENV{MAX_JOBS}" STREQUAL "1")
+  string(APPEND CMAKE_CUDA_FLAGS " --split-compile=2")
 endif()
 
 # INTERN_BUILD_ATEN_OPS is used to control whether to build ATen/TH operators.
@@ -865,13 +580,70 @@ if(NOT DEFINED USE_BLAS)
   set(USE_BLAS ON)
 endif()
 
+# One section per function and per datum. This is what lets a linker reason
+# about either at link time -- --gc-sections to drop them, --icf to fold
+# identical ones -- and the prioritized-text script below to place them.
+append_cxx_flag_if_supported("-ffunction-sections" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-fdata-sections" CMAKE_CXX_FLAGS)
+append_c_flag_if_supported("-ffunction-sections" CMAKE_C_FLAGS)
+append_c_flag_if_supported("-fdata-sections" CMAKE_C_FLAGS)
+
+# Custom link-library features must be defined in the directory scope where
+# consuming targets are created. Keep oneMKL's required DT_NEEDED entries
+# without changing as-needed behavior for unrelated libraries.
+if(UNIX AND NOT CMAKE_CXX_LINK_LIBRARY_USING_MKL_NEEDED_SUPPORTED)
+  set(CMAKE_CXX_LINK_LIBRARY_USING_MKL_NEEDED
+      "LINKER:--push-state,--no-as-needed" "<LINK_ITEM>" "LINKER:--pop-state")
+  set(CMAKE_CXX_LINK_LIBRARY_USING_MKL_NEEDED_SUPPORTED TRUE)
+endif()
+
+# Compatibility DSOs intentionally have no symbol references of their own.
+# Preserve their owner DSO as a DT_NEEDED entry despite --as-needed.
+if(LINUX AND NOT CMAKE_CXX_LINK_LIBRARY_USING_TORCH_COMPAT_NEEDED_SUPPORTED)
+  set(CMAKE_CXX_LINK_LIBRARY_USING_TORCH_COMPAT_NEEDED
+      "LINKER:--push-state,--no-as-needed" "<LINK_ITEM>" "LINKER:--pop-state")
+  set(CMAKE_CXX_LINK_LIBRARY_USING_TORCH_COMPAT_NEEDED_SUPPORTED TRUE)
+endif()
+
+# lld, not the default bfd: it links a library the size of libtorch_cuda.so in
+# a fraction of the time, and it is the linker that implements --icf. Skip it
+# when the toolchain has no ld.lld rather than failing the configure.
+if(NOT DEFINED CMAKE_LINKER_TYPE AND NOT APPLE
+   AND DEFINED CMAKE_CXX_USING_LINKER_LLD)
+  find_program(LLD_EXECUTABLE NAMES ld.lld)
+  if(LLD_EXECUTABLE)
+    set(CMAKE_LINKER_TYPE LLD)
+    message(STATUS "Linking with lld: ${LLD_EXECUTABLE}")
+    # Fold identical sections. "safe" and not "all": the dispatcher keys
+    # registrations on function pointers, and only safe proves, through the
+    # address-significance table clang emits, that a folded function's address
+    # is never compared.
+    add_link_options("LINKER:--icf=safe")
+    add_link_options("LINKER:--gc-sections")
+  endif()
+endif()
+
+# CMake selects ThinLTO for Clang and the compiler's native LTO mode otherwise.
+if(USE_LTO)
+  include(CheckIPOSupported)
+  # Ask the probe rather than predicting how it will fail. The usual cause is
+  # the archiver: LTO leaves bitcode in the object files, which plain ar cannot
+  # index, so CMake archives through the compiler's own tools and clang does
+  # not ship them. Naming that is a hint, not a precondition -- Apple's
+  # toolchain deliberately has no llvm-ar and still supports IPO.
+  check_ipo_supported(RESULT _ipo_supported OUTPUT _ipo_error LANGUAGES C CXX)
+  if(NOT _ipo_supported)
+    message(FATAL_ERROR
+      "USE_LTO is on but this toolchain cannot do it. If the failure below is "
+      "an archiver that could not be run, install the LLVM binary utilities "
+      "(llvm-ar and llvm-ranlib, packaged apart from clang on most "
+      "distributions).\n${_ipo_error}")
+  endif()
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
+
 # Prioritized Text Linker Optimization
 if(USE_PRIORITIZED_TEXT_FOR_LD)
-  append_cxx_flag_if_supported("-ffunction-sections" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-fdata-sections" CMAKE_CXX_FLAGS)
-  append_c_flag_if_supported("-ffunction-sections" CMAKE_C_FLAGS)
-  append_c_flag_if_supported("-fdata-sections" CMAKE_C_FLAGS)
-
   set(LINKER_SCRIPT_FILE_IN "${CMAKE_SOURCE_DIR}/cmake/prioritized_text.txt")
   set(LINKER_SCRIPT_FILE_OUT "${CMAKE_SOURCE_DIR}/cmake/linker_script.ld")
   set(LINKER_SCRIPT_PATH "${CMAKE_SOURCE_DIR}/tools/setup_helpers/generate_linker_script.py")
@@ -886,11 +658,6 @@ if(USE_PRIORITIZED_TEXT_FOR_LD)
     VERBATIM
   )
   add_custom_target(generate_linker_script DEPENDS "${LINKER_SCRIPT_FILE_OUT}")
-elseif(LINUX AND CPU_AARCH64)
-  message(WARNING [[
-  It is strongly recommend to enable linker script optimization for all AArch64 Linux builds.
-  To do so please export USE_PRIORITIZED_TEXT_FOR_LD=1
-  ]])
 endif()
 
 if(USE_LLVM_BOLT)
@@ -907,23 +674,20 @@ if(USE_LLVM_BOLT)
     append_cxx_flag_if_supported("${_flag}" CMAKE_CXX_FLAGS)
   endforeach()
 
-  if(NOT LLVM_BOLT_PROFILES_DIR)
-    # Extract the committed BOLT profiles for the build-time optimization
-    # step (torch_optimize_layout_if_enabled in cmake/public/utils.cmake).
-    set(LLVM_BOLT_PROFILES_DIR "${CMAKE_BINARY_DIR}/bolt_profiles")
-    file(REMOVE_RECURSE "${LLVM_BOLT_PROFILES_DIR}")
-    file(ARCHIVE_EXTRACT INPUT "${PROJECT_SOURCE_DIR}/cmake/bolt_profiles/torch.tar.zst"
-         DESTINATION "${LLVM_BOLT_PROFILES_DIR}")
-  endif()
+  # Extract the committed BOLT profiles for the build-time optimization
+  # step (torch_optimize_layout_if_enabled in cmake/public/utils.cmake).
+  set(LLVM_BOLT_PROFILES_DIR "${CMAKE_BINARY_DIR}/bolt_profiles")
+  file(REMOVE_RECURSE "${LLVM_BOLT_PROFILES_DIR}")
+  file(ARCHIVE_EXTRACT INPUT "${PROJECT_SOURCE_DIR}/cmake/bolt_profiles/torch.tar.zst"
+       DESTINATION "${LLVM_BOLT_PROFILES_DIR}")
 
   add_custom_target(bolt_profile_quality_summary ALL
     COMMAND "${Python_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tools/bolt_profile_quality.py"
-      "$<TARGET_PROPERTY:bolt_profile_quality_summary,SCRIPT_ARGS>"
+      "${CMAKE_BINARY_DIR}/logs"
     COMMENT "Summarizing BOLT profile quality"
     VERBATIM
     USES_TERMINAL
-    COMMAND_EXPAND_LISTS
   )
 endif()
 
@@ -977,37 +741,9 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # The below means we are cross compiling for arm64 or x86_64 on MacOSX
-if(NOT IOS
-   AND CMAKE_SYSTEM_NAME STREQUAL "Darwin"
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin"
    AND CMAKE_OSX_ARCHITECTURES MATCHES "^(x86_64|arm64)$")
   set(CROSS_COMPILING_MACOSX TRUE)
-  # We need to compile a universal protoc to not fail protobuf build We set
-  # CMAKE_TRY_COMPILE_TARGET_TYPE to STATIC_LIBRARY (vs executable) to succeed
-  # the cmake compiler check for cross-compiling
-  set(protoc_build_command
-      "./scripts/build_host_protoc.sh --other-flags -DCMAKE_OSX_ARCHITECTURES=\"x86_64;arm64\" -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_C_COMPILER_WORKS=1 -DCMAKE_CXX_COMPILER_WORKS=1 -DCMAKE_POLICY_VERSION_MINIMUM=3.5"
-  )
-  # We write to a temp scriptfile because CMake COMMAND dislikes double quotes
-  # in commands
-  file(WRITE ${PROJECT_SOURCE_DIR}/tmp_protoc_script.sh
-       "#!/bin/bash\n${protoc_build_command}")
-  file(
-    COPY ${PROJECT_SOURCE_DIR}/tmp_protoc_script.sh
-    DESTINATION ${PROJECT_SOURCE_DIR}/scripts/
-    FILE_PERMISSIONS OWNER_EXECUTE OWNER_WRITE OWNER_READ)
-  execute_process(
-    COMMAND ./scripts/tmp_protoc_script.sh
-    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-    RESULT_VARIABLE BUILD_HOST_PROTOC_RESULT)
-  file(REMOVE ${PROJECT_SOURCE_DIR}/tmp_protoc_script.sh
-       ${PROJECT_SOURCE_DIR}/scripts/tmp_protoc_script.sh)
-  if(NOT BUILD_HOST_PROTOC_RESULT EQUAL "0")
-    message(FATAL_ERROR "Could not compile universal protoc.")
-  endif()
-  set(PROTOBUF_PROTOC_EXECUTABLE
-      "${PROJECT_SOURCE_DIR}/build_host_protoc/bin/protoc")
-  set(CAFFE2_CUSTOM_PROTOC_EXECUTABLE
-      "${PROJECT_SOURCE_DIR}/build_host_protoc/bin/protoc")
 endif()
 
 # ---[ Misc checks to cope with various compiler modes
@@ -1016,23 +752,15 @@ include(cmake/MiscCheck.cmake)
 # External projects
 include(ExternalProject)
 
-# ---[ Dependencies ---[ FBGEMM doesn't work on x86 32bit and
-# CMAKE_SYSTEM_PROCESSOR thinks its 64bit
-if(USE_FBGEMM AND (NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|aarch64)$"
-                   OR CMAKE_SIZEOF_VOID_P EQUAL 4))
-  message(WARNING
-    "64-bit x86 or aarch64 required for FBGEMM. "
-    "Not compiling with FBGEMM. "
-    "Turn this warning off by USE_FBGEMM=OFF.")
-  set(USE_FBGEMM OFF)
+# FBGEMM provides the only CPU embedding-bag and quantized kernels this fork
+# ships, so it is required rather than optional.
+if(NOT USE_FBGEMM)
+  message(FATAL_ERROR "USE_FBGEMM=OFF is not supported")
+endif()
+if(NOT CPU_INTEL AND NOT CPU_AARCH64)
+  message(FATAL_ERROR "FBGEMM requires x86_64 or aarch64")
 endif()
 
-set(BUILD_ONEDNN_GRAPH OFF)
-
-if(MSVC)
-  # The source code is in utf-8 encoding
-  append_cxx_flag_if_supported("/utf-8" CMAKE_CXX_FLAGS)
-endif()
 
 # Note for ROCM platform: 1. USE_ROCM is always ON until
 # include(cmake/Dependencies.cmake) 2. USE_CUDA will become OFF during
@@ -1049,6 +777,26 @@ endif()
 # aotriton build decision later.
 
 include(cmake/Dependencies.cmake)
+include(cmake/Hipify.cmake)
+
+# oneAPI libraries such as libpti_view have indirect dependencies on the Intel
+# compiler runtime. DT_RUNPATH is not transitive, so XPU builds must retain the
+# linked oneAPI directories as DT_RPATH to import without setvars.sh.
+if(USE_XPU AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(TORCH_XPU_UMF_LIBRARY /opt/intel/oneapi/umf/latest/lib/libumf.so)
+  if(NOT EXISTS ${TORCH_XPU_UMF_LIBRARY})
+    message(FATAL_ERROR "XPU builds require ${TORCH_XPU_UMF_LIBRARY}")
+  endif()
+  list(APPEND CMAKE_INSTALL_RPATH
+    /opt/intel/oneapi/compiler/latest/lib
+    /opt/intel/oneapi/mkl/latest/lib
+    /opt/intel/oneapi/tbb/latest/lib
+    /opt/intel/oneapi/tbb/latest/lib/intel64/gcc4.8
+    /opt/intel/oneapi/pti/latest/lib
+    /opt/intel/oneapi/ccl/latest/lib
+    /opt/intel/oneapi/umf/latest/lib)
+  add_link_options(LINKER:--disable-new-dtags)
+endif()
 
 cmake_dependent_option(
   USE_FLASH_ATTENTION
@@ -1057,28 +805,11 @@ cmake_dependent_option(
   ON
   "USE_CUDA OR USE_ROCM"
   OFF)
+# Flash Attention needs sm80+; sm_100 is this build's floor, so every resolved
+# arch qualifies and the gate is constant-true.
 
-# Flash Attention needs sm80+; disable it if no resolved arch reaches that.
-if(USE_FLASH_ATTENTION AND USE_CUDA AND NOT USE_ROCM)
-  string(REPLACE " " ";" _flash_attn_archs "${NVCC_FLAGS_EXTRA_readable}")
-  set(_flash_attn_has_sm80 OFF)
-  foreach(_arch IN LISTS _flash_attn_archs)
-    if(_arch MATCHES "^(sm|compute)_([0-9]+)" AND CMAKE_MATCH_2 GREATER_EQUAL 80)
-      set(_flash_attn_has_sm80 ON)
-    endif()
-  endforeach()
-  if(_flash_attn_archs AND NOT _flash_attn_has_sm80)
-    message(STATUS
-      "Disabling USE_FLASH_ATTENTION: it needs a CUDA architecture >= 8.0, "
-      "but the resolved CUDA architectures are '${_flash_attn_archs}'")
-    set(USE_FLASH_ATTENTION OFF)
-  endif()
-endif()
 
-IF(USE_ROCM AND ("gfx942" IN_LIST PYTORCH_ROCM_ARCH OR "gfx950" IN_LIST PYTORCH_ROCM_ARCH))
-  message(WARNING "Setting USE_MSLK for gfx942/gfx950 to ON by default, doing ROCM build")
-  set(USE_MSLK_DEFAULT ON)
-elseif(USE_CUDA AND "$ENV{TORCH_CUDA_ARCH_LIST}" MATCHES "10.0" AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.8 AND NOT WIN32)
+if(USE_CUDA AND "$ENV{TORCH_CUDA_ARCH_LIST}" MATCHES "10.0" AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.8)
   message(STATUS "Setting USE_MSLK to ON by default , doing CUDA build for SM100a")
   set(USE_MSLK_DEFAULT ON)
 else()
@@ -1090,7 +821,7 @@ cmake_dependent_option(
   "Whether to build MSLK quantized GEMM kernels.\
   Will be disabled if not supported by the platform"
   ${USE_MSLK_DEFAULT}
-  "(USE_CUDA AND NOT MSVC) OR USE_ROCM"
+  "USE_CUDA"
   OFF)
 
 
@@ -1117,16 +848,8 @@ if(DEBUG_CUDA)
   string(APPEND CMAKE_CUDA_FLAGS_RELWITHDEBINFO " -lineinfo")
 endif(DEBUG_CUDA)
 
-if(USE_FBGEMM)
-  string(APPEND CMAKE_CXX_FLAGS " -DUSE_FBGEMM")
-endif()
-
 if(USE_MSLK)
   string(APPEND CMAKE_CXX_FLAGS " -DUSE_MSLK")
-endif()
-
-if(USE_PYTORCH_QNNPACK)
-  string(APPEND CMAKE_CXX_FLAGS " -DUSE_PYTORCH_QNNPACK")
 endif()
 
 # Enable sleef on macOS with Apple silicon by default
@@ -1136,176 +859,86 @@ if((${CMAKE_SYSTEM_NAME} STREQUAL "Darwin") AND ("${CMAKE_SYSTEM_PROCESSOR}" STR
   add_compile_definitions(AT_BUILD_ARM_VEC256_WITH_SLEEF)
 endif()
 
-# Enable sleef on Arm(R) architecture by default (except Android)
-if((NOT ${CMAKE_SYSTEM_NAME} STREQUAL "Android")
-  AND("${CMAKE_SYSTEM_PROCESSOR}" MATCHES "aarch64"))
-  string(APPEND CMAKE_CXX_FLAGS " -DAT_BUILD_ARM_VEC256_WITH_SLEEF")
-  add_compile_definitions(AT_BUILD_ARM_VEC256_WITH_SLEEF)
-endif()
-
-
-if(USE_XNNPACK)
-  string(APPEND CMAKE_CXX_FLAGS " -DUSE_XNNPACK")
-endif()
-
-string(APPEND CMAKE_CXX_FLAGS " -DSYMBOLICATE_MOBILE_DEBUG_HANDLE")
-
 # ---[ Allowlist file if allowlist is specified
 include(cmake/Allowlist.cmake)
 
 # ---[ Build flags Re-include to override append_cxx_flag_if_supported from
 # third_party/FBGEMM
 include(cmake/public/utils.cmake)
-if(USE_COLORIZE_OUTPUT)
-  set(CMAKE_COLOR_DIAGNOSTICS ON)
+string(APPEND CMAKE_CXX_FLAGS " -O2 -fPIC")
+
+# This prevents use of `c10::optional`, `c10::nullopt` etc within the codebase
+string(APPEND CMAKE_CXX_FLAGS " -DC10_NODEPRECATED")
+string(APPEND CMAKE_CUDA_FLAGS " -DC10_NODEPRECATED")
+string(APPEND CMAKE_OBJCXX_FLAGS " -DC10_NODEPRECATED")
+
+# Eigen fails to build with some versions, so convert this to a warning
+# Details at http://eigen.tuxfamily.org/bz/show_bug.cgi?id=1459
+string(APPEND CMAKE_CXX_FLAGS " -Wall")
+string(APPEND CMAKE_CXX_FLAGS " -Wextra")
+append_cxx_flag_if_supported("-Werror=return-type" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Werror=non-virtual-dtor" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Werror=braced-scalar-init" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Werror=range-loop-construct" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Werror=bool-operation" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Wnarrowing" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Wno-unknown-pragmas" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Wno-strict-overflow" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Wno-strict-aliasing" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Wno-stringop-overflow" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Wvla-extension" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Wsuggest-override" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Wnewline-eof" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Winconsistent-missing-override"
+                             CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Winconsistent-missing-destructor-override"
+                             CMAKE_CXX_FLAGS)
+if("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
+  string(APPEND CMAKE_CXX_FLAGS " -Wno-pass-failed")
 endif()
-if(NOT MSVC)
-  string(APPEND CMAKE_CXX_FLAGS " -O2 -fPIC")
-
-  # This prevents use of `c10::optional`, `c10::nullopt` etc within the codebase
-  string(APPEND CMAKE_CXX_FLAGS " -DC10_NODEPRECATED")
-  string(APPEND CMAKE_CUDA_FLAGS " -DC10_NODEPRECATED")
-  string(APPEND CMAKE_OBJCXX_FLAGS " -DC10_NODEPRECATED")
-
-  # Eigen fails to build with some versions, so convert this to a warning
-  # Details at http://eigen.tuxfamily.org/bz/show_bug.cgi?id=1459
-  string(APPEND CMAKE_CXX_FLAGS " -Wall")
-  string(APPEND CMAKE_CXX_FLAGS " -Wextra")
-  append_cxx_flag_if_supported("-Werror=return-type" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Werror=non-virtual-dtor" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Werror=braced-scalar-init" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Werror=range-loop-construct" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Werror=bool-operation" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wnarrowing" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wno-missing-field-initializers"
-                               CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wno-unknown-pragmas" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wno-unused-parameter" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wno-strict-overflow" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wno-strict-aliasing" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wno-stringop-overflow" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wvla-extension" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wsuggest-override" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wnewline-eof" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Winconsistent-missing-override"
-                               CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Winconsistent-missing-destructor-override"
-                               CMAKE_CXX_FLAGS)
-  if("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
-    string(APPEND CMAKE_CXX_FLAGS " -Wno-pass-failed")
+if(CMAKE_COMPILER_IS_GNUCXX)
+  # GCC 16 reports false-positive maybe-uninitialized diagnostics in libstdc++
+  # optional/vector destruction paths; keep other warnings enabled.
+  if(NOT CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
+    append_cxx_flag_if_supported("-Wno-maybe-uninitialized" CMAKE_CXX_FLAGS)
   endif()
-  if(CMAKE_COMPILER_IS_GNUCXX)
-    # Suppress "The ABI for passing parameters with 64-byte alignment has
-    # changed in GCC 4.6"
-    string(APPEND CMAKE_CXX_FLAGS " -Wno-psabi")
-  endif()
-
-  # Use ld.gold if available, fall back to ld.bfd (the default ld) if not
-  if(USE_GOLD_LINKER)
-    if(USE_DISTRIBUTED AND USE_MPI)
-      # Same issue as here with default MPI on Ubuntu
-      # https://bugs.launchpad.net/ubuntu/+source/deal.ii/+bug/1841577
-      message(WARNING "Refusing to use gold when USE_MPI=1")
-    else()
-      execute_process(
-        COMMAND "${CMAKE_C_COMPILER}" -fuse-ld=gold -Wl,--version
-        ERROR_QUIET
-        OUTPUT_VARIABLE LD_VERSION)
-      if(NOT "${LD_VERSION}" MATCHES "GNU gold")
-        message(
-          WARNING
-            "USE_GOLD_LINKER was set but ld.gold isn't available, turning it off"
-        )
-        set(USE_GOLD_LINKER OFF)
-      else()
-        message(STATUS "ld.gold is available, using it to link")
-        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fuse-ld=gold")
-        set(CMAKE_SHARED_LINKER_FLAGS
-            "${CMAKE_SHARED_LINKER_FLAGS} -fuse-ld=gold")
-        set(CMAKE_MODULE_LINKER_FLAGS
-            "${CMAKE_MODULE_LINKER_FLAGS} -fuse-ld=gold")
-      endif()
-    endif()
-  endif()
-
-  append_cxx_flag_if_supported("-Wno-error=old-style-cast" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wconstant-conversion" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Wno-aligned-allocation-unavailable"
-                               CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Qunused-arguments" CMAKE_CXX_FLAGS)
-
-  append_cxx_flag_if_supported("-faligned-new" CMAKE_CXX_FLAGS)
-
-  if(WERROR)
-    append_cxx_flag_if_supported("-Werror" CMAKE_CXX_FLAGS)
-    if(NOT COMPILER_SUPPORT_WERROR)
-      set(WERROR FALSE)
-    endif()
-  endif()
-  append_cxx_flag_if_supported("-Wno-maybe-uninitialized" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-fstandalone-debug" CMAKE_CXX_FLAGS_DEBUG)
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU")
-    if(CMAKE_BUILD_TYPE MATCHES Debug)
-      message(WARNING "Applying -Og optimization for aarch64 GCC debug build to workaround ICE")
-    endif()
-    string(APPEND CMAKE_CXX_FLAGS_DEBUG " -fno-omit-frame-pointer -Og")
-  else()
-    string(APPEND CMAKE_CXX_FLAGS_DEBUG " -fno-omit-frame-pointer -O0")
-  endif()
-  # aarch64 C++ stack unwinding uses frame-pointer chain walking, so frame
-  # pointers must be present in all build types.  The cost is negligible on
-  # aarch64 (31 GPRs vs x86-64's 16, so dedicating x29 rarely spills).
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
-    append_cxx_flag_if_supported("-fno-omit-frame-pointer" CMAKE_CXX_FLAGS)
-  endif()
-  append_cxx_flag_if_supported("-fno-math-errno" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-fno-trapping-math" CMAKE_CXX_FLAGS)
-  append_cxx_flag_if_supported("-Werror=format" CMAKE_CXX_FLAGS)
-  if(CMAKE_COMPILER_IS_GNUCXX AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
-    append_cxx_flag_if_supported("-Wno-dangling-reference" CMAKE_CXX_FLAGS)
-    append_cxx_flag_if_supported("-Wno-error=dangling-reference" CMAKE_CXX_FLAGS)
-  endif()
-  if(CMAKE_COMPILER_IS_GNUCXX AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12)
-    # Suppress GCC's warning without changing the value of
-    # std::hardware_destructive_interference_size in public headers.
-    append_cxx_flag_if_supported("-Wno-interference-size" CMAKE_CXX_FLAGS)
-  endif()
-  # needed for compat with newer versions of clang that use C++20 mangling rules
-  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 18)
-    append_cxx_flag_if_supported("-fclang-abi-compat=17" CMAKE_CXX_FLAGS)
-  endif()
-else()
-  # Define export functions for AOTI.
-  add_compile_definitions(EXPORT_AOTI_FUNCTIONS)
-
-  # skip unwanted includes from windows.h
-  add_compile_definitions(WIN32_LEAN_AND_MEAN)
-  # Windows SDK broke compatibility since version 25131, but introduced this
-  # define for backward compatibility.
-  add_compile_definitions(_UCRT_LEGACY_INFINITY)
-  # disable min/max macros
-  add_compile_definitions(NOMINMAX)
-  # Turn off these warnings on Windows. destructor was implicitly defined as
-  # delete
-  append_cxx_flag_if_supported("/wd4624" CMAKE_CXX_FLAGS)
-  # unknown pragma
-  append_cxx_flag_if_supported("/wd4068" CMAKE_CXX_FLAGS)
-  # unexpected tokens following preprocessor directive - expected a newline
-  append_cxx_flag_if_supported("/wd4067" CMAKE_CXX_FLAGS)
-  # conversion from 'size_t' to 'unsigned int', possible loss of data
-  append_cxx_flag_if_supported("/wd4267" CMAKE_CXX_FLAGS)
-  # no suitable definition provided for explicit template instantiation request
-  append_cxx_flag_if_supported("/wd4661" CMAKE_CXX_FLAGS)
-  # recursive on all control paths, function will cause runtime stack overflow
-  append_cxx_flag_if_supported("/wd4717" CMAKE_CXX_FLAGS)
-  # conversion from '_Ty' to '_Ty', possible loss of data
-  append_cxx_flag_if_supported("/wd4244" CMAKE_CXX_FLAGS)
-  # unsafe use of type 'bool' in operation
-  append_cxx_flag_if_supported("/wd4804" CMAKE_CXX_FLAGS)
-  # inconsistent dll linkage
-  append_cxx_flag_if_supported("/wd4273" CMAKE_CXX_FLAGS)
+  # Suppress "The ABI for passing parameters with 64-byte alignment has
+  # changed in GCC 4.6"
+  string(APPEND CMAKE_CXX_FLAGS " -Wno-psabi")
 endif()
 
+append_cxx_flag_if_supported("-Wconstant-conversion" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Qunused-arguments" CMAKE_CXX_FLAGS)
+
+append_cxx_flag_if_supported("-faligned-new" CMAKE_CXX_FLAGS)
+
+if(WERROR)
+  # append_cxx_flag_if_supported names its result after the flag, so the probe
+  # for -Werror lands in HAS_WERROR.
+  append_cxx_flag_if_supported("-Werror" CMAKE_CXX_FLAGS)
+  if(NOT HAS_WERROR)
+    set(WERROR FALSE)
+  endif()
+  # Targets that do not go through torch_compile_options -- the c10 and ATen
+  # test executables, third-party subprojects -- still inherit the -Werror
+  # above, so the one exemption that block grants has to be granted here too.
+  append_cxx_flag_if_supported("-Wno-error=unused-parameter" CMAKE_CXX_FLAGS)
+endif()
+append_cxx_flag_if_supported("-fstandalone-debug" CMAKE_CXX_FLAGS_DEBUG)
+string(APPEND CMAKE_CXX_FLAGS_DEBUG " -fno-omit-frame-pointer -O0")
+# aarch64 C++ stack unwinding uses frame-pointer chain walking, so frame
+# pointers must be present in all build types.  The cost is negligible on
+# aarch64 (31 GPRs vs x86-64's 16, so dedicating x29 rarely spills).
+if(CPU_AARCH64)
+  append_cxx_flag_if_supported("-fno-omit-frame-pointer" CMAKE_CXX_FLAGS)
+endif()
+append_cxx_flag_if_supported("-fno-math-errno" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-fno-trapping-math" CMAKE_CXX_FLAGS)
+append_cxx_flag_if_supported("-Werror=format" CMAKE_CXX_FLAGS)
+if(CMAKE_COMPILER_IS_GNUCXX)
+  append_cxx_flag_if_supported("-Wno-dangling-reference" CMAKE_CXX_FLAGS)
+  append_cxx_flag_if_supported("-Wno-error=dangling-reference" CMAKE_CXX_FLAGS)
+endif()
 # Add code coverage flags to supported compilers
 if(USE_CPP_CODE_COVERAGE)
   if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU")
@@ -1340,40 +973,26 @@ if(APPLE)
   append_cxx_flag_if_supported("-Wno-missing-braces" CMAKE_CXX_FLAGS)
 endif()
 
-if(EMSCRIPTEN)
-  string(
-    APPEND
-    CMAKE_CXX_FLAGS
-    " -Wno-implicit-function-declaration -DEMSCRIPTEN -s DISABLE_EXCEPTION_CATCHING=0"
-  )
-endif()
-
-append_cxx_flag_if_supported("-Wno-stringop-overflow" CMAKE_CXX_FLAGS)
-
-if(ANDROID AND (NOT ANDROID_DEBUG_SYMBOLS))
-  if(CMAKE_COMPILER_IS_GNUCXX)
-    string(APPEND CMAKE_CXX_FLAGS " -s")
-  elseif("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
-    string(APPEND CMAKE_CXX_FLAGS " -g0")
-  else()
-    string(APPEND CMAKE_EXE_LINKER_FLAGS " -s")
-  endif()
-endif()
 
 if(NOT APPLE AND UNIX)
   list(APPEND Caffe2_DEPENDENCY_LIBS dl)
 endif()
 
-# Prefix path to Caffe2 headers. If a directory containing installed Caffe2
-# headers was inadvertently added to the list of include directories, prefixing
-# PROJECT_SOURCE_DIR means this source tree always takes precedence.
+# Prefix path to Caffe2 headers. ROCm then overlays hipified headers from the
+# generated tree without changing the checkout.
 include_directories(BEFORE ${PROJECT_SOURCE_DIR})
+if(USE_ROCM)
+  include_directories(BEFORE ${PYTORCH_HIPIFY_DIR})
+endif()
 
 # Prefix path to generated Caffe2 headers. These need to take precedence over
 # their empty counterparts located in PROJECT_SOURCE_DIR.
 include_directories(BEFORE ${PROJECT_BINARY_DIR})
 
 include_directories(BEFORE ${PROJECT_SOURCE_DIR}/aten/src/)
+if(USE_ROCM)
+  include_directories(BEFORE ${PYTORCH_HIPIFY_DIR}/aten/src)
+endif()
 include_directories(BEFORE ${CMAKE_BINARY_DIR}/aten/src/)
 
 if(USE_MIMALLOC)
@@ -1383,7 +1002,6 @@ if(USE_MIMALLOC)
   set(MI_BUILD_TESTS OFF)
   add_compile_definitions(USE_MIMALLOC)
   add_subdirectory(third_party/mimalloc)
-  include_directories(third_party/mimalloc/include)
 endif()
 
 if(USE_MIMALLOC AND USE_MIMALLOC_ON_MKL)
@@ -1409,13 +1027,6 @@ endif()
 # ---[ Make configuration files for cmake to allow dependent libraries easier
 # access to Caffe2.
 
-if((NOT USE_GLOG)
-   OR(NOT USE_GFLAGS)
-   OR BUILD_CUSTOM_PROTOBUF)
-  message(WARNING "Generated cmake files are only fully tested if one builds "
-                  "with system glog, gflags, and protobuf. Other settings may "
-                  "generate files that are not well tested.")
-endif()
 
 
 # Note(jiayq): when building static libraries, all PRIVATE dependencies will
@@ -1434,21 +1045,13 @@ if(BUILD_SHARED_LIBS)
   install(
     FILES ${PROJECT_SOURCE_DIR}/cmake/public/cuda.cmake
           ${PROJECT_SOURCE_DIR}/cmake/public/xpu.cmake
-          ${PROJECT_SOURCE_DIR}/cmake/public/glog.cmake
-          ${PROJECT_SOURCE_DIR}/cmake/public/gflags.cmake
           ${PROJECT_SOURCE_DIR}/cmake/public/mkl.cmake
-          ${PROJECT_SOURCE_DIR}/cmake/public/mkldnn.cmake
-          ${PROJECT_SOURCE_DIR}/cmake/public/protobuf.cmake
           ${PROJECT_SOURCE_DIR}/cmake/public/utils.cmake
           ${PROJECT_SOURCE_DIR}/cmake/public/LoadHIP.cmake
     DESTINATION share/cmake/Caffe2/public
     COMPONENT dev)
   install(
-    DIRECTORY ${PROJECT_SOURCE_DIR}/cmake/Modules_CUDA_fix
-    DESTINATION share/cmake/Caffe2/
-    COMPONENT dev)
-  install(
-    FILES ${PROJECT_SOURCE_DIR}/cmake/Modules/FindCUDAToolkit.cmake
+    FILES ${PROJECT_SOURCE_DIR}/cmake/Modules/FindCUDNN.cmake
     DESTINATION share/cmake/Caffe2/
     COMPONENT dev)
   install(
@@ -1496,7 +1099,7 @@ if(DEFINED USE_CUSTOM_DEBINFO)
     # care about and caffe2/ for all test targets defined there
     if(BUILD_LIBTORCHLESS)
       caffe2_update_option(USE_CUDA OFF)
-      set(ALL_PT_TARGETS "torch_python;${C10_LIB};${TORCH_CPU_LIB};${TORCH_LIB}")
+      set(ALL_PT_TARGETS "torch_python;${C10_LIB};${TORCH_CPU_LIB}")
     else()
       # @todo test if we can remove this
       set(ALL_PT_TARGETS "torch_python;c10;torch_cpu;torch")

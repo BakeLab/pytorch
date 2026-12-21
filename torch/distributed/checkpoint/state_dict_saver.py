@@ -8,7 +8,6 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 from enum import Enum
 from typing import cast, TYPE_CHECKING
-from typing_extensions import deprecated
 
 import torch
 import torch.distributed as dist
@@ -41,7 +40,6 @@ if TYPE_CHECKING:
 
 
 __all__ = [
-    "save_state_dict",
     "save",
     "async_save",
     "AsyncCheckpointerType",
@@ -54,34 +52,6 @@ class AsyncCheckpointerType(Enum):
 
     THREAD = "thread"
     PROCESS = "process"
-
-
-@deprecated(
-    "`save_state_dict` is deprecated and will be removed in future versions."
-    "Please use `save` instead.",
-    category=FutureWarning,
-)
-def save_state_dict(
-    state_dict: STATE_DICT_TYPE,
-    storage_writer: StorageWriter,
-    process_group: dist.ProcessGroup | None = None,
-    coordinator_rank: int = 0,
-    no_dist: bool = False,
-    planner: SavePlanner | None = None,
-) -> Metadata:
-    """This method is deprecated. Please switch to 'save'."""
-    storage_writer.reset()
-
-    # TODO: test returning `save` here instead.
-    with _profile():
-        return _save_state_dict(
-            state_dict,
-            storage_writer,
-            process_group,
-            coordinator_rank,
-            no_dist,
-            planner,
-        )
 
 
 @_dcp_method_logger(log_exceptions=True)  # type: ignore[arg-type]
@@ -100,7 +70,7 @@ def save(
     Save a distributed model in SPMD style.
 
     This function is different from ``torch.save()`` as it handles
-    ``ShardedTensor`` , and ``DTensor`` by having each rank only save their local shards.
+    ``DTensor`` by having each rank only save their local shards.
 
     For each ``Stateful`` object (having both a ``state_dict`` and a ``load_state_dict``),
     save will call ``state_dict`` before serialization.

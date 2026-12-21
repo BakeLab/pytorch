@@ -8,16 +8,11 @@
 #include <ATen/cuda/detail/KernelUtils.h>
 #include <c10/util/Exception.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/max_unpool2d_native.h>
 #include <ATen/ops/max_unpool3d_native.h>
 
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_like.h>
-#endif
 
 namespace at::native {
 
@@ -306,7 +301,7 @@ Tensor max_unpooling3d_forward_cuda(
   return output;
 }
 
-at::Tensor& max_unpooling2d_backward_out_cuda(const Tensor& grad_output_,
+static at::Tensor& max_unpooling2d_backward_out_cuda(const Tensor& grad_output_,
     const Tensor& self_,
     const Tensor& indices_,
     IntArrayRef output_size,
@@ -373,7 +368,7 @@ at::Tensor& max_unpooling2d_backward_out_cuda(const Tensor& grad_output_,
       }));
   return grad_input;
 }
-at::Tensor max_unpooling2d_backward_cuda(
+static at::Tensor max_unpooling2d_backward_cuda(
     const Tensor& grad_output,
     const Tensor& self,
     const Tensor& indices,

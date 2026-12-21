@@ -30,20 +30,19 @@ HTML_OUTPUT            = doxygen_html
 STRIP_FROM_PATH        = ../../..
 # What folders / files Doxygen should process.
 INPUT                  = ../../../aten/src/ATen/ATen.h \
-                         ../../../aten/src/ATen/Backend.h \
+                         ../../../c10/core/Backend.h \
                          ../../../aten/src/ATen/core/ivalue.h \
-                         ../../../aten/src/ATen/core/ScalarType.h \
+                         ../../../c10/core/ScalarType.h \
                          ../../../aten/src/ATen/cuda/CUDAContext.h \
                          ../../../aten/src/ATen/cuda/CUDAContextLight.h \
                          ../../../aten/src/ATen/cudnn/Descriptors.h \
-                         ../../../aten/src/ATen/cudnn/Handles.h \
                          ../../../aten/src/ATen/cudnn/Types.h \
                          ../../../aten/src/ATen/cudnn/Utils.h \
                          ../../../aten/src/ATen/DeviceGuard.h \
                          ../../../aten/src/ATen/Layout.h \
                          ../../../aten/src/ATen/mkl/Descriptors.h \
-                         ../../../aten/src/ATen/Scalar.h \
-                         ../../../aten/src/ATen/TensorOptions.h \
+                         ../../../aten/src/ATen/core/Scalar.h \
+                         ../../../c10/core/TensorOptions.h \
                          ../../../aten/src/ATen/core/Tensor.h \
                          ../../../aten/src/ATen/native/TensorShape.h \
                          ../../../build/aten/src/ATen/Functions.h \
@@ -56,7 +55,6 @@ INPUT                  = ../../../aten/src/ATen/ATen.h \
                          ../../../c10/util/ArrayRef.h \
                          ../../../c10/util/OptionalArrayRef.h \
                          ../../../c10/util/Exception.h \
-                         ../../../c10/util/Optional.h \
                          ../../../c10/cuda/CUDAGuard.h \
                          ../../../c10/cuda/CUDAStream.h \
                          ../../../c10/xpu/XPUStream.h \
@@ -69,7 +67,6 @@ INPUT                  = ../../../aten/src/ATen/ATen.h \
                          ../../../torch/csrc/autograd/generated/variable_factories.h \
                          ../../../torch/csrc/jit/runtime/custom_operator.h \
                          ../../../torch/csrc/jit/serialization/import.h \
-                         ../../../torch/csrc/jit/api/module.h \
                          ../../../torch/csrc/stable/library.h \
                          ../../../torch/csrc/stable/dispatcher.h \
                          ../../../torch/csrc/stable/ops.h \
@@ -82,8 +79,7 @@ INPUT                  = ../../../aten/src/ATen/ATen.h \
                          ../../../torch/csrc/stable/accelerator.h \
                          ../../../torch/csrc/stable/cpu.h \
                          ../../../torch/csrc/stable/macros.h \
-                         ../../../torch/library.h \
-                         ../../../torch/custom_class.h
+                         ../../../torch/library.h
 # Don't include .cpp files!
 FILE_PATTERNS          = *.h
 # If you need this to be YES, exhale will probably break.

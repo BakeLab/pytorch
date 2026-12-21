@@ -8,6 +8,7 @@
 #include <ATen/core/alias_info.h>
 #include <ATen/core/operator_name.h>
 #include <ATen/core/dispatch/OperatorOptions.h>
+#include <algorithm>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -380,8 +381,8 @@ struct TORCH_API FunctionSchema {
     return aliasInfo;
   }
   bool is_mutable() const {
-    return std::any_of(
-        arguments_.cbegin(), arguments_.cend(), [](const Argument& arg) {
+    return std::ranges::any_of(
+        arguments_, [](const Argument& arg) {
           const AliasInfo* aliasInfo = arg.alias_info();
           return aliasInfo && aliasInfo->isWrite();
         });
@@ -554,9 +555,9 @@ inline std::ostream& operator<<(std::ostream& out, const Argument& arg) {
   // real_type versus fake_type: in order to be compatible with FunctionSchema
   // parser, printing an argument with either MemoryFormat or Layout type should
   // give us the original schema string, hence printing out real_type.
-  auto type = arg.real_type();
+  const auto& type = arg.real_type();
   bool is_opt = type->kind() == OptionalType::Kind;
-  auto unopt_type = is_opt ? type->castRaw<OptionalType>()->getElementType() : type;
+  const auto& unopt_type = is_opt ? type->castRaw<OptionalType>()->getElementType() : type;
 
   if (unopt_type->kind() == ListType::Kind) {
     // sized lists get size N from arg, not type

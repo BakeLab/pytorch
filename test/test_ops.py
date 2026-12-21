@@ -69,7 +69,6 @@ from torch.testing._internal.common_utils import (
     IS_CI,
     IS_FBCODE,
     is_iterable_of_tensors,
-    IS_S390X,
     IS_SANDCASTLE,
     noncontiguous_like,
     parametrize,
@@ -171,7 +170,6 @@ meta_consistency_out_dtype_mismatch_xfails = {
     xfail("linalg.solve_ex"),
     xfail("linalg.solve_triangular"),
     xfail("logcumsumexp"),
-    xfail("lu_solve"),
     xfail("lu_unpack"),
     xfail("mode"),
     xfail("msort"),
@@ -851,9 +849,7 @@ class TestCommon(TestCase):
     @onlyNativeDeviceTypesAnd(["hpu"])
     @suppress_warnings
     @skipOps(
-        {skip("grid_sampler_2d", device_type="cpu", dtypes=(torch.float32,))}
-        if IS_S390X
-        else set()
+        set()
     )
     @ops(op_db, allowed_dtypes=(torch.float32, torch.long, torch.complex64))
     def test_noncontiguous_samples(self, device, dtype, op):
@@ -2862,7 +2858,6 @@ fake_skips = (
     "linalg.pinv.hermitian",  # tensor.mH is only supported on matrices or batches of matrices. Got 1-D tensor
     "linalg.solve",  # Could not run 'aten::linalg_solve' with arguments from the 'Meta' backend
     "linalg.tensorsolve",  # Could not run 'aten::linalg_solve' with arguments from the 'Meta'
-    "lu_solve",  # MALLOC ERROR: debug
     "multinomial",  # Could not run 'aten::multinomial' with arguments from the 'Meta' backend
     "mvlgamma.mvlgamma_p_1",  # Could not run 'aten::_local_scalar_dense' with arguments from the 'Meta' backend
     "mvlgamma.mvlgamma_p_3",  # Could not run 'aten::_local_scalar_dense' with arguments from the 'Meta' backend

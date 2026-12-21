@@ -1,12 +1,11 @@
-#include <ATen/core/Tensor.h>
 #include <ATen/LegacyBatchedTensorImpl.h>
 #include <ATen/WrapDimUtils.h>
 #include <ATen/LegacyVmapTransforms.h>
 
-#ifdef AT_PER_OPERATOR_HEADERS
 #include <ATen/ops/_add_batch_dim_native.h>
 #include <ATen/ops/_remove_batch_dim_native.h>
-#endif
+
+#include <algorithm>
 
 namespace at::native {
 
@@ -21,7 +20,7 @@ static bool has_level(const Tensor& self, int64_t level) {
     return false;
   }
   auto bdims = batched->bdims();
-  auto* it = std::find_if(bdims.begin(), bdims.end(), [&](const BatchDim& bdim) {
+  auto* it = std::ranges::find_if(bdims, [&](const BatchDim& bdim) {
     return bdim.level() == level;
   });
   return it != bdims.end();

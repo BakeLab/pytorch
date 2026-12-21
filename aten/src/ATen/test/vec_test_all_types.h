@@ -2,8 +2,7 @@
 #include <ATen/OpMathType.h>
 #include <ATen/cpu/vec/functional.h>
 #include <ATen/cpu/vec/vec.h>
-#include <ATen/cpu/vec/vec_quant.h>
-#include <c10/util/bit_cast.h>
+#include <bit>
 #include <c10/util/irange.h>
 #include <gtest/gtest.h>
 #include <chrono>
@@ -23,22 +22,10 @@
 #else
 #define CACHE_LINE 32
 #endif
-#ifndef _WIN32
 #include <ATen/native/cpu/utils.h>
-#endif
-#if defined(__GNUC__)
 #define CACHE_ALIGN __attribute__((aligned(CACHE_LINE)))
 #define not_inline __attribute__((noinline))
-#elif defined(_WIN32)
-#define CACHE_ALIGN __declspec(align(CACHE_LINE))
-#define not_inline __declspec(noinline)
-#else
-CACHE_ALIGN #define
-#define not_inline
-#endif
-#if defined(CPU_CAPABILITY_DEFAULT) || defined(_MSC_VER)
-#define TEST_AGAINST_DEFAULT 1
-#elif !defined(CPU_CAPABILITY_AVX512) && !defined(CPU_CAPABILITY_AVX2) && !defined(CPU_CAPABILITY_VSX) && !defined(CPU_CAPABILITY_ZVECTOR)
+#if !defined(CPU_CAPABILITY_AVX512)
 #define TEST_AGAINST_DEFAULT 1
 #else
 #undef TEST_AGAINST_DEFAULT
@@ -53,20 +40,18 @@ CACHE_ALIGN #define
     return __VA_ARGS__(std::forward<decltype(args)>(args)...); \
   }
 
-#if defined(CPU_CAPABILITY_ZVECTOR) || defined(CPU_CAPABILITY_VSX) || defined(CPU_CAPABILITY_AVX2) || \
-  defined(CPU_CAPABILITY_AVX512) && (defined(__GNUC__) || defined(__GNUG__))
-#undef CHECK_DEQUANT_WITH_LOW_PRECISION
-#define CHECK_WITH_FMA 1
-#elif defined(CPU_CAPABILITY_SVE256)
-#define CHECK_DEQUANT_WITH_LOW_PRECISION 1
-#define CHECK_WITH_FMA 1
-#elif !defined(CPU_CAPABILITY_VSX) && !defined(CPU_CAPABILITY_AVX2)
-#undef CHECK_DEQUANT_WITH_LOW_PRECISION
-#undef CHECK_WITH_FMA
-#else
-#define CHECK_DEQUANT_WITH_LOW_PRECISION 1
-#undef CHECK_WITH_FMA
-#endif
+template <typename scalar_t>
+struct OpMathType {
+  using type = scalar_t;
+};
+template <>
+struct OpMathType<c10::Half> {
+  using type = float;
+};
+template <>
+struct OpMathType<c10::BFloat16> {
+  using type = float;
+};
 
 
 template<typename T>
@@ -82,9 +67,6 @@ using vcomplexDbl = VecType<Complex<double>>;
 using vlong = VecType<int64_t>;
 using vint = VecType<int32_t>;
 using vshort = VecType<int16_t>;
-using vqint8 = VecType<c10::qint8>;
-using vquint8 = VecType<c10::quint8>;
-using vqint = VecType<c10::qint32>;
 using vBFloat16 = VecType<c10::BFloat16>;
 using vHalf = VecType<c10::Half>;
 
@@ -146,30 +128,6 @@ struct VecTypeHelper<vcomplexDbl> {
     using memStorageType = double;
     static constexpr int holdCount = vcomplexDbl::size();
     static constexpr int unitStorageCount = 2;
-};
-
-template<>
-struct VecTypeHelper<vqint8> {
-    using holdType = c10::qint8;
-    using memStorageType = typename c10::qint8::underlying;
-    static constexpr int holdCount = vqint8::size();
-    static constexpr int unitStorageCount = 1;
-};
-
-template<>
-struct VecTypeHelper<vquint8> {
-    using holdType = c10::quint8;
-    using memStorageType = typename c10::quint8::underlying;
-    static constexpr int holdCount = vquint8::size();
-    static constexpr int unitStorageCount = 1;
-};
-
-template<>
-struct VecTypeHelper<vqint> {
-    using holdType = c10::qint32;
-    using memStorageType = typename c10::qint32::underlying;
-    static constexpr int holdCount = vqint::size();
-    static constexpr int unitStorageCount = 1;
 };
 
 template<>
@@ -329,20 +287,25 @@ T safe_fpt_division(T f1, T f2)
     return f1 / f2;
 }
 
+// The error is measured relative to expected, so the argument order matters.
+// Read as a bound on the absolute error the tolerance would pass exp's whole
+// negative tail, where both values sit under it and any answer compares equal.
+// The floor is the smallest normal rather than the tolerance: below it one ulp
+// is already a large relative error -- 3.7% at exp(-100) -- so a purely
+// relative bound would ask for bit-exact agreement where the type cannot even
+// represent the difference.
 template<class T>
 std::enable_if_t<std::is_floating_point_v<T>, bool>
-nearlyEqual(T a, T b, T tolerance) {
-    if (check_both_nan<T>(a, b)) return true;
-    if (check_both_big(a, b)) return true;
-    T absA = std::abs(a);
-    T absB = std::abs(b);
-    T diff = std::abs(a - b);
-    if (diff <= tolerance) {
-        return true;
+nearlyEqual(T expected, T actual, T tolerance) {
+    if (check_both_nan<T>(expected, actual)) return true;
+    if (check_both_big(expected, actual)) return true;
+    T diff = std::abs(expected - actual);
+    if (expected == static_cast<T>(0)) {
+        // Nothing to be relative to.
+        return diff <= tolerance;
     }
-    T d1 = safe_fpt_division<T>(diff, absB);
-    T d2 = safe_fpt_division<T>(diff, absA);
-    return (d1 <= tolerance) || (d2 <= tolerance);
+    return diff <=
+        std::numeric_limits<T>::min() + tolerance * std::abs(expected);
 }
 
 template<class T>
@@ -536,7 +499,7 @@ std::enable_if_t<is_complex<T>::value, void>
 filter_div_ub(T& val1, T& val2) {
     //missing
     //at least consider zero division
-    auto ret = std::abs(val2);
+    auto ret = ::abs(val2);
     if (ret == 0) {
         val2 = T(1, 2);
     }
@@ -815,7 +778,7 @@ template <typename T>
 typename std::enable_if_t<is_complex<Complex<T>>::value, T>
 correctEpsilon(const Complex<T>& eps)
 {
-    return std::abs(eps);
+    return ::abs(eps);
 }
 
 template <typename T>
@@ -884,8 +847,8 @@ public:
         if (bitwise)
         {
             for (const auto i : c10::irange(sizeX)) {
-                BVT b_exp = c10::bit_cast<BVT>(expArr[i]);
-                BVT b_act = c10::bit_cast<BVT>(actArr[i]);
+                BVT b_exp = std::bit_cast<BVT>(expArr[i]);
+                BVT b_act = std::bit_cast<BVT>(actArr[i]);
                 EXPECT_EQ(b_exp, b_act) << getDetail(i / unitStorageCount);
                 if (::testing::Test::HasFailure())
                     return true;
@@ -1102,7 +1065,7 @@ void test_binary_fp8(
     Op1 ScalarFunction,
     Op2 VecFunction,
     bool is_bit_wise = false) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
     for (const auto i : c10::irange(10)) {
         float f_val0 = static_cast<float>(i + 0.2);
         float f_val1 = static_cast<float>(i + 0.3);
@@ -1223,7 +1186,7 @@ T func_cmp(Op call, T v0, T v1) {
     using bit_rep = BitType<T>;
     constexpr bit_rep mask = std::numeric_limits<bit_rep>::max();
     bit_rep  ret = call(v0, v1) ? mask : 0;
-    return c10::bit_cast<T>(ret);
+    return std::bit_cast<T>(ret);
 }
 
 struct PreventFma
@@ -1267,7 +1230,7 @@ std::enable_if_t<!is_complex<T>::value, T> local_abs(T x) {
 template <typename T>
 std::enable_if_t<is_complex<Complex<T>>::value, Complex<T>> local_abs(Complex<T> x) {
 #if defined(TEST_AGAINST_DEFAULT)
-    return std::abs(x);
+    return ::abs(x);
 #else
     PreventFma noFma;
     T real = x.real();
@@ -1281,28 +1244,23 @@ std::enable_if_t<is_complex<Complex<T>>::value, Complex<T>> local_abs(Complex<T>
 
 template <typename T>
 std::enable_if_t<!is_complex<T>::value, T> local_multiply(T x, T y) {
+    if constexpr (std::is_integral_v<T> && std::is_signed_v<T>) {
+        using unsigned_t = std::make_unsigned_t<T>;
+        auto result = static_cast<unsigned_t>(
+            static_cast<uintmax_t>(static_cast<unsigned_t>(x)) *
+            static_cast<uintmax_t>(static_cast<unsigned_t>(y)));
+        return std::bit_cast<T>(result);
+    }
     return x * y;
 }
 
 template <typename T>
 std::enable_if_t<is_complex<Complex<T>>::value, Complex<T>> local_multiply(Complex<T> x, Complex<T> y) {
-#if defined(TEST_AGAINST_DEFAULT)
-    return x * y;
-#else
     //(a + bi)  * (c + di) = (ac - bd) + (ad + bc)i
     T x_real = x.real();
     T x_imag = x.imag();
     T y_real = y.real();
     T y_imag = y.imag();
-#if defined(CPU_CAPABILITY_ZVECTOR)
-    // ZVECTOR fuses explicitly (fmadd); VSX's multiplication and addition are
-    // not contracted with -ffp-contract=off, like the branch below.
-    T rr = x_real * y_real;
-    T ii = x_imag * y_real;
-    T neg_imag = -y_imag;
-    rr = fma(x_imag, neg_imag, rr);
-    ii = fma(x_real, y_imag, ii);
-#else
     // replicate order
     PreventFma noFma;
     T ac = x_real * y_real;
@@ -1311,9 +1269,7 @@ std::enable_if_t<is_complex<Complex<T>>::value, Complex<T>> local_multiply(Compl
     T bc = x_imag * (-y_real);
     T rr = noFma.sub(ac, bd);
     T ii = noFma.sub(ad, bc);
-#endif
     return Complex<T>(rr, ii);
-#endif
 }
 
 
@@ -1365,13 +1321,39 @@ std::enable_if_t<!is_complex<T>::value, T> local_fmsub(T a, T b, T c) {
 }
 
 template <typename T>
+std::enable_if_t<!is_complex<T>::value, T> local_fnmadd(T a, T b, T c) {
+#if defined(TEST_AGAINST_DEFAULT)
+    return -(a * b) + c;
+#else /* defined(TEST_AGAINST_DEFAULT) */
+    using op_math_t = typename OpMathType<T>::type;
+    return static_cast<T>(std::fma(
+        -static_cast<op_math_t>(a),
+        static_cast<op_math_t>(b),
+        static_cast<op_math_t>(c)));
+#endif
+}
+
+template <typename T>
+std::enable_if_t<!is_complex<T>::value, T> local_fnmsub(T a, T b, T c) {
+#if defined(TEST_AGAINST_DEFAULT)
+    return -(a * b) - c;
+#else /* defined(TEST_AGAINST_DEFAULT) */
+    using op_math_t = typename OpMathType<T>::type;
+    return static_cast<T>(std::fma(
+        -static_cast<op_math_t>(a),
+        static_cast<op_math_t>(b),
+        -static_cast<op_math_t>(c)));
+#endif
+}
+
+template <typename T>
 std::enable_if_t<!is_complex<T>::value, T> local_sqrt(T x) {
     return std::sqrt(x);
 }
 
 template <typename T>
 std::enable_if_t<is_complex<Complex<T>>::value, Complex<T>> local_sqrt(Complex<T> x) {
-    return std::sqrt(x);
+    return ::sqrt(x);
 }
 
 template <typename T>
@@ -1381,7 +1363,7 @@ std::enable_if_t<!is_complex<T>::value, T> local_asin(T x) {
 
 template <typename T>
 std::enable_if_t<is_complex<Complex<T>>::value, Complex<T>> local_asin(Complex<T> x) {
-    return std::asin(x);
+    return ::asin(x);
 }
 
 template <typename T>
@@ -1391,15 +1373,15 @@ std::enable_if_t<!is_complex<T>::value, T> local_acos(T x) {
 
 template <typename T>
 std::enable_if_t<is_complex<Complex<T>>::value, Complex<T>> local_acos(Complex<T> x) {
-    return std::acos(x);
+    return ::acos(x);
 }
 
 template<typename T>
 std::enable_if_t<!is_complex<T>::value, T>
 local_and(const T& val0, const T& val1) {
     using bit_rep = BitType<T>;
-    bit_rep ret = c10::bit_cast<bit_rep>(val0) & c10::bit_cast<bit_rep>(val1);
-    return c10::bit_cast<T> (ret);
+    bit_rep ret = std::bit_cast<bit_rep>(val0) & std::bit_cast<bit_rep>(val1);
+    return std::bit_cast<T> (ret);
 }
 
 template <typename T>
@@ -1411,17 +1393,17 @@ local_and(const Complex<T>& val0, const Complex<T>& val1)
     T imag1 = val0.imag();
     T real2 = val1.real();
     T imag2 = val1.imag();
-    bit_rep real_ret = c10::bit_cast<bit_rep>(real1) & c10::bit_cast<bit_rep>(real2);
-    bit_rep imag_ret = c10::bit_cast<bit_rep>(imag1) & c10::bit_cast<bit_rep>(imag2);
-    return Complex<T>(c10::bit_cast<T>(real_ret), c10::bit_cast<T>(imag_ret));
+    bit_rep real_ret = std::bit_cast<bit_rep>(real1) & std::bit_cast<bit_rep>(real2);
+    bit_rep imag_ret = std::bit_cast<bit_rep>(imag1) & std::bit_cast<bit_rep>(imag2);
+    return Complex<T>(std::bit_cast<T>(real_ret), std::bit_cast<T>(imag_ret));
 }
 
 template<typename T>
 std::enable_if_t<!is_complex<T>::value, T>
 local_or(const T& val0, const T& val1) {
     using bit_rep = BitType<T>;
-    bit_rep ret = c10::bit_cast<bit_rep>(val0) | c10::bit_cast<bit_rep>(val1);
-    return c10::bit_cast<T> (ret);
+    bit_rep ret = std::bit_cast<bit_rep>(val0) | std::bit_cast<bit_rep>(val1);
+    return std::bit_cast<T> (ret);
 }
 
 template<typename T>
@@ -1432,17 +1414,17 @@ local_or(const Complex<T>& val0, const Complex<T>& val1) {
     T imag1 = val0.imag();
     T real2 = val1.real();
     T imag2 = val1.imag();
-    bit_rep real_ret = c10::bit_cast<bit_rep>(real1) | c10::bit_cast<bit_rep>(real2);
-    bit_rep imag_ret = c10::bit_cast<bit_rep>(imag1) | c10::bit_cast<bit_rep>(imag2);
-    return Complex<T>(c10::bit_cast<T> (real_ret), c10::bit_cast<T>(imag_ret));
+    bit_rep real_ret = std::bit_cast<bit_rep>(real1) | std::bit_cast<bit_rep>(real2);
+    bit_rep imag_ret = std::bit_cast<bit_rep>(imag1) | std::bit_cast<bit_rep>(imag2);
+    return Complex<T>(std::bit_cast<T> (real_ret), std::bit_cast<T>(imag_ret));
 }
 
 template<typename T>
 std::enable_if_t<!is_complex<T>::value, T>
 local_xor(const T& val0, const T& val1) {
     using bit_rep = BitType<T>;
-    bit_rep ret = c10::bit_cast<bit_rep>(val0) ^ c10::bit_cast<bit_rep>(val1);
-    return c10::bit_cast<T> (ret);
+    bit_rep ret = std::bit_cast<bit_rep>(val0) ^ std::bit_cast<bit_rep>(val1);
+    return std::bit_cast<T> (ret);
 }
 
 template<typename T>
@@ -1453,65 +1435,9 @@ local_xor(const Complex<T>& val0, const Complex<T>& val1) {
     T imag1 = val0.imag();
     T real2 = val1.real();
     T imag2 = val1.imag();
-    bit_rep real_ret = c10::bit_cast<bit_rep>(real1) ^ c10::bit_cast<bit_rep>(real2);
-    bit_rep imag_ret = c10::bit_cast<bit_rep>(imag1) ^ c10::bit_cast<bit_rep>(imag2);
-    return Complex<T>(c10::bit_cast<T> (real_ret), c10::bit_cast<T>(imag_ret));
-}
-
-template <typename T>
-T quantize_val(float scale, int64_t zero_point, float value) {
-    int64_t qvalue;
-    constexpr int64_t qmin = std::numeric_limits<T>::min();
-    constexpr int64_t qmax = std::numeric_limits<T>::max();
-    float inv_scale = 1.0f / scale;
-    qvalue = static_cast<int64_t>(zero_point + at::native::round_impl<float>(value * inv_scale));
-    qvalue = std::max<int64_t>(qvalue, qmin);
-    qvalue = std::min<int64_t>(qvalue, qmax);
-    return static_cast<T>(qvalue);
-}
-
-template <typename T>
-#if defined(TEST_AGAINST_DEFAULT)
-T requantize_from_int(float multiplier, int32_t zero_point, int32_t src) {
-    auto xx = static_cast<float>(src) * multiplier;
-    double xx2 = nearbyint(xx);
-    int32_t quantize_down = xx2 + zero_point;
-#else
-T requantize_from_int(float multiplier, int64_t zero_point, int64_t src) {
-    int64_t quantize_down = static_cast<int64_t>(zero_point + std::lrintf(src * multiplier));
-#endif
-    constexpr int64_t min = std::numeric_limits<T>::min();
-    constexpr int64_t max = std::numeric_limits<T>::max();
-    auto ret = static_cast<T>(std::min<int64_t>(std::max<int64_t>(quantize_down, min), max));
-    return ret;
-}
-
-template <typename T>
-float dequantize_val(float scale, int64_t zero_point, T value) {
-    //when negated scale is used as addition
-#if defined(CHECK_WITH_FMA)
-    float neg_p = -(zero_point * scale);
-    float v = static_cast<float>(value);
-    float ret = fma(v, scale, neg_p);
-#else
-    float ret = (static_cast<float>(value) - zero_point) * scale;
-#endif
-    return ret;
-}
-
-template<typename T>
-T relu(const T & val, const T & zero_point) {
-    return std::max(val, zero_point);
-}
-
-template<typename T>
-T relu6(T val, T zero_point, T q_six) {
-    return std::min<T>(std::max<T>(val, zero_point), q_six);
-}
-
-template<typename T>
-int32_t widening_subtract(T val, T b) {
-    return static_cast<int32_t>(val) - static_cast<int32_t>(b);
+    bit_rep real_ret = std::bit_cast<bit_rep>(real1) ^ std::bit_cast<bit_rep>(real2);
+    bit_rep imag_ret = std::bit_cast<bit_rep>(imag1) ^ std::bit_cast<bit_rep>(imag2);
+    return Complex<T>(std::bit_cast<T> (real_ret), std::bit_cast<T>(imag_ret));
 }
 
 //default testing case

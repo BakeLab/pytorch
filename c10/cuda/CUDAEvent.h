@@ -7,6 +7,8 @@
 #include <c10/util/Exception.h>
 #include <c10/util/irange.h>
 
+#include <ranges>
+
 /*
  * `cudaEventExternal` is a torch-specific flag that is used to
  * indicate that the CUDAEvent will be used only for synchronization
@@ -141,18 +143,14 @@ struct CUDAEvent {
         ".");
     CUDAGuard guard(device_index_);
 
-#if !defined(USE_ROCM) || ROCM_VERSION >= 70000
     // it is an error to use cudaEventRecordExternal when not doing stream
-    // capture (same applies to hipEventRecordExternal on ROCm 7.0+)
+    // capture (same applies to hipEventRecordExternal on ROCm)
     unsigned int flags = (c10::cuda::currentStreamCaptureStatusMayInitCtx() !=
                               c10::cuda::CaptureStatus::None &&
                           external_)
         ? cudaEventRecordExternal
         : cudaEventRecordDefault;
     C10_CUDA_CHECK(cudaEventRecordWithFlags(event_, stream, flags));
-#else
-    C10_CUDA_CHECK(cudaEventRecord(event_, stream));
-#endif
     const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
     if (interp) [[unlikely]] {
       (*interp)->trace_gpu_event_record(
@@ -168,18 +166,14 @@ struct CUDAEvent {
   void block(const CUDAStream& stream) {
     if (is_created_) {
       CUDAGuard guard(stream.device_index());
-#if !defined(USE_ROCM) || ROCM_VERSION >= 70000
       // it is an error to use cudaEventWaitExternal when not doing stream
-      // capture (same applies to hipEventWaitExternal on ROCm 7.0+)
+      // capture (same applies to hipEventWaitExternal on ROCm)
       unsigned int flags = (c10::cuda::currentStreamCaptureStatusMayInitCtx() !=
                                 c10::cuda::CaptureStatus::None &&
                             external_)
           ? cudaEventWaitExternal
           : cudaEventWaitDefault;
       C10_CUDA_CHECK(cudaStreamWaitEvent(stream, event_, flags));
-#else
-      C10_CUDA_CHECK(cudaStreamWaitEvent(stream, event_));
-#endif
       const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
       if (interp) [[unlikely]] {
         (*interp)->trace_gpu_event_wait(
@@ -252,10 +246,6 @@ struct CUDAEvent {
 
   void createEvent(DeviceIndex device_index) {
     external_ = (flags_ & cudaEventExternal) != 0;
-#if defined(USE_ROCM) && ROCM_VERSION < 70000
-    TORCH_CHECK(
-        !external_, "External CUDA-graph events on ROCm require ROCm 7.0+");
-#endif
     flags_ &= ~cudaEventExternal;
     device_index_ = device_index;
     CUDAGuard guard(device_index_);
@@ -346,10 +336,10 @@ class CUDAEventPool {
   // Pre-initialize each device pool with N events. This prevents
   // cudaEventCreate() from invoking during steady-state execution.
   void reserve_events_on_pools(size_t num_events) {
-    for (const auto device : c10::irange(pools_.size())) {
+    for (auto&& [device, pools_elem] : std::views::enumerate(pools_)) {
       std::vector<Event> temp_events;
       temp_events.reserve(num_events);
-      pools_[device].event_pool_.reserve(num_events);
+      pools_elem.event_pool_.reserve(num_events);
       for ([[maybe_unused]] const auto _ : c10::irange(num_events)) {
         auto event = get(device);
         event->create(device);

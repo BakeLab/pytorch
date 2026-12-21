@@ -1,0 +1,86 @@
+name: Trim CUDA CI
+
+on:
+  push:
+    branches: [trim]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trim-cuda-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cuda:
+    if: github.repository == 'BakeLab/pytorch' && github.server_url != 'https://github.com'
+    runs-on: [self-hosted, linux, x64, bb, cuda]
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+          path: pytorch
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Checkout BakeLab Triton trim
+        run: git clone --depth 1 --branch trim https://github.com/BakeLab/triton.git triton
+
+      - name: Build and test this commit with Clang 22
+        run: |
+          mkdir -p cuda-ci-results
+          git -C pytorch rev-parse HEAD > cuda-ci-results/pytorch.sha
+          git -C triton rev-parse HEAD > cuda-ci-results/triton.sha
+          image=pytorch/manylinux2_28-builder:cuda13.5@sha256:fe69b9f753f0b42827e5a7996aff38842b57d76d674aeefbcead5c1302011c79
+          printf '%s\n' "$image" > cuda-ci-results/build-image.txt
+          arch=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | sort -u | paste -sd ' ' -)
+          [[ "$arch" =~ ^[0-9]+\.[0-9]+(\ [0-9]+\.[0-9]+)*$ ]]
+          docker run --name "pytorch-cuda-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --gpus all --shm-size=8g --volume "$GITHUB_WORKSPACE:/workspace" \
+            --workdir /workspace/pytorch --env "TORCH_CUDA_ARCH_LIST=$arch" \
+            --env MAX_JOBS=4 --env FLASH_ATTENTION_MAX_JOBS=2 \
+            --env TRITON_CODEGEN_BACKENDS=nvidia \
+            --env USE_CUDA=1 --env USE_BUNDLED_LIBUV=1 \
+            "$image" bash -euc '
+              /opt/conda/bin/conda create --yes --prefix /opt/gcc16 \
+                --override-channels --channel conda-forge \
+                gcc_linux-64=16.2.0 gxx_linux-64=16.2.0 clang_linux-64=22.1.* clangxx_linux-64=22.1.* sysroot_linux-64=2.28 openblas zlib
+              export CC=/opt/gcc16/bin/x86_64-conda-linux-gnu-clang
+              export CXX=/opt/gcc16/bin/x86_64-conda-linux-gnu-clang++
+              export CUDAHOSTCXX="$CXX"
+              export OpenBLAS_HOME=/opt/gcc16
+              export LIBRARY_PATH="/opt/gcc16/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+              export LD_LIBRARY_PATH="/opt/gcc16/lib:${LD_LIBRARY_PATH:-}"
+              "$CXX" --version > /workspace/cuda-ci-results/compiler.txt
+              printf "extern \"C\" const char *zlibVersion(); int main() { return zlibVersion() == nullptr; }\n" \
+                | "$CXX" -x c++ - -lz -o /tmp/gcc16-zlib-check
+              /tmp/gcc16-zlib-check
+              /opt/python/cp314-cp314/bin/python -m venv /opt/venv
+              export PATH="/opt/venv/bin:$PATH"
+              python -m pip install -r requirements.txt pytest scipy pillow unittest-xml-reporting "cuda-bindings>=13,<14"
+              CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-Wno-error=deprecated-declarations" \
+                python -m pip wheel --no-deps --wheel-dir /workspace/cuda-ci-results/triton /workspace/triton
+              python -m pip install --no-deps /workspace/cuda-ci-results/triton/*.whl
+              triton_commit=$(git -C /workspace/triton rev-parse --short=8 HEAD)
+              triton_version=$(python -c "from importlib.metadata import version; print(version(\"triton\"))")
+              [[ "$triton_version" == *"+git$triton_commit" ]]
+              printf "%s\n" "$triton_version" > /workspace/cuda-ci-results/triton-version.txt
+              CMAKE_ARGS="-DTORCH_X86_BASELINE=x86-64-v3" \
+                python -m pip install -e . -v --no-build-isolation --no-deps
+              test "$(python -c "import torch; print(torch.version.git_version)")" = "$(git rev-parse HEAD)"
+              python -c "import torch; assert torch.cuda.is_available()"
+              python test/test_cuda.py -v --save-xml /workspace/cuda-ci-results/pytorch
+            '
+
+      - name: Stop the build container
+        if: always()
+        run: |
+          container="pytorch-cuda-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if docker container inspect "$container" > /dev/null 2>&1; then
+            docker rm -f "$container"
+          fi

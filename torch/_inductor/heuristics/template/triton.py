@@ -2075,18 +2075,6 @@ class ROCmConfigHeuristic(BaseConfigHeuristic):
             (torch.float16, 256): ROCmFlexConfig(32, 64, 2, 4, kpack=default_kpack),
         }
 
-        self.gfx942_default_flex_config = {
-            (torch.float32, 64): ROCmFlexConfig(128, 32, 1, 4, kpack=default_kpack),
-            (torch.float32, 128): ROCmFlexConfig(128, 32, 1, 4, kpack=default_kpack),
-            (torch.float32, 256): ROCmFlexConfig(64, 16, 1, 4, kpack=default_kpack),
-            (torch.bfloat16, 64): ROCmFlexConfig(64, 64, 2, 8, kpack=default_kpack),
-            (torch.bfloat16, 128): ROCmFlexConfig(64, 64, 2, 8, kpack=default_kpack),
-            (torch.bfloat16, 256): ROCmFlexConfig(32, 64, 2, 8, kpack=default_kpack),
-            (torch.float16, 64): ROCmFlexConfig(64, 32, 1, 8, kpack=default_kpack),
-            (torch.float16, 128): ROCmFlexConfig(64, 32, 1, 8, kpack=default_kpack),
-            (torch.float16, 256): ROCmFlexConfig(32, 32, 1, 8, kpack=default_kpack),
-        }
-
         # Backward defaults measured on gfx950. Only the head dims covered here were
         # measured; anything else keeps the shared ROCm values below. The block shape
         # and num_stages=2 have to move together: on gfx950 either one alone is a
@@ -2134,7 +2122,6 @@ class ROCmConfigHeuristic(BaseConfigHeuristic):
         # part -- so there is no direction along which tuning can be inherited.
         # Targets absent here fall back to the shared ROCm defaults below.
         self.flex_fwd_config_by_arch = {
-            "gfx942": self.gfx942_default_flex_config,
             "gfx950": self.gfx950_default_flex_config,
         }
         self.flex_bwd_config_by_arch = {
@@ -2822,12 +2809,6 @@ class XPUConfigHeuristic(BaseConfigHeuristic):
             flex_decode_configs.append(default_config)
 
         return flex_decode_configs
-
-
-class MTIAConfigHeuristic(BaseConfigHeuristic):
-    """
-    Placeholder child class for MTIA specific overrides.
-    """
 
 
 # Template-specific mixin classes
@@ -4825,68 +4806,6 @@ class XPUMMPlusMMTemplateConfigHeuristic(
 
     # See MMTemplateConfigMixin.ascending_k.
     ascending_k = True
-
-    def __init__(self) -> None:
-        super().__init__()
-        # Override mm_configs to use mm_plus_mm_configs
-        self.mm_configs = self.mm_plus_mm_configs
-        # NOTE: overriding exhaustive configs here to be the same as mm_configs
-        # as we haven't validated exhaustive support here yet
-        # TODO(coconutruben): remove this once we have validated exhaustive support
-        # for scaled_mm
-        self.exhaustive_configs = self.mm_plus_mm_configs
-
-
-# MTIA template-specific classes
-
-
-@register_template_heuristic(mm_template.uid, "mtia")
-@register_template_heuristic(bmm_template.uid, "mtia")
-class MTIAMMTemplateConfigHeuristic(MMTemplateConfigMixin, MTIAConfigHeuristic):
-    """Standard MM template heuristic for MTIA"""
-
-
-@register_template_heuristic(mm_template.uid, "mtia", op_name="addmm")
-@register_template_heuristic(bmm_template.uid, "mtia", op_name="baddbmm")
-class MTIAAddMMTemplateConfigHeuristic(AddMMConfigMixin, MTIAMMTemplateConfigHeuristic):
-    """Addmm specific mixin for MTIA"""
-
-
-@register_template_heuristic(mm_template.uid, "mtia", op_name="scaled_mm")
-class MTIAScaledMMTemplateConfigHeuristic(ScaledMMConfigMixin, MTIAConfigHeuristic):
-    """Scaled MM template heuristic for MTIA (non-TMA)"""
-
-    def __init__(self) -> None:
-        super().__init__()
-        # Override mm_configs to use scaled_mm_configs
-        self.mm_configs = self.scaled_mm_configs
-        # NOTE: overriding exhaustive configs here to be the same as mm_configs
-        # as we haven't validated exhaustive support here yet
-        # TODO(coconutruben): remove this once we have validated exhaustive support
-        # for scaled_mm
-        self.exhaustive_configs = self.scaled_mm_configs
-
-
-@register_template_heuristic(mm_template.uid, "mtia", op_name="int_mm")
-class MTIAInt8MMTemplateConfigHeuristic(INT8MMTemplateConfigMixin, MTIAConfigHeuristic):
-    """Int8 MM template heuristic for MTIA"""
-
-    def __init__(self) -> None:
-        super().__init__()
-        # Override mm_configs to use int8_mm_configs
-        self.mm_configs = self.int8_mm_configs
-        # NOTE: overriding exhaustive configs here to be the same as mm_configs
-        # as we haven't validated exhaustive support here yet
-        # TODO(coconutruben): remove this once we have validated exhaustive support
-        # for scaled_mm
-        self.exhaustive_configs = self.int8_mm_configs
-
-
-@register_template_heuristic(mm_plus_mm_template.uid, "mtia")
-class MTIAMMPlusMMTemplateConfigHeuristic(
-    MMPlusMMTemplateConfigMixin, MTIAConfigHeuristic
-):
-    """MM Plus MM template heuristic for MTIA"""
 
     def __init__(self) -> None:
         super().__init__()

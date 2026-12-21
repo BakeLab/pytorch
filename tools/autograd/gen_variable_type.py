@@ -85,23 +85,21 @@ from .gen_inplace_or_view_type import (
     AUTOGRAD_NOT_IMPLEMENTED_REGISTRATION,
     gen_formals,
     get_base_name,
+    get_return_value,
     get_view_info,
     is_tensor_list_type,
     is_tensor_type,
+    MANUAL_AUTOGRAD_AND_TRACER,
+    MANUAL_BACKEND,
     METHOD_DEFINITION,
     modifies_arguments,
+    tie_return_values,
     TMP_VAR,
+    type_wrapper_name,
     unpack_args,
     unpacked_name,
     use_derived,
     WRAPPER_REGISTRATION,
-)
-from .gen_trace_type import (
-    get_return_value,
-    MANUAL_AUTOGRAD_AND_TRACER,
-    MANUAL_BACKEND,
-    tie_return_values,
-    type_wrapper_name,
 )
 
 
@@ -144,9 +142,6 @@ DONT_REQUIRE_DERIVATIVE = {
     "_sobol_engine_initialize_state_",
     # This is an unsafe method that is meant to be out of reach of autograd.
     "_coalesced_",
-    # Quantize functions should not record gradients
-    "quantize_per_tensor",
-    "quantize_per_channel",
     # Functions that return integers should not have output that require gradients
     "argmax",
     "argmin",
@@ -357,7 +352,6 @@ GRADIENT_IMPLEMENTED_FOR_COMPLEX = {
     "cumprod",
     "prod",
     "index_copy",
-    "lu",
     "unfold",
     "unfold_backward",
     "index",
@@ -381,7 +375,6 @@ GRADIENT_IMPLEMENTED_FOR_COMPLEX = {
     "_reshape_copy",
     "narrow_copy",
     "_linalg_det",
-    "lu_solve",
     "linalg_solve_triangular",
     "linalg_pinv",
     "linalg_lstsq",
@@ -569,14 +562,11 @@ DONT_ENFORCE_TENSOR_IMPL_USE_COUNT = {
     # See https://github.com/pytorch/pytorch/issues/60426 for more information
     "_embedding_bag",
     "_embedding_bag_forward_only",
-    "q_per_channel_scales",
-    "q_per_channel_zero_points",
     "lu_unpack",
     "_cudnn_rnn_backward",
     # The below failed StorageImpl use_count check but we skip tensor_impl check
     # just in case
     "_cudnn_rnn",
-    "dequantize_self",
     # lift() should never actually be called with a requires_grad=True tensor,
     "lift",
     "lift_fresh",
@@ -671,14 +661,13 @@ at::redispatch::${api_name}(${unpacked_args})"""
 DISPATCH_TO_NON_VAR_TYPE_WITH_TMP_RETURN_VALUES_JVP_DECOMP = CodeTemplate(
     """\
 auto ${tmp_var} = ([&]() {
-  if (${any_has_forward_grad}) {
-    static c10::OperatorName full_name("aten::${op_name}", "${op_overload}");
-    static ::std::optional<c10::OperatorHandle> opt_op = c10::Dispatcher::singleton().findSchema(full_name);
-    return impl::run_jit_decomposition_with_args_for_jvp<${return_types}>("${op_name}", *opt_op, ks, ${arg_names});
-  } else {
-    ${guard}
-    return ${base_type_call};
-  }
+  TORCH_CHECK_NOT_IMPLEMENTED(
+      !(${any_has_forward_grad}),
+      "Trying to use forward AD with ${op_name} that does not support it because it has not been implemented yet.\\n"
+      "Please file an issue to PyTorch at https://github.com/pytorch/pytorch/issues/new?template=feature-request.yml "
+      "so that we can prioritize its implementation or submit a PR adding the implementation to derivatives.yaml");
+  ${guard}
+  return ${base_type_call};
 })();
 """
 )
@@ -837,7 +826,7 @@ if (${all_res}_new_fw_grad_opt.has_value() && std::get<${idx}>(${all_res}_new_fw
 FW_DERIVATIVE_SETTER_TENSOR_LIST = CodeTemplate(
     """\
 if (${out_arg}_new_fw_grad_opt.has_value()) {
-  auto ${out_arg}_new_fw_grad = ${out_arg}_new_fw_grad_opt.value();
+  const auto& ${out_arg}_new_fw_grad = ${out_arg}_new_fw_grad_opt.value();
   TORCH_INTERNAL_ASSERT(${out_arg}.size() == ${out_arg}_new_fw_grad.size());
   for (const auto i : c10::irange(${out_arg}.size())) {
     if (${out_arg}_new_fw_grad[i].defined() && ${out_arg}[i].defined()) {
@@ -876,15 +865,6 @@ FW_DERIVATIVE_FORBID_TEMPLATE = CodeTemplate(
 TORCH_CHECK_NOT_IMPLEMENTED(!(${cond}), "Trying to use forward AD with ${name} that does not support it ${msg}");
 """
 )
-
-FW_DERIVATIVE_FORBID_LIST_TEMPLATE = CodeTemplate(
-    """\
-for (const auto& _t: ${arg}) {
-    TORCH_CHECK_NOT_IMPLEMENTED(!(${cond}), "Trying to use forward AD with ${name} that does not support it ${msg}");
-}
-"""
-)
-
 
 def gen_variable_type(
     out: str,

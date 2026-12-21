@@ -8,8 +8,7 @@ import warnings
 import weakref
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import Any, overload, Self, TYPE_CHECKING, TypeAlias, TypeGuard, Union
-from typing_extensions import ParamSpec, TypeVar
+from typing import Any, overload, ParamSpec, Self, TYPE_CHECKING, TypeAlias, TypeGuard, TypeVar, Union
 
 import torch
 from torch import Tensor
@@ -1685,7 +1684,7 @@ def make_graphed_callables(
 
     .. warning::
         The automatic mixed precision is supported in :func:`~torch.cuda.make_graphed_callables` only with disabled
-        caching. The context manager `torch.cuda.amp.autocast()` must have `cache_enabled=False`.
+        caching. The context manager `torch.amp.autocast("cuda")` must have `cache_enabled=False`.
     """
     if torch.is_autocast_enabled() and torch.is_autocast_cache_enabled():
         raise RuntimeError(

@@ -17,7 +17,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/common-build.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/torch_trace.sh"
 
 # Only change workspace permissions if passwordless sudo is available
-# (e.g. ROCm and s390x CI jobs lack it, and changing permissions
+# (e.g. ROCm CI jobs lack it, and changing permissions
 # can leave the workspace in a bad state for cancelled jobs)
 if sudo -n true 2>/dev/null && [[ -d /var/lib/jenkins/workspace ]]; then
   # Workaround for dind-rootless userid mapping (https://github.com/pytorch/ci-infra/issues/96)
@@ -52,11 +52,6 @@ if [[ "$BUILD_ENVIRONMENT" == *cuda* ]]; then
   pip_install nccl-extensions==0.2.0
 fi
 
-# Remove onnxruntime if present to avoid interference with non-ONNX tests
-if [[ "$TEST_CONFIG" != "onnx" ]]; then
-  pip uninstall -y onnxruntime 2>/dev/null || true
-fi
-
 # Remove dill to test that serialization works without it
 if [[ "$BUILD_ENVIRONMENT" == *py3.11-gcc11 ]]; then
   pip uninstall -y dill 2>/dev/null || true
@@ -84,7 +79,7 @@ export TORCH_SERIALIZATION_DEBUG=1
 # Bound Inductor compile-worker futures on ROCm so a stuck Triton compile
 # fails fast with a clear RuntimeError naming the kernel, instead of blocking
 # until the outer test timeout kills the shard and loses all context. Scoped
-# to ROCm because the known-bad cases (sort-with-index on gfx90a/gfx942) have
+# to ROCm because the known-bad cases (sort-with-index) have
 # only been observed there; leaving CPU/CUDA jobs unbounded avoids regressing
 # any legitimately long compile on those backends.
 if [[ "$BUILD_ENVIRONMENT" == *rocm* ]]; then
@@ -103,53 +98,9 @@ if [[ "$BUILD_ENVIRONMENT" == *rocm* ]]; then
     export TORCHINDUCTOR_COMPILE_THREADS=16
 fi
 
-export VALGRIND=ON
 # export TORCH_INDUCTOR_INSTALL_GXX=ON
-if [[ "$BUILD_ENVIRONMENT" == *clang9* || "$BUILD_ENVIRONMENT" == *xpu* ]]; then
-  # clang9 appears to miscompile code involving std::optional<c10::SymInt>,
-  # such that valgrind complains along these lines:
-  #
-  # Conditional jump or move depends on uninitialised value(s)
-  #    at 0x40303A: ~optional_base (Optional.h:281)
-  #    by 0x40303A: call (Dispatcher.h:448)
-  #    by 0x40303A: call(at::Tensor const&, c10::ArrayRef<c10::SymInt>, c10::ArrayRef<c10::SymInt>, std::optional<c10::SymInt>) (basic.cpp:10)
-  #    by 0x403700: main (basic.cpp:16)
-  #  Uninitialised value was created by a stack allocation
-  #    at 0x402AAA: call(at::Tensor const&, c10::ArrayRef<c10::SymInt>, c10::ArrayRef<c10::SymInt>, std::optional<c10::SymInt>) (basic.cpp:6)
-  #
-  # The problem does not appear with gcc or newer versions of clang (we tested
-  # clang14).  So we suppress valgrind testing for clang9 specifically.
-  # You may need to suppress it for other versions of clang if they still have
-  # the bug.
-  #
-  # A minimal repro for the valgrind error is below:
-  #
-  # #include <ATen/ATen.h>
-  # #include <ATen/core/dispatch/Dispatcher.h>
-  #
-  # using namespace at;
-  #
-  # Tensor call(const at::Tensor & self, c10::SymIntArrayRef size, c10::SymIntArrayRef stride, std::optional<c10::SymInt> storage_offset) {
-  #   auto op = c10::Dispatcher::singleton()
-  #       .findSchemaOrThrow(at::_ops::as_strided::name, at::_ops::as_strided::overload_name)
-  #       .typed<at::_ops::as_strided::schema>();
-  #   return op.call(self, size, stride, storage_offset);
-  # }
-  #
-  # int main(int argv) {
-  #   Tensor b = empty({3, 4});
-  #   auto z = call(b, b.sym_sizes(), b.sym_strides(), std::nullopt);
-  # }
-  export VALGRIND=OFF
-fi
 
 detect_cuda_arch
-
-if [[ "$BUILD_ENVIRONMENT" == *s390x* ]]; then
-  # There are additional warnings on s390x, maybe due to newer gcc.
-  # Skip this check for now
-  export VALGRIND=OFF
-fi
 
 if [[ "${PYTORCH_TEST_RERUN_DISABLED_TESTS}" == "1" ]] || [[ "${CONTINUE_THROUGH_ERROR}" == "1" ]]; then
   # When rerunning disable tests, do not generate core dumps as it could consume
@@ -280,8 +231,6 @@ elif [[ "$BUILD_ENVIRONMENT" == *xpu* ]]; then
   export PYTHON_TEST_EXTRA_OPTION="--xpu"
   # disable timeout due to shard not balance for xpu
   export NO_TEST_TIMEOUT=True
-elif [[ "$BUILD_ENVIRONMENT" == *pallas-tpu* ]]; then
-  export PYTORCH_TESTING_DEVICE_ONLY_FOR="tpu"
 fi
 
 if [[ "$TEST_CONFIG" == *crossref* ]]; then
@@ -289,8 +238,6 @@ if [[ "$TEST_CONFIG" == *crossref* ]]; then
 fi
 
 if [[ "$BUILD_ENVIRONMENT" == *rocm* ]]; then
-  # regression in ROCm 6.0 on MI50 CI runners due to hipblaslt; remove in 6.1
-  export VALGRIND=OFF
   # Print GPU info
   rocminfo
   rocminfo | grep -E 'Name:.*\sgfx|Marketing'
@@ -326,11 +273,6 @@ fi
 # ninja is installed in $HOME/.local/bin, e.g., /var/lib/jenkins/.local/bin for CI user jenkins
 # but this script should be runnable by any user, including root
 export PATH="$HOME/.local/bin:$PATH"
-
-if [[ "$BUILD_ENVIRONMENT" == *aarch64* ]]; then
-  # TODO: revisit this once the CI is stabilized on aarch64 linux
-  export VALGRIND=OFF
-fi
 
 # DANGER WILL ROBINSON.  The LD_PRELOAD here could cause you problems
 # if you're not careful.  Check this if you made some changes and the
@@ -379,9 +321,6 @@ if [[ "$BUILD_ENVIRONMENT" == *asan* ]]; then
 
     LD_PRELOAD=$(clang --print-file-name=libclang_rt.asan-x86_64.so)
     export LD_PRELOAD
-    # Disable valgrind for asan
-    export VALGRIND=OFF
-
     (cd test && python -c "import torch; print(torch.__version__, torch.version.git_version)")
     echo "The next four invocations are expected to crash; if they don't that means ASAN/UBSAN is misconfigured"
     (cd test && ! get_exit_code python -c "import torch; torch._C._crash_if_csrc_asan(3)")
@@ -546,14 +485,14 @@ test_python_shard() {
 
   # modify LD_LIBRARY_PATH to ensure it has the conda env.
   # This set of tests has been shown to be buggy without it for the split-build
-  time python test/run_test.py --exclude-distributed-tests --exclude-quantization-tests $EXCLUDE_CLAUSE $INCLUDE_CLAUSE --shard "$1" "$NUM_TEST_SHARDS" --verbose $PYTHON_TEST_EXTRA_OPTION --upload-artifacts-while-running
+  time python test/run_test.py --exclude-distributed-tests $EXCLUDE_CLAUSE $INCLUDE_CLAUSE --shard "$1" "$NUM_TEST_SHARDS" --verbose $PYTHON_TEST_EXTRA_OPTION --upload-artifacts-while-running
 
   assert_git_not_dirty
 }
 
 test_python() {
   # shellcheck disable=SC2086
-  time python test/run_test.py --exclude-distributed-tests --exclude-quantization-tests $EXCLUDE_CLAUSE $INCLUDE_CLAUSE --verbose $PYTHON_TEST_EXTRA_OPTION
+  time python test/run_test.py --exclude-distributed-tests $EXCLUDE_CLAUSE $INCLUDE_CLAUSE --verbose $PYTHON_TEST_EXTRA_OPTION
   assert_git_not_dirty
 }
 
@@ -829,13 +768,6 @@ test_xpu_sycl_tla_backend() {
   TORCHINDUCTOR_CUTLASS_DIR=$(realpath "./third_party/sycl-tla") python test/run_test.py --include inductor/test_cutlass_backend $PYTHON_TEST_EXTRA_OPTION --upload-artifacts-while-running
 }
 
-test_lazy_tensor_meta_reference_disabled() {
-  export TORCH_DISABLE_FUNCTIONALIZATION_META_REFERENCE=1
-  echo "Testing lazy tensor operations without meta reference"
-  time python test/run_test.py --include lazy/test_ts_opinfo.py --verbose
-  export -n TORCH_DISABLE_FUNCTIONALIZATION_META_REFERENCE
-}
-
 test_dynamo_core() {
   time python test/run_test.py \
     --include-dynamo-core-tests \
@@ -870,7 +802,7 @@ test_dynamo_wrapped_shard() {
     --exclude-distributed-tests \
     --exclude-torch-export-tests \
     --exclude-aot-dispatch-tests \
-    --exclude-quantization-tests \
+    \
     --shard "$1" "$NUM_TEST_SHARDS" \
     --verbose \
     --upload-artifacts-while-running
@@ -1476,7 +1408,7 @@ test_single_dynamo_benchmark() {
 test_inductor_micro_benchmark() {
   # torchao requires cuda 8.0 or above for bfloat16 support
   if [[ "$BUILD_ENVIRONMENT" == *cuda* ]]; then
-    export TORCH_CUDA_ARCH_LIST="8.0;8.6"
+    export TORCH_CUDA_ARCH_LIST="12.0"
   fi
   install_torchao
   TEST_REPORTS_DIR=$(pwd)/test/test-reports
@@ -1523,16 +1455,6 @@ PY
     --timing auto \
     --ci-json "${test_reports_dir}/inductor_kernel_benchmark.json"
   popd
-}
-
-test_inductor_halide() {
-  python test/run_test.py --include inductor/test_halide.py --verbose
-  assert_git_not_dirty
-}
-
-test_inductor_pallas() {
-  python test/run_test.py --include inductor/test_pallas.py --verbose
-  assert_git_not_dirty
 }
 
 test_inductor_flydsl() {
@@ -1938,8 +1860,6 @@ test_without_numpy() {
   if [[ "${TEST_CONFIG}" == *dynamo_wrapped* ]]; then
     python -c "import sys;sys.path.insert(0, 'fake_numpy');import torch;torch.compile(lambda x:print(x))('Hello World')"
   fi
-  # Regression test for https://github.com/pytorch/pytorch/pull/157734 (torch.onnx should be importable without numpy)
-  python -c "import sys;sys.path.insert(0, 'fake_numpy');import torch; import torch.onnx"
   popd
 }
 
@@ -1978,28 +1898,16 @@ test_libtorch() {
 }
 
 test_libtorch_jit() {
-  # Prepare the model used by test_jit, the model needs to be in the test directory
-  # to get picked up by run_test
-  pushd test
-  python cpp/jit/tests_setup.py setup
-  popd
-
-  # Run jit and lazy tensor cpp tests together to finish them faster
-  if [[ "$BUILD_ENVIRONMENT" == *cuda* && "$TEST_CONFIG" != *nogpu* ]]; then
-    LTC_TS_CUDA=1 python test/run_test.py --cpp --verbose -i cpp/test_jit cpp/test_lazy
-  elif [[ "${PYTORCH_TEST_WITH_ASAN}" == "1" ]]; then
-    # cpp/test_jit times out under clang-21 ASAN+UBSAN; skip it for now and run
-    # only cpp/test_lazy. TODO: re-enable once the timeout is root-caused.
-    python test/run_test.py --cpp --verbose -i cpp/test_lazy -k "not CUDA"
+  if [[ "${PYTORCH_TEST_WITH_ASAN}" == "1" ]]; then
+    # cpp/test_jit times out under clang-21 ASAN+UBSAN; skip it for now.
+    # TODO: re-enable once the timeout is root-caused.
+    echo "Skipping cpp/test_jit under ASAN"
+  elif [[ "$BUILD_ENVIRONMENT" == *cuda* && "$TEST_CONFIG" != *nogpu* ]]; then
+    python test/run_test.py --cpp --verbose -i cpp/test_jit
   else
     # CUDA tests have already been skipped when CUDA is not available
-    python test/run_test.py --cpp --verbose -i cpp/test_jit cpp/test_lazy -k "not CUDA"
+    python test/run_test.py --cpp --verbose -i cpp/test_jit -k "not CUDA"
   fi
-
-  # Cleaning up test artifacts in the test folder
-  pushd test
-  python cpp/jit/tests_setup.py shutdown
-  popd
 }
 
 test_libtorch_profiler() {
@@ -2070,8 +1978,7 @@ test_libtorch_api() {
 
   fi
 
-  # quantization is not fully supported on s390x yet
-  if [[ "${BUILD_ENVIRONMENT}" != *android* && "${BUILD_ENVIRONMENT}" != *cuda* && "${BUILD_ENVIRONMENT}" != *asan* && "${BUILD_ENVIRONMENT}" != *s390x* ]]; then
+  if [[ "${BUILD_ENVIRONMENT}" != *android* && "${BUILD_ENVIRONMENT}" != *cuda* && "${BUILD_ENVIRONMENT}" != *asan* ]]; then
     # NB: This test is not under TORCH_BIN_DIR but under BUILD_BIN_DIR
     export CPP_TESTS_DIR="${BUILD_BIN_DIR}"
     LD_LIBRARY_PATH="${TORCH_LIB_DIR}:${LD_LIBRARY_PATH}" python test/run_test.py --cpp --verbose -i cpp/static_runtime_test
@@ -2093,16 +2000,6 @@ test_xpu_bin(){
       "$xpu_case" --gtest_output=xml:"$TEST_REPORTS_DIR"/"$case_name".xml
     fi
   done
-}
-
-test_aot_compilation() {
-  echo "Testing Ahead of Time compilation"
-  ln -sf "$TORCH_LIB_DIR"/libc10* "$TORCH_BIN_DIR"
-  ln -sf "$TORCH_LIB_DIR"/libtorch* "$TORCH_BIN_DIR"
-
-  if [ -f "$TORCH_BIN_DIR"/test_mobile_nnc ]; then
-    CPP_TESTS_DIR="${TORCH_BIN_DIR}" python test/run_test.py --cpp --verbose -i cpp/test_mobile_nnc
-  fi
 }
 
 test_distributed() {
@@ -2145,13 +2042,6 @@ test_distributed() {
     python test/run_test.py -i test_linalg.py -k test_matmul_offline_mgpu_tunable --verbose
 
     if [[ "$BUILD_ENVIRONMENT" == *cuda* ]]; then
-      MPIEXEC=$(command -v mpiexec)
-      if [[ -n "$MPIEXEC" ]]; then
-        # NB: mpiexec only works directly with the C++ test binary here
-        MPICMD="${MPIEXEC} -np 2 $TORCH_BIN_DIR/ProcessGroupMPITest"
-        eval "$MPICMD"
-      fi
-
       python test/run_test.py --cpp --verbose -i cpp/ProcessGroupGlooTest
     fi
     python test/run_test.py --cpp --verbose -i cpp/NCCLDevCommManagerTest
@@ -2203,12 +2093,6 @@ test_distributed_4gpu() {
   return "$rc"
 }
 
-test_quantization() {
-  echo "Testing quantization"
-
-  python test/test_quantization.py
-}
-
 test_rpc() {
   echo "Testing RPC C++ tests"
   # NB: the ending test_rpc must match the current function name for the current
@@ -2217,28 +2101,8 @@ test_rpc() {
   CPP_TESTS_DIR="${TORCH_BIN_DIR}" python test/run_test.py --cpp --verbose -i cpp/test_cpp_rpc
 }
 
-test_custom_backend() {
-  echo "Testing custom backends"
-  CUSTOM_BACKEND_BUILD="${CUSTOM_TEST_ARTIFACT_BUILD_DIR}/custom-backend-build"
-  pushd test/custom_backend
-  cp -a "$CUSTOM_BACKEND_BUILD" build
-  # Run tests Python-side and export a lowered module.
-  python test_custom_backend.py -v
-  python backend.py --export-module-to=model.pt
-  # Run tests C++-side and load the exported lowered module.
-  build/test_custom_backend ./model.pt
-  rm -f ./model.pt
-  popd
-  assert_git_not_dirty
-}
-
 test_custom_script_ops() {
   echo "Testing custom script operators"
-
-  if [[ "$BUILD_ENVIRONMENT" == *s390x* ]]; then
-    echo "Skipping custom script operators until it's fixed"
-    return 0
-  fi
 
   CUSTOM_OP_BUILD="${CUSTOM_TEST_ARTIFACT_BUILD_DIR}/custom-op-build"
   pushd test/custom_operator
@@ -2334,19 +2198,6 @@ test_libtorch_agnostic_targetting() {
     rm -rf venv_pytorch_2_9 "$WHEEL_DIR"
 
     assert_git_not_dirty
-}
-
-test_jit_hooks() {
-  echo "Testing jit hooks in cpp"
-  HOOK_BUILD="${CUSTOM_TEST_ARTIFACT_BUILD_DIR}/jit-hook-build"
-  pushd test/jit_hooks
-  cp -a "$HOOK_BUILD" build
-  # Run tests Python-side and export the script modules with hooks
-  python model.py --export-script-module=model
-  # Run tests C++-side and load the exported script modules
-  build/test_jit_hooks ./model
-  popd
-  assert_git_not_dirty
 }
 
 test_torch_function_benchmark() {
@@ -2586,31 +2437,6 @@ test_docs_test() {
   .ci/pytorch/docs-test.sh
 }
 
-test_executorch() {
-  echo "Install torchvision and torchaudio"
-  install_torchvision
-  install_torchaudio
-
-  INSTALL_SCRIPT="$(pwd)/.ci/docker/common/install_executorch.sh"
-
-  pushd /executorch
-  "${INSTALL_SCRIPT}" setup_executorch
-
-  echo "Run ExecuTorch unit tests"
-  pytest -v -n auto
-  # shellcheck disable=SC1091
-  LLVM_PROFDATA=llvm-profdata-12 LLVM_COV=llvm-cov-12 bash test/run_oss_cpp_tests.sh
-
-  echo "Run ExecuTorch regression tests for some models"
-  # TODO(huydhn): Add more coverage here using ExecuTorch's gather models script
-  # shellcheck disable=SC1091
-  source .ci/scripts/test_model.sh mv3 cmake xnnpack-quantization-delegation ''
-
-  popd
-
-  assert_git_not_dirty
-}
-
 test_torchtitan() {
   install_torchao
   # muse_glimmer and kimi_k2_7 import torchvision at model-build time. Build it
@@ -2761,9 +2587,6 @@ fi
 if [[ "$TEST_CONFIG" == "default" && "${CPP_FAKETENSOR:-0}" == 1 ]]; then
   install_torchvision
   INCLUDE_CLAUSE="--compiler-tests" test_python_shard "${SHARD_NUMBER}"
-elif [[ "${TEST_CONFIG}" == "onnx" ]]; then
-  install_torchvision
-  "$(dirname "${BASH_SOURCE[0]}")/../../scripts/onnx/test.sh"
 elif [[ "${TEST_CONFIG}" == *numpy_2* ]]; then
   # Install numpy-2.0.2 and compatible scipy & numba versions
   # Force re-install of pandas to avoid error where pandas checks numpy version from initial install and fails upon import
@@ -2781,14 +2604,10 @@ elif [[ "${TEST_CONFIG}" == *libtorch_agnostic_targetting* ]]; then
   test_libtorch_agnostic_targetting
 elif [[ "$TEST_CONFIG" == *torchtitan* ]]; then
   test_torchtitan
-elif [[ "${TEST_CONFIG}" == *executorch* ]]; then
-  test_executorch
 elif [[ "$TEST_CONFIG" == 'editable' ]]; then
   test_editable
 elif [[ "$TEST_CONFIG" == 'cuspy' ]]; then
   test_cuspy
-elif [[ "$TEST_CONFIG" == 'quantization' ]]; then
-  test_quantization
 elif [[ "${BUILD_ENVIRONMENT}" == *libtorch* ]]; then
   # TODO: run some C++ tests
   echo "no-op at the moment"
@@ -2805,10 +2624,6 @@ elif [[ "$TEST_CONFIG" == distributed ]]; then
     test_distributed multigpu
   else
     test_distributed
-  fi
-  # Only run RPC C++ tests on the first shard
-  if [[ "${SHARD_NUMBER}" == 1 ]]; then
-    test_rpc
   fi
 elif [[ "${TEST_CONFIG}" == *operator_benchmark* ]]; then
   TEST_MODE="short"
@@ -2834,13 +2649,11 @@ elif [[ "${TEST_CONFIG}" == *operator_microbenchmark* ]]; then
     # Derive the nightly wheel channel from BUILD_ENVIRONMENT so baseline matches the PR
     # build's CUDA/ROCm toolchain. Override by setting BASELINE_INDEX_URL in the workflow.
     if [[ -z "${BASELINE_INDEX_URL:-}" ]]; then
-      if [[ "${BUILD_ENVIRONMENT}" == *cuda12.8* ]]; then
-        BASELINE_INDEX_URL="https://download.pytorch.org/whl/nightly/cu128"
-      elif [[ "${BUILD_ENVIRONMENT}" == *cuda13* ]]; then
+      if [[ "${BUILD_ENVIRONMENT}" == *cuda13* ]]; then
         BASELINE_INDEX_URL="https://download.pytorch.org/whl/nightly/cu132"
       elif [[ "${BUILD_ENVIRONMENT}" == *rocm* ]]; then
         # Keep in sync with the ROCm version in the benchmarks docker image
-        BASELINE_INDEX_URL="https://download.pytorch.org/whl/nightly/rocm7.2"
+        BASELINE_INDEX_URL="https://download.pytorch.org/whl/nightly/rocm10.1"
       else
         echo "ERROR: cannot infer BASELINE_INDEX_URL from BUILD_ENVIRONMENT=${BUILD_ENVIRONMENT}"
         exit 1
@@ -2856,12 +2669,8 @@ elif [[ "${TEST_CONFIG}" == *inductor_distributed* ]]; then
   setup_torch_trace
   test_inductor_distributed
   collect_tlparse_output
-elif [[ "${TEST_CONFIG}" == *inductor-halide* ]]; then
-  test_inductor_halide
 elif [[ "${TEST_CONFIG}" == *inductor-flydsl* ]]; then
   test_inductor_flydsl
-elif [[ "${TEST_CONFIG}" == *inductor-pallas* ]]; then
-  test_inductor_pallas
 elif [[ "${TEST_CONFIG}" == *inductor-triton-cpu* ]]; then
   test_inductor_triton_cpu
 elif [[ "${TEST_CONFIG}" == *inductor-micro-benchmark* ]]; then
@@ -2987,7 +2796,6 @@ elif [[ "${SHARD_NUMBER}" == 1 && $NUM_TEST_SHARDS -gt 1 ]]; then
   if [[ "${BUILD_ENVIRONMENT}" == *cuda* || "${BUILD_ENVIRONMENT}" == *rocm* ]]; then
     test_distributed_single_gpu
   fi
-  test_lazy_tensor_meta_reference_disabled
   test_without_numpy
   install_torchvision
   test_python_shard 1
@@ -3007,9 +2815,7 @@ elif [[ "${SHARD_NUMBER}" == 2 && $NUM_TEST_SHARDS -gt 1 ]]; then
   install_torchvision
   test_python_shard 2
   test_libtorch 2
-  test_aot_compilation
   test_custom_script_ops
-  test_custom_backend
   test_torch_function_benchmark
   test_libtorch_profiler
 elif [[ "${SHARD_NUMBER}" -gt 2 ]]; then
@@ -3019,8 +2825,6 @@ elif [[ "${SHARD_NUMBER}" -gt 2 ]]; then
   fi
   install_torchvision
   test_python_shard "$SHARD_NUMBER"
-elif [[ "${BUILD_ENVIRONMENT}" == *-mobile-lightweight-dispatch* ]]; then
-  test_libtorch
 elif [[ "${TEST_CONFIG}" = docs_test ]]; then
   test_docs_test
 elif [[ "${TEST_CONFIG}" == smoke ]]; then
@@ -3056,9 +2860,6 @@ else
   test_aten
   test_vec_all_types
   test_libtorch
-  test_aot_compilation
   test_custom_script_ops
-  test_custom_backend
   test_torch_function_benchmark
-  test_benchmarks
 fi

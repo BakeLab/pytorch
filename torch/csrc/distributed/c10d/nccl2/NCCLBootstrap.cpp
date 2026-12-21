@@ -11,6 +11,7 @@
 #include <torch/csrc/distributed/c10d/nccl2/Logging.hpp>
 #include <torch/csrc/distributed/c10d/nccl2/NCCLBootstrap.hpp>
 #include <torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.hpp>
+#include <chrono>
 #include <cstring>
 #include <exception>
 #include <set>
@@ -106,7 +107,7 @@ void populateNcclConfigFromHints(
   // ncclCommInitRankConfig call, so we use .c_str() directly, except commName.
 
   for (const auto& [key, val] : hints) {
-    if (kLayerHints.count(key)) {
+    if (kLayerHints.contains(key)) {
       continue;
     } else if (key == "blocking") {
       config.blocking = std::stoi(val);
@@ -133,7 +134,6 @@ void populateNcclConfigFromHints(
       TC_LOG(INFO) << "[comm=" << name
                    << "] Setting config.splitShare=" << config.splitShare;
     }
-#if NCCL_VERSION_CODE >= NCCL_VERSION(2, 27, 0)
     else if (key == "trafficClass" || key == "traffic_class") {
       config.trafficClass = std::stoi(val);
       TC_LOG(INFO) << "[comm=" << name
@@ -161,8 +161,6 @@ void populateNcclConfigFromHints(
       TC_LOG(INFO) << "[comm=" << name
                    << "] Setting config.nvlsCTAs=" << config.nvlsCTAs;
     }
-#endif
-#if NCCL_VERSION_CODE >= NCCL_VERSION(2, 28, 0)
     else if (key == "nChannelsPerNetPeer" || key == "n_channels_per_net_peer") {
       config.nChannelsPerNetPeer = std::stoi(val);
       TC_LOG(INFO) << "[comm=" << name
@@ -173,7 +171,6 @@ void populateNcclConfigFromHints(
       TC_LOG(INFO) << "[comm=" << name << "] Setting config.nvlinkCentricSched="
                    << config.nvlinkCentricSched;
     }
-#endif
 #ifdef NCCL_HAS_HOST_CFT_MODE
     else if (key == "hostCftMode" || key == "host_cft_mode") {
       config.hostCftMode = std::stoi(val);

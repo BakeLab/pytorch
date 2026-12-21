@@ -11,7 +11,7 @@
 namespace at::vec {
 inline namespace CPU_CAPABILITY {
 
-#ifdef CPU_CAPABILITY_AVX512
+#ifdef __AVX512F__
 
 struct Vectorizedi {
  protected:
@@ -34,9 +34,9 @@ struct Vectorizedi {
 
 struct Vectorizedi {}; // dummy definition to make Vectorizedi always defined
 
-#endif // CPU_CAPABILITY_AVX512
+#endif // __AVX512F__
 
-#ifdef CPU_CAPABILITY_AVX512
+#ifdef __AVX512F__
 
 template <>
 struct is_vec_specialized_for<int64_t> : std::bool_constant<true> {};
@@ -404,9 +404,7 @@ template <>
 inline void convert(const int32_t* src, float* dst, int64_t n) {
   int64_t i;
   // int32_t and float have same size
-#ifndef _MSC_VER
 #pragma unroll
-#endif
   for (i = 0; i <= (n - Vectorized<int32_t>::size());
        i += Vectorized<int32_t>::size()) {
     auto input_vec =
@@ -414,9 +412,7 @@ inline void convert(const int32_t* src, float* dst, int64_t n) {
     auto output_vec = _mm512_cvtepi32_ps(input_vec);
     _mm512_storeu_ps(reinterpret_cast<float*>(dst + i), output_vec);
   }
-#ifndef _MSC_VER
 #pragma unroll
-#endif
   for (; i < n; i++) {
     dst[i] = static_cast<float>(src[i]);
   }
@@ -426,9 +422,7 @@ template <>
 inline void convert(const int32_t* src, double* dst, int64_t n) {
   int64_t i;
   // int32_t has half the size of double
-#ifndef _MSC_VER
 #pragma unroll
-#endif
   for (i = 0; i <= (n - Vectorized<double>::size());
        i += Vectorized<double>::size()) {
     auto input_256_vec =
@@ -436,9 +430,7 @@ inline void convert(const int32_t* src, double* dst, int64_t n) {
     auto output_vec = _mm512_cvtepi32_pd(input_256_vec);
     _mm512_storeu_pd(reinterpret_cast<double*>(dst + i), output_vec);
   }
-#ifndef _MSC_VER
 #pragma unroll
-#endif
   for (; i < n; i++) {
     dst[i] = static_cast<double>(src[i]);
   }
@@ -1377,7 +1369,7 @@ Vectorized<int8_t> inline operator*(
     const Vectorized<int8_t>& a,
     const Vectorized<int8_t>& b) {
   // We don't have an instruction for multiplying int8_t
-#ifndef CPU_CAPABILITY_AVX512
+#ifndef __AVX512F__
   return int_elementwise_binary_512(a, b, std::multiplies<int8_t>());
 #else
   __m512i mask00FF = _mm512_set1_epi16(0x00FF);
@@ -1397,7 +1389,7 @@ Vectorized<uint8_t> inline operator*(
     const Vectorized<uint8_t>& a,
     const Vectorized<uint8_t>& b) {
   // We don't have an instruction for multiplying uint8_t
-#ifndef CPU_CAPABILITY_AVX512
+#ifndef __AVX512F__
   return int_elementwise_binary_512(a, b, std::multiplies<uint8_t>());
 #else
   __m512i mask00FF = _mm512_set1_epi16(0x00FF);

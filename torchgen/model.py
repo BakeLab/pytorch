@@ -102,7 +102,6 @@ class DispatchKey(Enum):
 
     FPGA = auto()
     MAIA = auto()
-    Vulkan = auto()
     Metal = auto()
     MKLDNN = auto()
     OpenGL = auto()
@@ -298,7 +297,6 @@ dispatch_keys = [
     DispatchKey.CPU,
     DispatchKey.SparseCPU,
     DispatchKey.SparseCsrCPU,
-    DispatchKey.MkldnnCPU,
     DispatchKey.CUDA,
     DispatchKey.MPS,
     DispatchKey.XPU,
@@ -308,8 +306,6 @@ dispatch_keys = [
     DispatchKey.SparseCsrCUDA,
     DispatchKey.SparseMPS,
     DispatchKey.SparseCsrMPS,
-    DispatchKey.QuantizedCPU,
-    DispatchKey.QuantizedCUDA,
     DispatchKey.CompositeImplicitAutograd,
     DispatchKey.CompositeImplicitAutogradNestedTensor,
     DispatchKey.CompositeExplicitAutograd,
@@ -317,13 +313,11 @@ dispatch_keys = [
     DispatchKey.NestedTensorCPU,
     DispatchKey.NestedTensorCUDA,
     DispatchKey.NestedTensorXPU,
-    DispatchKey.NestedTensorHPU,
     # Meta is a magic key: it is automatically generated for structured
     # kernels
     DispatchKey.Meta,
     DispatchKey.SparseMeta,
     DispatchKey.SparseCsrMeta,
-    DispatchKey.QuantizedMeta,
     DispatchKey.NestedTensorMeta,
     DispatchKey.ZeroTensor,
     DispatchKey.MTIA,
@@ -604,8 +598,7 @@ class NativeFunction:
     # types.  These are implemented in derived types (with a
     # standard (throwing) definition in Type).  A concrete ATen
     # method is one which has the same dispatch for all types;
-    # we just implement it in the base Type.  This is exposed
-    # in Declarations.yaml via a field named 'abstract'.
+    # we just implement it in the base Type.
     is_abstract: bool
 
     # Whether or not the NativeFunction contains a backend-agnostic kernel
@@ -2019,9 +2012,7 @@ class Type:
         raise NotImplementedError
 
     # WARNING: These concepts are not very well-defined.  For example,
-    # is "int?" nullable? How about "int?[]".  They are defined
-    # so we can conveniently generate legacy Declarations.yaml but
-    # really we should probably just remove these at some point
+    # is "int?" nullable? How about "int?[]".
 
     def is_base_ty_like(self, base_ty: BaseTy) -> bool:
         raise NotImplementedError
@@ -2714,7 +2705,7 @@ class BaseOperatorName:
     # NB: We don't officially support namespace in FunctionSchema, we treat this prefix
     # as part of the base operator name, for __str__() to consume.
     # The canonical input (from the rest of the infra) will not contain namespace, but
-    # we have a usecase in ExecuTorch where we want to support BaseOperatorName with namespace.
+    # out-of-tree codegen consumers may pass a namespaced base operator name.
     namespace: str | None = None
 
     @staticmethod

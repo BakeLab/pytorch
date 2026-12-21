@@ -11,7 +11,7 @@
 
 namespace at::native {
 
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 13030
+#if !defined(USE_ROCM)
 constexpr int kMaxCublasGroupedBatchCount = 1024;
 
 struct cublasGroupedArgs {
@@ -58,6 +58,6 @@ struct cublasGroupedArgs {
   void* scale_mata_ptr = nullptr;
   void* scale_matb_ptr = nullptr;
 };
-#endif // !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 13030
+#endif // !defined(USE_ROCM)
 
 } // namespace at::native

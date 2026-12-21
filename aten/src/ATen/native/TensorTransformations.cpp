@@ -1,5 +1,6 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/native/IndexKernel.h> // for flip_stub
+#include <ATen/core/functional.h>
 #include <ATen/native/TensorTransformations.h>
 
 #include <ATen/TensorIterator.h>
@@ -8,10 +9,6 @@
 #include <c10/util/Exception.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/atleast_1d_native.h>
 #include <ATen/ops/atleast_2d_native.h>
 #include <ATen/ops/atleast_3d_native.h>
@@ -23,7 +20,6 @@
 #include <ATen/ops/flipud_native.h>
 #include <ATen/ops/roll_native.h>
 #include <ATen/ops/rot90_native.h>
-#endif
 
 #include <algorithm>
 #include <utility>
@@ -32,11 +28,6 @@
 namespace at::native {
 
 Tensor flip(const Tensor& self, IntArrayRef dims) {
-  TORCH_CHECK(
-      self.scalar_type() != at::kQUInt4x2 &&
-          self.scalar_type() != at::kQUInt2x4,
-      "flip is not supported for tensor with data type ",
-      self.scalar_type());
   const int64_t total_dims = self.dim();
   // It wraps the dims and checks that there are no repeated dims
   auto flip_dims_b = at::dim_list_to_bitset(dims, total_dims);
@@ -100,7 +91,7 @@ Tensor flip(const Tensor& self, IntArrayRef dims) {
   iter._unsafe_set_arg_strides(0, strides_bytes);
   iter._unsafe_set_arg_data(0, reinterpret_cast<void*>(data));
 
-  flip_stub(iter.device_type(), iter, self.is_quantized());
+  flip_stub(iter.device_type(), iter);
 
   return out_tensor;
 }
@@ -191,13 +182,7 @@ Tensor atleast_1d(const Tensor& self) {
 }
 
 std::vector<Tensor> atleast_1d(TensorList tensors) {
-  std::vector<Tensor> result(tensors.size());
-  auto transform_lambda = [](const Tensor& input) -> Tensor {
-    return at::native::atleast_1d(input);
-  };
-  std::transform(
-      tensors.cbegin(), tensors.cend(), result.begin(), transform_lambda);
-  return result;
+  return fmap(tensors, [](const Tensor& input) { return at::native::atleast_1d(input); });
 }
 
 Tensor atleast_2d(const Tensor& self) {
@@ -213,13 +198,7 @@ Tensor atleast_2d(const Tensor& self) {
 }
 
 std::vector<Tensor> atleast_2d(TensorList tensors) {
-  std::vector<Tensor> result(tensors.size());
-  auto transform_lambda = [](const Tensor& input) -> Tensor {
-    return at::native::atleast_2d(input);
-  };
-  std::transform(
-      tensors.cbegin(), tensors.cend(), result.begin(), transform_lambda);
-  return result;
+  return fmap(tensors, [](const Tensor& input) { return at::native::atleast_2d(input); });
 }
 
 Tensor atleast_3d(const Tensor& self) {
@@ -238,13 +217,7 @@ Tensor atleast_3d(const Tensor& self) {
 }
 
 std::vector<Tensor> atleast_3d(TensorList tensors) {
-  std::vector<Tensor> result(tensors.size());
-  auto transform_lambda = [](const Tensor& input) -> Tensor {
-    return at::native::atleast_3d(input);
-  };
-  std::transform(
-      tensors.cbegin(), tensors.cend(), result.begin(), transform_lambda);
-  return result;
+  return fmap(tensors, [](const Tensor& input) { return at::native::atleast_3d(input); });
 }
 
 Tensor chalf(const Tensor& self, std::optional<MemoryFormat> memory_format) {

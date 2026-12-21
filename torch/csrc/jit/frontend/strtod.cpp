@@ -3,7 +3,6 @@
 #include <torch/csrc/jit/frontend/strtod.h>
 
 #include <c10/macros/Macros.h>
-#include <clocale>
 
 #if defined(__APPLE__) || defined(__FreeBSD__)
 #include <xlocale.h>
@@ -25,21 +24,10 @@
 
 namespace torch::jit {
 
-#ifdef _MSC_VER
-double strtod_c(const char* nptr, char** endptr) {
-  static _locale_t loc = _create_locale(LC_ALL, "C");
-  return _strtod_l(nptr, endptr, loc);
-}
-#else
 double strtod_c(const char* nptr, char** endptr) {
   /// NOLINTNEXTLINE(hicpp-signed-bitwise)
   static locale_t loc = newlocale(LC_ALL_MASK, "C", nullptr);
   return strtod_l(nptr, endptr, loc);
-}
-#endif
-
-float strtof_c(const char* nptr, char** endptr) {
-  return (float)strtod_c(nptr, endptr);
 }
 
 } // namespace torch::jit

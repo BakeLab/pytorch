@@ -78,9 +78,6 @@ def discover_tests(
         ]
     )
 
-    # Invert slashes on Windows
-    if sys.platform == "win32":
-        rc = [name.replace("\\", "/") for name in rc]
     rc = [test for test in rc if not skip_test_p(test)]
     if extra_tests is not None:
         rc += extra_tests
@@ -104,10 +101,13 @@ BLOCKLISTED_PATTERNS = [
 
 TESTS = discover_tests(
     cpp_tests_dir=CPP_TESTS_DIR,
-    blocklisted_patterns=BLOCKLISTED_PATTERNS,
+    blocklisted_patterns=[
+        "fx",  # executed by test_fx.py
+        "autograd",  # executed by test_autograd.py
+        "cpp_extensions/open_registration_extension/torch_openreg/tests",  # executed by test_openreg.py
+    ],
     blocklisted_tests=[
         "custom_operator/test_custom_ops",
-        "test_bundled_images",
         "test_cpp_extensions_aot",
         "test_determination",
         "test_kernel_launch_checks",
@@ -121,10 +121,7 @@ TESTS = discover_tests(
         "distributed/test_c10d_spawn",
         "distributions/test_transforms",
         "distributions/test_utils",
-        "lazy/test_meta_kernel",
-        "lazy/test_extract_compiled_graph",
         "test/inductor/test_aot_inductor_utils",
-        "inductor/test_aoti_cross_compile_windows",
         # These are not C++ tests
         f"{CPP_TEST_PREFIX}/CMakeFiles",
         f"{CPP_TEST_PREFIX}/CTestTestfile.cmake",
@@ -133,10 +130,6 @@ TESTS = discover_tests(
         f"{CPP_TEST_PREFIX}/c10_intrusive_ptr_benchmark",
         f"{CPP_TEST_PREFIX}/example_allreduce",
         f"{CPP_TEST_PREFIX}/parallel_benchmark",
-        f"{CPP_TEST_PREFIX}/protoc",
-        f"{CPP_TEST_PREFIX}/protoc-3.13.0.0",
-        f"{CPP_TEST_PREFIX}/torch_shm_manager",
-        f"{CPP_TEST_PREFIX}/tutorial_tensorexpr",
     ],
     extra_tests=[
         "test_cpp_extensions_aot_ninja",

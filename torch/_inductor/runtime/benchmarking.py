@@ -8,8 +8,7 @@ from collections.abc import Callable, Iterator
 from functools import cached_property, wraps
 from itertools import chain
 from statistics import median
-from typing import Any, Concatenate, Self
-from typing_extensions import ParamSpec, TypeVar
+from typing import Any, Concatenate, ParamSpec, Self, TypeVar
 
 import torch
 import torch._inductor.config as inductor_config
@@ -23,6 +22,7 @@ from torch.utils._triton import triton_compile_iq_collect_enabled
 
 log = logging.getLogger(__name__)
 logger = torch._logging.getArtifactLogger(__name__, "benchmarking")
+GPU_BENCHMARK_DEVICE_TYPES = ("cuda", "xpu")
 _CALLABLE_PROFILE_EVENT_NAME = "_CALLABLE"
 
 

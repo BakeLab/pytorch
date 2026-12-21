@@ -25,9 +25,9 @@ SCRIPT_DIR = Path(__file__).absolute().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
 
 
-CUDA_ARCHES = ["13.2", "13.4", "13.5"]
-CUDA_WINDOWS_ARCHES = ["13.2", "13.4", "13.5"]
-CUDA_STABLE = "13.2"
+CUDA_ARCHES = ["13.4", "13.5"]
+CUDA_WINDOWS_ARCHES: list[str] = []
+CUDA_STABLE = "13.4"
 # Only consumed by generate_docker_release_matrix.py, whose Dockerfile installs
 # an already-published torch nightly. A CUDA version belongs here only once its
 # wheels are on the download.pytorch.org index.
@@ -62,13 +62,16 @@ ROCM_PREVIEW_ARCHES = [ROCM_PREVIEW.arch]
 ROCM_PREVIEW_DEVICES = "gfx908;gfx90a;gfx942;gfx950;gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1200;gfx1201;gfx1150;gfx1151;gfx1250"
 
 XPU_ARCHES = ["xpu"]
+RELEASE_PYTHON_VERSIONS = [
+    "3.14",
+    "3.15",
+]
 
 CPU_AARCH64_ARCH = ["cpu-aarch64"]
 
 CPU_S390X_ARCH = ["cpu-s390x"]
 
 CUDA_AARCH64_ARCHES = [
-    "13.2-aarch64",
     "13.4-aarch64",
     "13.5-aarch64",
 ]
@@ -188,11 +191,7 @@ CUDA_NIGHTLY_SOURCE_MATRIX = {
     f"cuda-{major}.{minor}": dict(
         name=f"cuda-{major}.{minor}",
         index_url=f"{PYTORCH_NIGHTLY_PIP_INDEX_URL}/cu{major}{minor}",
-        supported_platforms=(
-            ["Linux", "Windows"]
-            if f"{major}.{minor}" in CUDA_WINDOWS_ARCHES
-            else ["Linux"]
-        ),
+        supported_platforms=["Linux"],
         accelerator="cuda",
     )
     for major, minor in (map(int, version.split(".")) for version in CUDA_ARCHES)
@@ -416,6 +415,20 @@ def list_without(in_list: list[str], without: list[str]) -> list[str]:
     return [item for item in in_list if item not in without]
 
 
+def package_build_variant(
+    os: str, gpu_arch_type: str, gpu_arch_version: str
+) -> str:
+    if os == "macos-arm64":
+        return "mps-apple-silicon"
+    if gpu_arch_type == "xpu":
+        return "xpu-bmg"
+    if gpu_arch_type == "rocm":
+        return f"rocm{gpu_arch_version}-gfx1201"
+    if gpu_arch_type == "cuda":
+        return f"cuda{gpu_arch_version}"
+    return gpu_arch_type
+
+
 def generate_libtorch_matrix(
     os: str,
     release_type: str,
@@ -500,6 +513,9 @@ def generate_wheels_matrix(
                 or arch_version == "xpu"
                 else arch_version
             )
+            build_variant = package_build_variant(
+                os, gpu_arch_type, gpu_arch_version
+            )
 
             if (
                 arch_version == ROCM_PREVIEW.arch
@@ -528,7 +544,7 @@ def generate_wheels_matrix(
 
             if (
                 arch_version in CUDA_ARCHES
-                and os in ("linux", "windows")
+                and os == "linux"
                 or arch_version in CUDA_AARCH64_ARCHES
             ):
                 desired_cuda = translate_desired_cuda(gpu_arch_type, gpu_arch_version)
@@ -551,13 +567,10 @@ def generate_wheels_matrix(
                             arch_version
                         ].split(":")[1],
                         "package_type": package_type,
-                        "pytorch_extra_install_requirements": f"{cuda_reqs['linux']} | {cuda_reqs['windows']}",
-                        "build_name": (
-                            f"{package_type}-py{python_version}-{gpu_arch_type}"
-                            f"{'-' if 'aarch64' in gpu_arch_type else ''}{gpu_arch_version.replace('-aarch64', '')}".replace(
-                                ".", "_"
-                            )
-                        ),  # include special case for aarch64 build, remove the -aarch64 postfix
+                        "pytorch_extra_install_requirements": cuda_reqs["linux"],
+                        "build_name": f"{package_type}-py{python_version}-{build_variant}".replace(
+                            ".", "_"
+                        ),
                     }
                 )
             else:
@@ -576,20 +589,14 @@ def generate_wheels_matrix(
                             arch_version
                         ].split(":")[1],
                         "package_type": package_type,
-                        "build_name": f"{package_type}-py{python_version}-{gpu_arch_type}{gpu_arch_version}".replace(
+                        "build_name": f"{package_type}-py{python_version}-{build_variant}".replace(
                             ".", "_"
                         ),
                         "pytorch_extra_install_requirements": (
-                            PYTORCH_EXTRA_INSTALL_REQUIREMENTS["xpu"]
-                            if gpu_arch_type == "xpu"
-                            else PYTORCH_EXTRA_INSTALL_REQUIREMENTS.get(
+                            PYTORCH_EXTRA_INSTALL_REQUIREMENTS.get(
                                 gpu_arch_version, ""
                             )
                             if gpu_arch_type == "rocm"
-                            else PYTORCH_EXTRA_INSTALL_REQUIREMENTS[CUDA_STABLE][
-                                "linux"
-                            ]
-                            if gpu_arch_type == "cpu" and os == "macos-arm64"
                             else ""
                         ),
                     }

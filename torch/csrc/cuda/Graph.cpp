@@ -1,10 +1,6 @@
-#include <torch/csrc/python_headers.h>
 
-#include <pybind11/chrono.h>
-#include <pybind11/stl.h>
 
 #include <torch/csrc/jit/python/pybind_utils.h>
-#include <torch/csrc/utils/pybind.h>
 
 #include <ATen/cuda/CUDAGraph.h>
 
@@ -18,7 +14,7 @@
 template <typename T>
 using shared_ptr_class_ = py::class_<T, std::shared_ptr<T>>;
 
-void THCPGraph_init(PyObject* module) {
+ void THCPGraph_init(PyObject* module) {
   // Pybind11 patch notes say "py::module_" is more up-to-date syntax,
   // but CI linter and some builds prefer "module".
   auto torch_C_m = py::handle(module).cast<py::module>();
@@ -72,13 +68,6 @@ void THCPGraph_init(PyObject* module) {
           torch::wrap_pybind_function_no_gil(&at::cuda::CUDAGraph::instantiate))
       .def_property_readonly(
           "_has_graph_exec", &at::cuda::CUDAGraph::has_graph_exec)
-      .def(
-          "register_generator_state",
-          [](::at::cuda::CUDAGraph& self, py::handle /*raw_generator*/) {
-            TORCH_WARN_DEPRECATION(
-                "CUDAGraph.register_generator_state() is deprecated, and will be removed in a future PyTorch release. It is now a no-op and can be safely removed from your code.");
-          },
-          py::arg("generator"))
       .def(
           "replay",
           torch::wrap_pybind_function_no_gil(&at::cuda::CUDAGraph::replay))

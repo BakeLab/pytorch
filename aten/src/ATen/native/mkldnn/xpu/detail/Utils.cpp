@@ -76,10 +76,6 @@ dnnl::memory::data_type get_onednn_dtype(
       return dnnl::memory::data_type::u8;
     case at::ScalarType::Char:
       return dnnl::memory::data_type::s8;
-    case at::ScalarType::QInt8:
-      return dnnl::memory::data_type::s8;
-    case at::ScalarType::QUInt8:
-      return dnnl::memory::data_type::u8;
     case at::ScalarType::Int:
       return dnnl::memory::data_type::s32;
     case at::ScalarType::Half:
@@ -275,8 +271,7 @@ void undo_broadcast_on_batch(at::Tensor& m1, at::Tensor& m2) {
   constexpr int dim_b = 0;
   constexpr int dim_m = 1;
   constexpr int dim_n = 2;
-  auto only_broadcasted_on_batch =
-      [dim_b, dim_m, dim_n](const at::Tensor& tensor) {
+  auto only_broadcasted_on_batch = [](const at::Tensor& tensor) {
         auto tensor_dim = tensor.dim();
         bool is_bmm = tensor_dim == 3;
         if (!is_bmm)
@@ -493,15 +488,6 @@ bool binary_valid(
       (self.is_contiguous(cl_tag) && other.is_contiguous(cl_tag)))
     return true;
   return false;
-}
-
-static inline bool is_channels_last(at::MemoryFormat fmt) {
-  return (at::MemoryFormat::ChannelsLast == fmt) ||
-      (at::MemoryFormat::ChannelsLast3d == fmt);
-}
-
-static inline bool is_smf_channels_last(const Tensor& t) {
-  return is_channels_last(t.suggest_memory_format());
 }
 
 bool use_channels_last_for_conv(

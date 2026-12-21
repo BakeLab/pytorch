@@ -2,12 +2,10 @@
 #include <torch/library.h>
 #include <ATen/ATen.h>
 #include <ATen/functorch/BatchedTensorImpl.h>
-#include <ATen/Dispatch.h>
 #include <c10/util/irange.h>
 #include <c10/util/Exception.h>
-#include <ATen/native/LinearAlgebraUtils.h>
-#include <ATen/native/xnnpack/Engine.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace at::functorch {
@@ -42,14 +40,6 @@ Tensor linear_hack(const Tensor& input, const Tensor& weight, const std::optiona
     ? c10::MaybeOwned<Tensor>::borrowed(*bias_opt)
     : c10::MaybeOwned<Tensor>::owned(std::in_place);
 
-  if (input.is_mkldnn()) {
-    return at::mkldnn_linear(input, weight, *bias);
-  }
-#if defined(C10_MOBILE)
-  if (at::native::xnnpack::use_linear(input, weight, *bias)) {
-    return at::native::xnnpack::linear(input, weight, *bias);
-  }
-#endif
   if (input.dim() == 2 && bias->defined()) {
     // Fused op is marginally faster.
     return at::addmm(*bias, input, weight.t());
@@ -63,8 +53,8 @@ Tensor linear_hack(const Tensor& input, const Tensor& weight, const std::optiona
   auto output = at::matmul(input, weight.t());
   if (bias->defined()) {
     const auto& stack = getDynamicLayerStack();
-    bool any_vmap_layers = std::any_of(
-        stack.begin(), stack.end(),
+    bool any_vmap_layers = std::ranges::any_of(
+        stack,
         [](const DynamicLayer& dl){ return dl.key() == TransformType::Vmap; });
     if (any_vmap_layers) {
       return output.add(*bias);
@@ -147,7 +137,7 @@ Tensor make_feature_noise(const Tensor& input) {
 }
 
 bool is_fused_kernel_acceptable(const Tensor& input, double p) {
-  return (input.is_cuda() || input.is_xpu() || input.is_lazy() || input.is_privateuseone()) && p > 0 && p < 1 && input.numel() > 0;
+  return (input.is_cuda() || input.is_xpu() || input.is_privateuseone()) && p > 0 && p < 1 && input.numel() > 0;
 }
 
 // NB: sure, we could have used different overloads here, but I would feel insecure

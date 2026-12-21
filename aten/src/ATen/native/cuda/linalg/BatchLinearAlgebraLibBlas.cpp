@@ -18,22 +18,17 @@
 // implementation files. The original file BatchLinearAlgebraLib.cpp
 // contains the full, original git history for both files.
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
+#include <ATen/cuda/CUDABlasHandle.h>
 #include <ATen/Context.h>
 #include <ATen/Dispatch.h>
 #include <ATen/ExpandUtils.h>
 #include <ATen/cuda/CUDABlas.h>
-#include <c10/cuda/CUDAStream.h>
-#include <c10/util/irange.h>
 
 #include <ATen/native/LinearAlgebraUtils.h>
 #include <ATen/native/TransposeType.h>
 #include <ATen/native/cuda/MiscUtils.h>
-#include <ATen/native/cuda/linalg/CUDASolver.h>
 #include <ATen/native/cuda/linalg/BatchLinearAlgebraLib.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/arange.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/nan_to_num.h>
@@ -41,7 +36,6 @@
 #include <ATen/ops/scalar_tensor.h>
 #include <ATen/ops/where.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 namespace at::native {
 
@@ -74,7 +68,7 @@ static Tensor get_device_pointers(const Tensor& input) {
 }
 
 template <typename scalar_t>
-void apply_geqrf_batched(const Tensor& input, const Tensor& tau) {
+static void apply_geqrf_batched(const Tensor& input, const Tensor& tau) {
   auto batch_size = cuda_int_cast(batchCount(input), "batch_size");
   auto m = cuda_int_cast(input.size(-2), "m");
   auto n = cuda_int_cast(input.size(-1), "n");
@@ -233,34 +227,13 @@ static void apply_triangular_solve_batched(const Tensor& A, const Tensor& B, boo
 }
 
 void triangular_solve_batched_cublas(const Tensor& A, const Tensor& B, bool left, bool upper, TransposeType transpose, bool unitriangular) {
-  // Workaround the following bug on CUDA < 12.1
-  // RuntimeError: CUDA error: CUBLAS_STATUS_EXECUTION_FAILED when calling `cublasStrsmBatched`
-  // See https://github.com/pytorch/pytorch/issues/79191#issuecomment-1154222580
-#if defined(CUDA_VERSION) && CUDA_VERSION < 12010
-  constexpr auto max_batch_size = 524280;
-  if (B.size(-1) > max_batch_size) {
-    auto n_chunks = (B.size(-1) + max_batch_size - 1) / max_batch_size; // ceildiv
-    auto chunks = B.chunk(n_chunks, /*dim=*/-1);
-    for (const Tensor& b : chunks) {
-      // Each matrix in a chunk still has the layout cuBLAS expects, but
-      // get_device_pointers() infers the batch stride from the last two sizes, so
-      // it would use the chunk's number of columns instead of B's. Cloning the
-      // chunk makes that inference correct.
-      Tensor b_cm = cloneBatchedColumnMajor(b);
-      triangular_solve_batched_cublas(A, b_cm, left, upper, transpose, unitriangular);
-      // Copy solution back into the output view
-      b.copy_(b_cm);
-    }
-    return;
-  }
-#endif
   AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES(A.scalar_type(), "triangular_solve_cuda", [&]{
     apply_triangular_solve_batched<scalar_t>(A, B, left, upper, transpose, unitriangular);
   });
 }
 
 template <typename scalar_t>
-inline void apply_gels_batched(const Tensor& A, Tensor& B, Tensor& infos) {
+static inline void apply_gels_batched(const Tensor& A, Tensor& B, Tensor& infos) {
   auto trans = CUBLAS_OP_N;
   auto m = cuda_int_cast(A.size(-2), "m");
   auto n = cuda_int_cast(A.size(-1), "n");

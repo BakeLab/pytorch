@@ -8,8 +8,7 @@ list(APPEND CMAKE_LIBRARY_PATH /usr/lib/x86_64-linux-gnu/ /usr/lib/aarch64-linux
 
 list(APPEND CMAKE_MODULE_PATH
   ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Modules
-  ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/public
-  ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Modules_CUDA_fix)
+  ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/public)
 
 #############################################
 
@@ -25,6 +24,7 @@ set(ATen_CUDA_LINALG_SRCS)
 set(ATen_CUDA_SRCS_W_SORT_BY_KEY)
 set(ATen_CUDA_TEST_SRCS)
 set(ATen_CUDA_INCLUDE)
+set(ATen_CUDA_SYSTEM_INCLUDE)
 set(ATen_NVRTC_STUB_SRCS)
 set(ATen_HIP_SRCS)
 set(ATen_HIP_TEST_SRCS)
@@ -63,16 +63,11 @@ if(USE_CUDA AND USE_ROCM)
 endif()
 
 if(USE_ROCM)
-  add_subdirectory(src/THH)
   message("ROCm is enabled.")
-elseif(USE_CUDA)
-  add_subdirectory(src/THC)
-else()
+elseif(NOT USE_CUDA)
   message("disabling CUDA because USE_CUDA is set false")
 endif()
 
-# NNPACK has been removed
-set(AT_NNPACK_ENABLED 0)
 
 list(APPEND ATen_CPU_INCLUDE
   ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -99,6 +94,7 @@ set(ATen_HIP_TEST_SRCS ${ATen_HIP_TEST_SRCS} PARENT_SCOPE)
 set(ATen_VEC_TEST_SRCS ${ATen_VEC_TEST_SRCS} PARENT_SCOPE)
 set(ATen_CPU_INCLUDE ${ATen_CPU_INCLUDE} PARENT_SCOPE)
 set(ATen_CUDA_INCLUDE ${ATen_CUDA_INCLUDE} PARENT_SCOPE)
+set(ATen_CUDA_SYSTEM_INCLUDE ${ATen_CUDA_SYSTEM_INCLUDE} PARENT_SCOPE)
 set(ATen_HIP_INCLUDE ${ATen_HIP_INCLUDE} PARENT_SCOPE)
 set(ATen_XPU_INCLUDE ${ATen_XPU_INCLUDE} PARENT_SCOPE)
 set(ATen_THIRD_PARTY_INCLUDE ${ATen_THIRD_PARTY_INCLUDE} PARENT_SCOPE)

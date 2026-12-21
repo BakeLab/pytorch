@@ -13,13 +13,12 @@ import warnings
 from collections import defaultdict
 from collections.abc import Callable
 from types import ModuleType
-from typing import Any, cast, Generic, NotRequired, TYPE_CHECKING, TypedDict
-from typing_extensions import deprecated, ParamSpec
+from typing import Any, cast, Generic, NotRequired, ParamSpec, TYPE_CHECKING, TypedDict
 
 import torch
 
 
-def _type(self, dtype=None, non_blocking=False, **kwargs):
+def _type(self, dtype=None, non_blocking=False):
     """Returns the type if `dtype` is not provided, else casts this object to
     the specified type.
 
@@ -32,10 +31,7 @@ def _type(self, dtype=None, non_blocking=False, **kwargs):
             and destination is on the GPU or vice versa, the copy is performed
             asynchronously with respect to the host. Otherwise, the argument
             has no effect.
-        **kwargs: For compatibility, may contain the key ``async`` in place of
-            the ``non_blocking`` argument. The ``async`` arg is deprecated.
     """
-    non_blocking = _get_async_or_non_blocking("type", non_blocking, kwargs)
     if dtype is None:
         return self.__module__ + "." + self.__class__.__name__
 
@@ -78,7 +74,6 @@ def _to(self, device, non_blocking=False):
         pin_memory = non_blocking and self.device.type in (
             "cuda",
             "xpu",
-            "mtia",
             torch._C._get_privateuse1_backend_name(),
         )
         untyped_storage = torch.empty(
@@ -108,24 +103,6 @@ def _to(self, device, non_blocking=False):
             untyped_storage = torch.UntypedStorage(self.size(), device=device)
             untyped_storage.copy_(self, non_blocking)
             return untyped_storage
-
-
-def _get_async_or_non_blocking(function_name, non_blocking, kwargs):
-    """Return the non-blocking flag given the function name and kwargs.
-
-    Args:
-        function_name (str): the name of the function being used.
-        non_blocking (bool): the default value.
-        **kwargs (dict): the kwargs passed to the function.
-    """
-    if not kwargs:
-        return non_blocking
-    if len(kwargs) != 1 or "async" not in kwargs:
-        message = "{}() got an unexpected keyword argument '{}'"
-        argument = list(kwargs.keys()).pop()
-        raise TypeError(message.format(function_name, argument))
-    warnings.warn("'async' is deprecated; use 'non_blocking'", stacklevel=2)
-    return kwargs["async"]
 
 
 def _get_restore_location(device):
@@ -426,10 +403,6 @@ def _rebuild_device_tensor_from_numpy(data, dtype, device, requires_grad):
     return tensor
 
 
-# Should not be used, only here to be able to load Tensors serialized with older versions of pytorch
-_rebuild_xla_tensor = _rebuild_device_tensor_from_numpy
-
-
 def _rebuild_meta_tensor_no_storage(dtype, size, stride, requires_grad):
     return torch.empty_strided(
         size, stride, dtype=dtype, device="meta", requires_grad=requires_grad
@@ -459,8 +432,6 @@ def _rebuild_wrapper_subclass(
     )
 
 
-# TODO: Once we decide to break serialization FC, `storage` no longer needs to
-# be a TypedStorage
 def _rebuild_qtensor(
     storage,
     storage_offset,
@@ -470,64 +441,10 @@ def _rebuild_qtensor(
     requires_grad,
     backward_hooks,
 ):
-    qscheme = quantizer_params[0]
-    if qscheme == torch.per_tensor_affine:
-        _, scale, zero_point = quantizer_params
-        tensor = torch._empty_affine_quantized(
-            size,
-            scale=scale,
-            zero_point=zero_point,
-            dtype=storage.dtype,
-            device=storage.device,
-        )
-    elif qscheme in (torch.per_channel_affine, torch.per_channel_affine_float_qparams):
-        _, scales, zero_points, axis = quantizer_params
-        # The C++ constructor does not bound-check axis or the
-        # scales/zero_points length against size; values arriving from an
-        # untrusted weights_only checkpoint can otherwise be arbitrary.
-        if not 0 <= axis < len(size):
-            raise ValueError(
-                f"_rebuild_qtensor: per_channel axis {axis} out of range for size {tuple(size)}"
-            )
-        expected_len = int(size[axis])
-        scales_len = len(scales) if isinstance(scales, list) else scales.numel()
-        zero_points_len = (
-            len(zero_points) if isinstance(zero_points, list) else zero_points.numel()
-        )
-        if scales_len != expected_len or zero_points_len != expected_len:
-            raise ValueError(
-                "_rebuild_qtensor: per_channel scales/zero_points length must equal "
-                f"size[axis]={expected_len}, got scales={scales_len}, "
-                f"zero_points={zero_points_len}"
-            )
-        if type(scales) is list and type(zero_points) is list:
-            if qscheme == torch.per_channel_affine:
-                scales = torch.tensor(scales, dtype=torch.double, device=storage.device)
-                zero_points = torch.tensor(
-                    zero_points, dtype=torch.long, device=storage.device
-                )
-            else:
-                scales = torch.tensor(scales, dtype=torch.float, device=storage.device)
-                zero_points = torch.tensor(
-                    zero_points, dtype=torch.float, device=storage.device
-                )
-        tensor = torch._empty_per_channel_affine_quantized(
-            size,
-            scales=scales,
-            zero_points=zero_points,
-            axis=axis,
-            dtype=storage.dtype,
-            device=storage.device,
-        )
-    else:
-        raise RuntimeError(f"Can't deserialize quantized tensor with qscheme {qscheme}")
-    tensor.set_(storage, storage_offset, size, stride)
-    tensor.requires_grad = requires_grad
-    # NB: This line exists only for backwards compatibility; the
-    # general expectation is that backward_hooks is an empty
-    # OrderedDict.  See Note [Don't serialize hooks]
-    tensor._backward_hooks = backward_hooks
-    return tensor
+    raise RuntimeError(
+        "Quantized tensors are not supported in this build and cannot be "
+        "deserialized."
+    )
 
 
 def _rebuild_parameter(data, requires_grad, backward_hooks):
@@ -838,8 +755,6 @@ def _get_available_device_type():
         return "mps"
     if hasattr(torch, "xpu") and torch.xpu.is_available():  # type: ignore[attr-defined]
         return "xpu"
-    if hasattr(torch, "mtia") and torch.mtia.is_available():
-        return "mtia"
     custom_backend_name = torch._C._get_privateuse1_backend_name()
     custom_device_mod = getattr(torch, custom_backend_name, None)
     if custom_device_mod and custom_device_mod.is_available():
@@ -856,8 +771,6 @@ def _get_device_attr(get_member):
         return get_member(torch.mps)
     if device_type and device_type.lower() == "xpu":
         return get_member(torch.xpu)  # type: ignore[attr-defined]
-    if device_type and device_type.lower() == "mtia":
-        return get_member(torch.mtia)
     if device_type == torch._C._get_privateuse1_backend_name():
         return get_member(getattr(torch, device_type))
     # add more available device types here
@@ -921,15 +834,7 @@ def _get_device_index(
         device_idx = device
     if device_idx is None:
         if optional:
-            # The eager API _get_current_device_index uses `lambda` functions which are
-            # not supported in JIT and hence not scriptable. The JIT equivalent API to get
-            # the current device index is `get_current_device_index()` which can
-            # be scripted. We use is_scripting to check the mode we are in and call the
-            # appropriate API.
-            if torch.jit.is_scripting():
-                device_idx = get_current_device_index()
-            else:
-                device_idx = _get_current_device_index()
+            device_idx = _get_current_device_index()
         else:
             raise ValueError(
                 f"Expected a torch.device with a specified index or an integer, but got:{device}"
@@ -982,30 +887,6 @@ def classproperty(func):
     if not isinstance(func, (classmethod, staticmethod)):
         func = classmethod(func)
     return _ClassPropertyDescriptor(func)
-
-
-if TYPE_CHECKING:
-    # TorchScript does not support `@deprecated`
-    # This is a workaround to avoid breaking TorchScript
-    @deprecated(
-        "`torch._utils.is_compiling` is deprecated. Use `torch.compiler.is_compiling` instead.",
-        category=FutureWarning,
-    )
-    def is_compiling() -> bool:
-        return torch.compiler.is_compiling()
-
-else:
-
-    def is_compiling() -> bool:
-        """
-        Indicates whether we are tracing/compiling with torch.compile() or torch.export().
-        """
-        warnings.warn(  # use `warnings.warn` instead of `@deprecated`
-            "`torch._utils.is_compiling` is deprecated. Use `torch.compiler.is_compiling` instead.",
-            # FutureWarning,  # TorchScript does not support Warning type
-            stacklevel=2,
-        )
-        return torch.compiler.is_compiling()
 
 
 def _functionalize_sync(t):

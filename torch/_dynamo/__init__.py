@@ -63,8 +63,6 @@ from .eval_frame import (
     reset_code,
 )
 
-# pyrefly: ignore [deprecated]
-from .external_utils import is_compiling
 from .mutation_guard import GenerationTracker
 from .pgo import reset_code_state
 from .symbolic_convert import TensorifyState
@@ -76,6 +74,8 @@ from .utils import (
     reset_frame_count,
     reset_recompile_user_contexts,
 )
+
+is_compiling = torch.compiler.is_compiling
 
 
 # Register polyfill functions
@@ -128,13 +128,9 @@ __all__ = [
 torch.serialization.add_safe_globals([torch._dynamo.decorators._DimRange])
 
 if torch.manual_seed is torch.random.manual_seed:
-    import torch.jit._builtins
-
     # Wrap manual_seed with the disable decorator.
     # Can't do it at its implementation due to dependency issues.
     torch.manual_seed = torch._disable_dynamo(torch.manual_seed)
-    # Add the new manual_seed to the builtin registry.
-    torch.jit._builtins._register_builtin(torch.manual_seed, "aten::manual_seed")
 
 
 def reset() -> None:
@@ -246,14 +242,13 @@ def set_recursion_limit(limit: int) -> None:
     Sets an internal dynamo recursion limit. The limit must be >= 1, or -1 to reset
     to the default (unset) state.
 
-    This is possibly needed in Python 3.12-3.13 since there is a separate C recursion limit
-    that is not visible at the Python level. If you are getting RecursionErrors during
-    Dynamo compilation and `sys.setrecursionlimit()` doesn't help, this function may alleviate
-    the issue.
+    CPython has a separate C recursion limit that is not visible at the Python
+    level. If you are getting RecursionErrors during Dynamo compilation and
+    `sys.setrecursionlimit()` doesn't help, this function may alleviate the issue.
 
     NOTE: this function does NOT call `sys.setrecursionlimit()` - the user is expected to manually
-        call this if required. This is because the 2 recursion limits are not sync'd up - e.g. in
-        Python 3.12, functions can be inline-evaluated, which apparently doesn't use up the C stack.
+        call this if required. The two recursion limits are not synchronized; Python can
+        inline-evaluate functions without using the C stack.
 
     WARNING: increasing the recursion limit to an arbitrary large value may cause segfaults
         due to stack overflows! You can try also try to manually increase the stack size, e.g.

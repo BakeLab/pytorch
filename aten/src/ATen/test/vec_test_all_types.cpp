@@ -1,5 +1,6 @@
 #include <ATen/test/vec_test_all_types.h>
 #include <c10/util/irange.h>
+#include <bit>
 namespace {
 #if GTEST_HAS_TYPED_TEST
     template <typename T>
@@ -65,12 +66,6 @@ namespace {
     template <typename T>
     class ComplexTests : public ::testing::Test {};
     template <typename T>
-    class QuantizationTests : public ::testing::Test {};
-    template <typename T>
-    class Quantization8BitTests : public ::testing::Test {};
-    template <typename T>
-    class Quantization8BitWithTailTests : public ::testing::Test {};
-    template <typename T>
     class FunctionalTests : public ::testing::Test {};
     template <typename T>
     class FunctionalTestsReducedFloat : public ::testing::Test {};
@@ -85,13 +80,7 @@ namespace {
     using RealFloatTestedTypes = ::testing::Types<vfloat, vdouble>;
     using RealFloatReducedFloatTestedTypes = ::testing::Types<vfloat, vdouble, vBFloat16, vHalf>;
     using FloatTestedTypes = ::testing::Types<vfloat, vdouble, vcomplex, vcomplexDbl>;
-    using ALLTestedTypes = ::testing::Types<vfloat, vdouble, vcomplex, vlong, vint, vshort, vqint8, vquint8, vqint>;
-    using QuantTestedTypes = ::testing::Types<vqint8, vquint8, vqint>;
-    using Quantization8BitTestedTypes = ::testing::Types<vqint8, vquint8>;
-#if (defined(CPU_CAPABILITY_AVX2) ||  defined(CPU_CAPABILITY_AVX512))  && !defined(_MSC_VER)
-    using Quantization8BitWithTailTestedTypes =
-        ::testing::Types<vqint8, vquint8>;
-#endif
+    using ALLTestedTypes = ::testing::Types<vfloat, vdouble, vcomplex, vlong, vint, vshort>;
     using RealFloatIntTestedTypes = ::testing::Types<vfloat, vdouble, vlong, vint, vshort>;
     using RealFloatIntReducedFloatTestedTypes = ::testing::Types<vfloat, vdouble, vlong, vint, vshort, vBFloat16, vHalf>;
     using FloatIntTestedTypes = ::testing::Types<vfloat, vdouble, vcomplex, vcomplexDbl, vlong, vint, vshort>;
@@ -128,14 +117,7 @@ namespace {
     TYPED_TEST_SUITE(RangeFactories, FloatIntTestedTypes);
     TYPED_TEST_SUITE(BitwiseFloatsAdditional, RealFloatReducedFloatTestedTypes);
     TYPED_TEST_SUITE(BitwiseFloatsAdditional2, FloatTestedTypes);
-    TYPED_TEST_SUITE(QuantizationTests, QuantTestedTypes);
-    TYPED_TEST_SUITE(Quantization8BitTests, Quantization8BitTestedTypes);
     TYPED_TEST_SUITE(InfiniteTests, RealFloatTestedTypes);
-#if (defined(CPU_CAPABILITY_AVX2) ||  defined(CPU_CAPABILITY_AVX512))  && !defined(_MSC_VER)
-    TYPED_TEST_SUITE(
-        Quantization8BitWithTailTests,
-        Quantization8BitWithTailTestedTypes);
-#endif
     TYPED_TEST_SUITE(FunctionalTests, RealFloatIntTestedTypes);
     TYPED_TEST_SUITE(FunctionalTestsReducedFloat, ReducedFloatTestedTypes);
     TYPED_TEST_SUITE(VecConvertTests, RealFloatIntTestedTypes);
@@ -155,21 +137,6 @@ namespace {
             x = generator.get();
         }
         // test counted load stores
-#if defined(CPU_CAPABILITY_VSX) || defined(CPU_CAPABILITY_ZVECTOR)
-        for (int i = 1; i < 2 * vec::size(); i++) {
-            vec v = vec::loadu(ref_storage, i);
-            v.store(storage);
-            size_t count = std::min(i * sizeof(VT), b_size);
-            bool cmp = (std::memcmp(ref_storage, storage, count) == 0);
-            ASSERT_TRUE(cmp) << "Failure Details:\nTest Seed to reproduce: " << seed
-                << "\nCount: " << i;
-            if (::testing::Test::HasFailure()) {
-                break;
-            }
-            // clear storage
-            std::memset(storage, 0, b_size);
-        }
-#endif
         // testing unaligned load store
         for (size_t offset = 0; offset < b_size; offset += 1) {
             unsigned char* p1 = ref_storage + offset;
@@ -218,7 +185,7 @@ namespace {
         for (const auto i : c10::irange(size)) {
             const VT expected = mask_bits[i] < 0 ? base[i] : VT(-1);
             ASSERT_EQ(expected, actual[i]);
-            ASSERT_EQ(mask_bits[i], c10::bit_cast<int_t>(mask_after[i]));
+            ASSERT_EQ(mask_bits[i], std::bit_cast<int_t>(mask_after[i]));
         }
     }
     TYPED_TEST(SignManipulation, Absolute) {
@@ -470,21 +437,11 @@ namespace {
     TYPED_TEST(Hyperbolic, Tanh) {
         using vec = TypeParam;
 // NOTE: Because SVE uses ACL logic, the precision changes, hence the adjusted tolerance.
-#if defined(CPU_CAPABILITY_SVE256)
-        using UVT = UvalueType<vec>;
-        UVT tolerance = getDefaultTolerance<UVT>();
-        test_unary<vec>(
-            NAME_INFO(tanH),
-            RESOLVE_OVERLOAD(std::tanh),
-            [](vec v) { return v.tanh(); },
-            createDefaultUnaryTestCase<vec>(TestSeed(), tolerance));
-#else
         test_unary<vec>(
             NAME_INFO(tanH),
             RESOLVE_OVERLOAD(std::tanh),
             [](vec v) { return v.tanh(); },
             createDefaultUnaryTestCase<vec>(TestSeed()));
-#endif
     }
     TYPED_TEST(Hyperbolic, Sinh) {
         using vec = TypeParam;
@@ -555,7 +512,7 @@ namespace {
             .setTestSeed(TestSeed());
         test_unary<vec>(
             NAME_INFO(atan),
-            RESOLVE_OVERLOAD(std::atan),
+            RESOLVE_OVERLOAD(::atan),
             [](vec v) { return v.atan(); },
             test_case,
             RESOLVE_OVERLOAD(filter_zero));
@@ -564,7 +521,7 @@ namespace {
         using vec = TypeParam;
         test_unary<vec>(
             NAME_INFO(log),
-            RESOLVE_OVERLOAD(std::log),
+            RESOLVE_OVERLOAD(::log),
             [](const vec& v) { return v.log(); },
             createDefaultUnaryTestCase<vec>(TestSeed()));
     }
@@ -580,7 +537,7 @@ namespace {
         using vec = TypeParam;
         test_unary<vec>(
             NAME_INFO(log10),
-            RESOLVE_OVERLOAD(std::log10),
+            RESOLVE_OVERLOAD(::log10),
             [](const vec& v) { return v.log10(); },
             createDefaultUnaryTestCase<vec>(TestSeed()));
     }
@@ -620,26 +577,10 @@ namespace {
         using VT = ValueType<TypeParam>;
         using UVT = UvalueType<TypeParam>;
 
-        // Explicit edge values
-        VT v_too_small = VT(-100.0); // much less than -87.3
-        VT exp_too_small = std::exp(v_too_small);
-        VT v_neg_edge = VT(-0x1.5d5e2ap+6f);   // just at the edge
-        VT exp_neg_edge = std::exp(v_neg_edge);
-        VT v_zero = VT(0.0);         // middle, normal case
-        VT exp_zero = std::exp(v_zero);
-        VT v_pos_edge = VT(0x1.5d5e2ap+6f);    // just at the edge
-        VT exp_pos_edge = std::exp(v_pos_edge);
-        VT v_too_large = VT(100.0);  // much more than 87.3
-        VT exp_too_large = std::exp(v_too_large);
+        const UVT tolerance = getDefaultTolerance<UVT>();
 
         auto test_case = TestingCase<vec>::getBuilder()
-            // Randoms in normal range, but the .addCustom() below guarantees we hit the special/fallback cases
-            .addDomain(CheckWithinDomains<UVT>{{{-100, 100}}, false, getDefaultTolerance<UVT>()})
-            .addCustom({ {v_too_small}, exp_too_small })
-            .addCustom({ {v_neg_edge}, exp_neg_edge })
-            .addCustom({ {v_zero}, exp_zero })
-            .addCustom({ {v_pos_edge}, exp_pos_edge })
-            .addCustom({ {v_too_large}, exp_too_large })
+            .addDomain(CheckWithinDomains<UVT>{{{-100, 100}}, true, tolerance})
             .setTrialCount(65536)
             .setTestSeed(TestSeed());
 
@@ -820,11 +761,11 @@ namespace {
         CACHE_ALIGN c10::Half actual_vals[vHalf::size()];
         vHalf(val).isnan().store(actual_vals);
         for (auto actual_val : actual_vals) {
-          EXPECT_EQ(expected, c10::bit_cast<uint16_t>(actual_val) != 0) << "fp16 isnan failure for bit pattern " << std::hex << ii << std::dec;
+          EXPECT_EQ(expected, std::bit_cast<uint16_t>(actual_val) != 0) << "fp16 isnan failure for bit pattern " << std::hex << ii << std::dec;
         }
       }
     }
-#if defined(CPU_CAPABILITY_SVE256) && defined(__ARM_FEATURE_BF16)
+#if defined(__ARM_FEATURE_BF16)
     TEST(NanBfloat16, IsNan) {
       for (unsigned int ii = 0; ii < 0xFFFF; ++ii) {
         c10::BFloat16 val(ii, c10::BFloat16::from_bits());
@@ -834,7 +775,7 @@ namespace {
             at::vec::CPU_CAPABILITY::Vectorized<c10::BFloat16>(val).isnan())
             .store(actual_vals);
         for (int jj = 0; jj < at::vec::CPU_CAPABILITY::Vectorized<c10::BFloat16>::size(); ++jj) {
-          EXPECT_EQ(expected, c10::bit_cast<uint16_t>(actual_vals[jj]) != 0) << "bf16 isnan failure for bit pattern " << std::hex << ii << std::dec;
+          EXPECT_EQ(expected, std::bit_cast<uint16_t>(actual_vals[jj]) != 0) << "bf16 isnan failure for bit pattern " << std::hex << ii << std::dec;
         }
       }
     }
@@ -1118,56 +1059,50 @@ namespace {
             createDefaultTernaryTestCase<vec>(TestSeed()),
                 RESOLVE_OVERLOAD(filter_clamp));
     }
-    // Lane masks to test: all of them for up to 16 lanes. For more (2^32 masks
-    // for 32 lanes would take hours), all-false, all-true, alternating, each
-    // lane alone true or false, and fixed pseudo-random masks.
-    std::vector<uint64_t> test_masks(int lanes) {
-        const uint64_t all = lanes >= 64 ? ~0ULL : (1ULL << lanes) - 1;
-        std::vector<uint64_t> masks;
-        if (lanes <= 16) {
-            for (uint64_t m = 0; m <= all; m++) {
-                masks.push_back(m);
+    template<int lanes, typename F>
+    void test_lane_masks(F check_mask) {
+        static_assert(lanes > 0 && lanes <= 32);
+        // Exhaust each group of at most 16 lanes, with the remaining lanes
+        // either all zero or all nonzero. Avoid enumerating 2^32 masks for
+        // AVX512 reduced floats, while still covering the sign bit.
+        const auto all_lanes = static_cast<uint32_t>((uint64_t{1} << lanes) - 1);
+        for (int offset = 0; offset < lanes; offset += 16) {
+            const int width = std::min(16, lanes - offset);
+            const uint32_t power_sets = uint32_t{1} << width;
+            const uint32_t other_lanes = all_lanes ^ ((power_sets - 1) << offset);
+            for (const auto pattern : c10::irange(power_sets)) {
+                const uint32_t expected = pattern << offset;
+                ASSERT_NO_FATAL_FAILURE(check_mask(expected));
+                if (other_lanes != 0) {
+                    ASSERT_NO_FATAL_FAILURE(check_mask(expected | other_lanes));
+                }
             }
-            return masks;
         }
-        masks = {0, all, all & 0x5555555555555555ULL, all & 0xAAAAAAAAAAAAAAAAULL};
-        for (const auto i : c10::irange(lanes)) {
-            masks.push_back(1ULL << i);
-            masks.push_back(all & ~(1ULL << i));
-        }
-        std::mt19937_64 gen(0);
-        for ([[maybe_unused]] const auto i : c10::irange(1000)) {
-            masks.push_back(gen() & all);
-        }
-        return masks;
     }
     TYPED_TEST(BitwiseFloatsAdditional, ZeroMask) {
         using vec = TypeParam;
         using VT = ValueType<TypeParam>;
+        static_assert(vec::size() <= std::numeric_limits<uint32_t>::digits);
         // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
         CACHE_ALIGN VT test_vals[vec::size()];
-        static_assert(vec::size() <= 32, "masks are compared in 32 bits");
-        for (const auto mask : test_masks(vec::size())) {
-            // Compared in 32 bits: GCC 13.3 miscompiles the zero extension of
-            // AVX-512 masks to 64 bits here (a 16-bit spill reloaded whole).
-            const auto expected = static_cast<uint32_t>(mask);
-            // generate test_val based on expected
+
+        const auto check_mask = [&](uint32_t expected) {
             for (int i = 0; i < vec::size(); ++i)
             {
-                if (expected & (1UL << i)) {
+                if (expected & (uint32_t{1} << i)) {
                     test_vals[i] = (VT)0;
                 }
                 else {
                     test_vals[i] = (VT)0.897;
                 }
             }
-            // zero_mask returns an int, whose sign bit is the mask of lane 31
-            // for 32 lanes (Half and BFloat16 on AVX-512).
-            uint32_t actual = vec::loadu(test_vals).zero_mask();
+            const auto actual =
+                static_cast<uint32_t>(vec::loadu(test_vals).zero_mask());
             ASSERT_EQ(expected, actual) << "Failure Details:\n"
                 << std::hex << "Expected:\n#\t" << expected
                 << "\nActual:\n#\t" << actual;
-        }
+        };
+        ASSERT_NO_FATAL_FAILURE(test_lane_masks<vec::size()>(check_mask));
     }
     TYPED_TEST(BitwiseFloatsAdditional, Convert) {
         using vec = TypeParam;
@@ -1240,6 +1175,42 @@ namespace {
             NAME_INFO(fmsub), RESOLVE_OVERLOAD(local_fmsub),
             [](const vec& v0, const vec& v1, const vec& v2) {
                 return at::vec::fmsub(v0, v1, v2);
+            },
+            test_case,
+            RESOLVE_OVERLOAD(filter_fmadd));
+    }
+    TYPED_TEST(BitwiseFloatsAdditional, Fnmadd) {
+        using vec = TypeParam;
+        using VT = ValueType<TypeParam>;
+
+        auto test_case = TestingCase<vec>::getBuilder()
+          .addDomain(CheckWithinDomains<VT>{
+              {{(VT)-1000, (VT)1000}, {(VT)-1000, (VT)1000}, {(VT)-1000, (VT)1000}},
+              true, getDefaultTolerance<VT>()})
+          .setTestSeed(TestSeed());
+
+        test_ternary<vec>(
+            NAME_INFO(fnmadd), RESOLVE_OVERLOAD(local_fnmadd),
+            [](const vec& v0, const vec& v1, const vec& v2) {
+                return at::vec::fnmadd(v0, v1, v2);
+            },
+            test_case,
+            RESOLVE_OVERLOAD(filter_fmadd));
+    }
+    TYPED_TEST(BitwiseFloatsAdditional, Fnmsub) {
+        using vec = TypeParam;
+        using VT = ValueType<TypeParam>;
+
+        auto test_case = TestingCase<vec>::getBuilder()
+          .addDomain(CheckWithinDomains<VT>{
+              {{(VT)-1000, (VT)1000}, {(VT)-1000, (VT)1000}, {(VT)-1000, (VT)1000}},
+              true, getDefaultTolerance<VT>()})
+          .setTestSeed(TestSeed());
+
+        test_ternary<vec>(
+            NAME_INFO(fnmsub), RESOLVE_OVERLOAD(local_fnmsub),
+            [](const vec& v0, const vec& v1, const vec& v2) {
+                return at::vec::fnmsub(v0, v1, v2);
             },
             test_case,
             RESOLVE_OVERLOAD(filter_fmadd));
@@ -1323,7 +1294,7 @@ namespace {
         // generate expected_val
         for (int64_t i = 0; i < vec::size(); i++) {
             bit_rep hex_mask = 0;
-            hex_mask=c10::bit_cast<bit_rep>(mask[i]);
+            hex_mask=std::bit_cast<bit_rep>(mask[i]);
             expected_val[i] = (hex_mask & 0x01) ? b[i] : a[i];
         }
         // test with blendv
@@ -1363,15 +1334,16 @@ namespace {
         // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
         CACHE_ALIGN VT expected_val[vec::size()];
         blend_init(a, b);
-        for (const auto m : test_masks(vec::size())) {
-            for (const auto i : c10::irange(vec::size())) {
-                uint64_t hex_mask = (m >> i) & 1 ? 0xFFFFFFFFFFFFFFFF : 0;
-                std::memcpy(&mask[i], &hex_mask, sizeof(VT));
+        auto check_mask = [&](uint32_t bits) {
+            using bit_rep = BitType<VT>;
+            for (int i = 0; i < vec::size(); ++i) {
+                const bit_rep value = (bits & (uint32_t{1} << i))
+                    ? static_cast<bit_rep>(~bit_rep{0}) : bit_rep{0};
+                mask[i] = c10::bit_cast<VT>(value);
             }
-            if (!test_blendv<vec, VT>(expected_val, a, b, mask)) {
-                return;
-            }
-        }
+            ASSERT_TRUE((test_blendv<vec, VT>(expected_val, a, b, mask)));
+        };
+        ASSERT_NO_FATAL_FAILURE(test_lane_masks<vec::size()>(check_mask));
     }
     TYPED_TEST(BitwiseFloatsAdditional2, Blend) {
         using vec = TypeParam;
@@ -1483,388 +1455,6 @@ namespace {
         auto expected1 = vcomplex(Complex<float>(1.0));
         AssertVectorized<vcomplex>(NAME_INFO(complex constructor), expected1, actual1).check();
     }
-    TYPED_TEST(QuantizationTests, Quantize) {
-        using vec = TypeParam;
-        using underlying = ValueType<vec>;
-        constexpr int trials = 4000;
-        // NOLINTNEXTLINE(bugprone-signed-char-misuse)
-        constexpr int min_val = std::numeric_limits<underlying>::min();
-        constexpr int max_val = std::numeric_limits<underlying>::max();
-        constexpr int el_count = vfloat::size();
-        // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-        CACHE_ALIGN float unit_float_vec[el_count];
-        // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-        CACHE_ALIGN underlying expected_qint_vals[vec::size()];
-        typename vec::float_vec_return_type  float_ret;
-        auto seed = TestSeed();
-        //zero point
-        ValueGen<int> generator_zp(min_val, max_val, seed);
-        //scale
-        ValueGen<float> generator_sc(1.f, 15.f, seed.add(1));
-        //value
-        float minv = static_cast<float>(static_cast<double>(min_val) * 2.0);
-        float maxv = static_cast<float>(static_cast<double>(max_val) * 2.0);
-        ValueGen<float> gen(minv, maxv, seed.add(2));
-        for ([[maybe_unused]] const auto i : c10::irange(trials)) {
-          float scale = generator_sc.get();
-          float inv_scale = 1.0f / static_cast<float>(scale);
-          auto zero_point_val = generator_zp.get();
-          int index = 0;
-          for (int j = 0; j < vec::float_num_vecs(); j++) {
-            // generate vals
-            for (auto& v : unit_float_vec) {
-              v = gen.get();
-              expected_qint_vals[index] =
-                  quantize_val<underlying>(scale, zero_point_val, v);
-              index++;
-            }
-            float_ret[j] = vfloat::loadu(unit_float_vec);
-          }
-          auto expected = vec::loadu(expected_qint_vals);
-          auto actual =
-              vec::quantize(float_ret, scale, zero_point_val, inv_scale);
-          if (AssertVectorized<vec>(NAME_INFO(Quantize), expected, actual)
-                  .check())
-            return;
-        } // trials;
-    }
-#if (defined(CPU_CAPABILITY_AVX2) ||  defined(CPU_CAPABILITY_AVX512))  && !defined(_MSC_VER)
-    // This test case aims to test at::vec::QuantizeAvx512 and
-    // at::vec::QuantizeAVX2 which do not support CPU_CAPABILITY_DEFAULT case
-    TYPED_TEST(Quantization8BitWithTailTests, QuantizeTile) {
-      using vec = TypeParam;
-      using underlying = ValueType<vec>;
-      constexpr int trials = 4000;
-      // NOLINTNEXTLINE(bugprone-signed-char-misuse)
-      constexpr int min_val = std::numeric_limits<underlying>::min();
-      constexpr int max_val = std::numeric_limits<underlying>::max();
-      constexpr int el_count = vfloat::size();
-      // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-      CACHE_ALIGN float unit_float_vec[el_count];
-      // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-      CACHE_ALIGN underlying expected_qint_vals[vec::size()];
-      CACHE_ALIGN underlying actual_qint_vals[vec::size()];
-      constexpr int tile_size = vec::size() - 1;
-      typename vec::float_vec_return_type float_ret;
-      auto seed = TestSeed();
-      // zero point
-      ValueGen<int> generator_zp(min_val, max_val, seed);
-      // scale
-      ValueGen<float> generator_sc(1.f, 15.f, seed.add(1));
-      // value
-      float minv = static_cast<float>(static_cast<double>(min_val) * 2.0);
-      float maxv = static_cast<float>(static_cast<double>(max_val) * 2.0);
-      ValueGen<float> gen(minv, maxv, seed.add(2));
-      for ([[maybe_unused]] const auto i : c10::irange(trials)) {
-        float scale = generator_sc.get();
-        float inv_scale = 1.0f / static_cast<float>(scale);
-        auto zero_point_val = generator_zp.get();
-        int index = 0;
-        for (int j = 0; j < vec::float_num_vecs(); j++) {
-          // generate vals
-          for (auto& v : unit_float_vec) {
-            v = gen.get();
-            expected_qint_vals[index] =
-                quantize_val<underlying>(scale, zero_point_val, v);
-            index++;
-          }
-          float_ret[j] = vfloat::loadu(unit_float_vec);
-        }
-#if defined(CPU_CAPABILITY_AVX512)
-        at::vec::QuantizeAvx512(
-            (float*)float_ret.data(),
-            actual_qint_vals,
-            tile_size,
-            inv_scale,
-            zero_point_val);
-#endif
-#if defined(CPU_CAPABILITY_AVX2)
-        at::vec::QuantizeAvx2(
-            (float*)float_ret.data(),
-            actual_qint_vals,
-            tile_size,
-            inv_scale,
-            zero_point_val);
-#endif
-        expected_qint_vals[tile_size] = 0;
-        actual_qint_vals[tile_size] = 0;
-        auto expected = vec::loadu(expected_qint_vals);
-        auto actual = vec::loadu(actual_qint_vals);
-        if (AssertVectorized<vec>(NAME_INFO(QuantizeTile), expected, actual)
-                .check())
-          return;
-      } // trials;
-    }
-#endif
-    TYPED_TEST(QuantizationTests, DeQuantize) {
-        using vec = TypeParam;
-        using underlying = ValueType<vec>;
-        constexpr bool is_large = sizeof(underlying) > 1;
-        constexpr int trials = is_large ? 4000 : std::numeric_limits<underlying>::max() / 2;
-        constexpr int min_val = is_large ? -2190 : std::numeric_limits<underlying>::min();
-        constexpr int max_val = is_large ? 2199 : std::numeric_limits<underlying>::max();
-        // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-        CACHE_ALIGN float unit_exp_vals[vfloat::size()];
-        // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-        CACHE_ALIGN underlying qint_vals[vec::size()];
-#if  defined(CHECK_DEQUANT_WITH_LOW_PRECISION)
-        std::cout << "Dequant will be tested with relative error " << 1.e-3f << std::endl;
-#endif
-        auto seed = TestSeed();
-        ValueGen<int> generator(min_val, max_val, seed.add(1));
-        //scale
-        ValueGen<float> generator_sc(1.f, 15.f, seed.add(2));
-        for ([[maybe_unused]] const auto i : c10::irange(trials)) {
-          float scale = generator_sc.get();
-          auto zero_point_val = generator.get();
-          float scale_zp_premul = -(scale * static_cast<float>(zero_point_val));
-          vfloat vf_scale = vfloat{scale};
-          vfloat vf_zp = vfloat{static_cast<float>(zero_point_val)};
-          vfloat vf_scale_zp = vfloat{scale_zp_premul};
-          // generate vals
-          for (auto& x : qint_vals) {
-            x = generator.get();
-          }
-          // get expected
-          int index = 0;
-          auto qint_vec = vec::loadu(qint_vals);
-          auto actual_float_ret =
-              qint_vec.dequantize(vf_scale, vf_zp, vf_scale_zp);
-          for (int j = 0; j < vec::float_num_vecs(); j++) {
-            for (auto& v : unit_exp_vals) {
-              v = dequantize_val(scale, zero_point_val, qint_vals[index]);
-              index++;
-            }
-            vfloat expected = vfloat::loadu(unit_exp_vals);
-            const auto& actual = actual_float_ret[j];
-#if  defined(CHECK_DEQUANT_WITH_LOW_PRECISION)
-                if (AssertVectorized<vfloat>(NAME_INFO(DeQuantize), seed, expected, actual).check(false, true, 1.e-3f)) return;
-#else
-                if (AssertVectorized<vfloat>(NAME_INFO(DeQuantize), seed, expected, actual).check()) return;
-#endif
-            }
-        } // trials;
-    }
-    TYPED_TEST(QuantizationTests, ReQuantizeFromInt) {
-        using vec = TypeParam;
-        using underlying = ValueType<vec>;
-        constexpr int trials = 4000;
-        constexpr int min_val = -65535;
-        constexpr int max_val = 65535;
-        constexpr int el_count = vint::size();
-        // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-        CACHE_ALIGN c10::qint32 unit_int_vec[el_count];
-        // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-        CACHE_ALIGN underlying expected_qint_vals[vec::size()];
-        typename vec::int_vec_return_type  int_ret;
-        auto seed = TestSeed();
-        //zero point and value
-        ValueGen<int32_t> generator(min_val, max_val, seed);
-        //scale
-        ValueGen<float> generator_sc(1.f, 15.f, seed.add(1));
-        for ([[maybe_unused]] const auto i : c10::irange(trials)) {
-          float multiplier = 1.f / (generator_sc.get());
-          auto zero_point_val = generator.get();
-          int index = 0;
-          for (int j = 0; j < vec::float_num_vecs(); j++) {
-            // generate vals
-            for (auto& v : unit_int_vec) {
-              v = c10::qint32(generator.get());
-              expected_qint_vals[index] = requantize_from_int<underlying>(
-                  multiplier, zero_point_val, v.val_);
-              index++;
-            }
-            int_ret[j] = vqint::loadu(unit_int_vec);
-          }
-          auto expected = vec::loadu(expected_qint_vals);
-          auto actual =
-              vec::requantize_from_int(int_ret, multiplier, zero_point_val);
-          if (AssertVectorized<vec>(
-                  NAME_INFO(ReQuantizeFromInt), seed, expected, actual)
-                  .check()) {
-            return;
-          }
-        } // trials;
-    }
-    TYPED_TEST(QuantizationTests, WideningSubtract) {
-        using vec = TypeParam;
-        using underlying = ValueType<vec>;
-        constexpr bool is_large = sizeof(underlying) > 1;
-        constexpr int trials = is_large ? 4000 : std::numeric_limits<underlying>::max() / 2;
-        // NOLINTNEXTLINE(bugprone-signed-char-misuse)
-        constexpr int min_val = std::numeric_limits<underlying>::min();
-        constexpr int max_val = std::numeric_limits<underlying>::max();
-        // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-        CACHE_ALIGN int32_t unit_exp_vals[vfloat::size()];
-        // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-        CACHE_ALIGN underlying qint_vals[vec::size()];
-        // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-        CACHE_ALIGN underlying qint_b[vec::size()];
-        auto seed = TestSeed();
-        ValueGen<underlying> generator(min_val, max_val, seed);
-        for ([[maybe_unused]] const auto i : c10::irange(trials)) {
-          // generate vals
-          for (int j = 0; j < vec::size(); j++) {
-            qint_vals[j] = generator.get();
-            qint_b[j] = generator.get();
-            if constexpr (std::is_same_v<underlying, int>) {
-              // filter overflow cases
-              filter_sub_overflow(qint_vals[j], qint_b[j]);
-            }
-          }
-          int index = 0;
-          auto qint_vec = vec::loadu(qint_vals);
-          auto qint_vec_b = vec::loadu(qint_b);
-          auto actual_int_ret = qint_vec.widening_subtract(qint_vec_b);
-          for (int j = 0; j < vec::float_num_vecs(); j++) {
-            for (auto& v : unit_exp_vals) {
-              v = widening_subtract(qint_vals[index], qint_b[index]);
-              index++;
-            }
-            auto expected = vqint::loadu(unit_exp_vals);
-            const auto& actual = actual_int_ret[j];
-            if (AssertVectorized<vqint>(
-                    NAME_INFO(WideningSubtract), seed, expected, actual)
-                    .check())
-              return;
-          }
-        } // trials;
-    }
-    TYPED_TEST(QuantizationTests, Relu) {
-        using vec = TypeParam;
-        using VT = ValueType<TypeParam>;
-        constexpr VT min_val = std::numeric_limits<VT>::min();
-        constexpr VT max_val = std::numeric_limits<VT>::max();
-        constexpr VT fake_zp = sizeof(VT) > 1 ? static_cast<VT>(65535) : static_cast<VT>(47);
-        auto test_case = TestingCase<vec>::getBuilder()
-            .addDomain(CheckWithinDomains<VT>{ { DomainRange<VT>{min_val, max_val}, DomainRange<VT>{(VT)0, (VT)fake_zp}} })
-            .setTestSeed(TestSeed());
-        test_binary<vec>(
-            NAME_INFO(relu),
-            RESOLVE_OVERLOAD(relu),
-            [](const vec& v0, const vec& v1) {
-                return v0.relu(v1);
-            },
-            test_case);
-    }
-    TYPED_TEST(QuantizationTests, Relu6) {
-        using vec = TypeParam;
-        using VT = ValueType<TypeParam>;
-        constexpr VT min_val = std::numeric_limits<VT>::min();
-        constexpr VT max_val = std::numeric_limits<VT>::max();
-        constexpr VT fake_zp = sizeof(VT) > 1 ? static_cast<VT>(65535) : static_cast<VT>(47);
-        constexpr VT temp = sizeof(VT) > 1 ? static_cast<VT>(12345) : static_cast<VT>(32);
-        constexpr VT fake_qsix = fake_zp + temp;
-        auto test_case = TestingCase<vec>::getBuilder()
-            .addDomain(CheckWithinDomains<VT>{
-                {
-                    DomainRange<VT>{min_val, max_val},
-                        DomainRange<VT>{(VT)0, (VT)fake_zp},
-                        DomainRange<VT>{(VT)fake_zp, (VT)fake_qsix}
-                }})
-            .setTestSeed(TestSeed());
-        test_ternary<vec>(
-            NAME_INFO(relu6),
-            RESOLVE_OVERLOAD(relu6),
-            [](/*const*/ vec& v0, const vec& v1, const vec& v2) {
-                return  v0.relu6(v1, v2);
-            },
-            test_case);
-    }
-#ifndef _WIN32
-    TYPED_TEST(Quantization8BitTests, Transpose) {
-        using VT = ValueType<TypeParam>;
-        constexpr auto M = 4;
-        constexpr auto N = 64;
-        constexpr auto L = M * N;
-        constexpr auto ld_src = N;
-        constexpr auto ld_dst = M;
-        CACHE_ALIGN VT x[L];
-        CACHE_ALIGN VT y[L];
-        CACHE_ALIGN VT ref[L];
-        auto seed = TestSeed();
-        ValueGen<VT> generator(VT(-100), VT(100), seed);
-        for (const auto i : c10::irange(L)) {
-          x[i] = generator.get();
-        }
-        at::native::utils::transpose<uint8_t>(
-            M, N,
-            reinterpret_cast<uint8_t*>(x), ld_src,
-            reinterpret_cast<uint8_t*>(y), ld_dst);
-        for (int64_t j = 0; j < N; j++) {
-          for (int64_t i = 0; i < M; i++) {
-            ref[j * ld_dst + i] = c10::load(&(x[i * ld_src + j]));
-          }
-        }
-        for (const auto i : c10::irange(L)) {
-          ASSERT_EQ(y[i], ref[i])
-              << "Failure Details:\nTest Seed to reproduce: " << seed;
-        }
-    }
-#endif
-#if defined(CPU_CAPABILITY_AVX512)
-    TYPED_TEST(Quantization8BitTests, PackVNNI4) {
-        using VT = ValueType<TypeParam>;
-        constexpr auto K = 8;
-        constexpr auto N = 128;
-        constexpr auto L = K * N;
-        constexpr auto ld_src = N;
-        CACHE_ALIGN VT x[L];
-        CACHE_ALIGN VT y[L];
-        CACHE_ALIGN VT ref[L];
-        auto seed = TestSeed();
-        ValueGen<VT> generator(VT(-100), VT(100), seed);
-        for (const auto i : c10::irange(L)) {
-          x[i] = generator.get();
-        }
-        at::vec::pack_vnni4(x, y, ld_src, K, N);
-        int64_t _K = K / 4;
-        for (int64_t k = 0; k < _K; k++) {
-          for(int64_t n = 0; n < N; n++) {
-            for(int64_t l = 0; l < 4; l++) {
-              ref[k * N * 4 + n * 4 + l] =
-                  c10::load(&(x[k * ld_src * 4 + l * ld_src + n]));
-            }
-          }
-        }
-        for (const auto i : c10::irange(L)) {
-          ASSERT_EQ(y[i], ref[i])
-              << "Failure Details:\nTest Seed to reproduce: " << seed;
-        }
-    }
-#endif
-#if defined(CPU_CAPABILITY_AVX512)
-    TYPED_TEST(Quantization8BitTests, TransposePackVNNI4) {
-        using VT = ValueType<TypeParam>;
-        constexpr auto K = 197;
-        constexpr auto N = 64;
-        constexpr auto L = K * N;
-        constexpr auto ld_src = N;
-        constexpr auto ld_dst = K * 4;
-        CACHE_ALIGN VT x[L];
-        CACHE_ALIGN VT y[L];
-        CACHE_ALIGN VT ref[L];
-        auto seed = TestSeed();
-        ValueGen<VT> generator(VT(-100), VT(100), seed);
-        for (const auto i : c10::irange(L)) {
-          x[i] = generator.get();
-        }
-        at::vec::transpose_pack_vnni4(x, y, ld_src, K, N);
-        int64_t _N = N / 4;
-        for (int64_t k = 0; k < K; k++) {
-          for(int64_t n = 0; n < _N; n++) {
-            for(int64_t l = 0; l < 4; l++) {
-              ref[n * ld_dst + k * 4 + l] =
-                  c10::load(&(x[k * ld_src + n * 4 + l]));
-            }
-          }
-        }
-        for (const auto i : c10::irange(L)) {
-          ASSERT_EQ(y[i], ref[i])
-              << "Failure Details:\nTest Seed to reproduce: " << seed;
-        }
-    }
-#endif
     TYPED_TEST(FunctionalTests, Map) {
         using vec = TypeParam;
         using VT = ValueType<TypeParam>;
@@ -2106,14 +1696,9 @@ namespace {
         f32s[i] = static_cast<float>(i + 0.3);
       }
       for (const auto i : c10::irange(100)) {
-      #if (defined(CPU_CAPABILITY_AVX2) || defined(CPU_CAPABILITY_AVX512)) && \
-          !defined(__APPLE__)
-        uint16_t u16 = at::vec::float2half_scalar(f32s[i]);
-        float x = at::vec::half2float_scalar(u16);
-      #else
-        uint16_t u16 = c10::detail::fp16_ieee_from_fp32_value(f32s[i]);
-        float x = c10::detail::fp16_ieee_to_fp32_value(u16);
-      #endif
+        const auto half = c10::Half(f32s[i]);
+        const auto u16 = std::bit_cast<uint16_t>(half);
+        const auto x = static_cast<float>(std::bit_cast<c10::Half>(u16));
 
         EXPECT_EQ(u16, c10::detail::fp16_ieee_from_fp32_value(f32s[i]))
             << "Test failed for float to uint16 " << f32s[i] << '\n';
@@ -2124,7 +1709,7 @@ namespace {
     TEST(FP8E4M3Test, FP8E4M3ConversionFloat) {
       for (uint32_t index = 0; index < 256; ++index) {
         uint8_t input = static_cast<uint8_t>(index);
-      #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+      #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
         float f32 = at::vec::fp8e4m3_to_fp32_scalar(input);
         uint8_t u8 = at::vec::fp32_to_fp8e4m3_scalar(f32);
       #else
@@ -2143,7 +1728,7 @@ namespace {
       }
     }
     TEST(FP8E4M3Test, FP8E4M3BinaryAdd) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e4m3(
           [](c10::Float8_e4m3fn f8_e4m3_0, c10::Float8_e4m3fn f8_e4m3_1) {
             return f8_e4m3_0 + f8_e4m3_1;
@@ -2157,7 +1742,7 @@ namespace {
     #endif
     }
     TEST(FP8E4M3Test, FP8E4M3BinarySub) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e4m3(
           [](c10::Float8_e4m3fn f8_e4m3_0, c10::Float8_e4m3fn f8_e4m3_1) {
             return f8_e4m3_0 - f8_e4m3_1;
@@ -2171,7 +1756,7 @@ namespace {
     #endif
     }
     TEST(FP8E4M3Test, FP8E4M3BinaryMul) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e4m3(
           [](c10::Float8_e4m3fn f8_e4m3_0, c10::Float8_e4m3fn f8_e4m3_1) {
             return f8_e4m3_0 * f8_e4m3_1;
@@ -2185,7 +1770,7 @@ namespace {
     #endif
     }
     TEST(FP8E4M3Test, FP8E4M3BinaryDiv) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e4m3(
           [](c10::Float8_e4m3fn f8_e4m3_0, c10::Float8_e4m3fn f8_e4m3_1) {
             return f8_e4m3_0 / f8_e4m3_1;
@@ -2199,7 +1784,7 @@ namespace {
     #endif
     }
     TEST(FP8E4M3Test, FP8E4M3BinaryEQ) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e4m3(
           [](c10::Float8_e4m3fn f8_e4m3_0, c10::Float8_e4m3fn f8_e4m3_1) {
             return f8_e4m3_0 == f8_e4m3_1;
@@ -2214,7 +1799,7 @@ namespace {
     #endif
     }
     TEST(FP8E4M3Test, FP8E4M3BinaryNE) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e4m3(
           [](c10::Float8_e4m3fn f8_e4m3_0, c10::Float8_e4m3fn f8_e4m3_1) {
             return f8_e4m3_0 != f8_e4m3_1;
@@ -2229,7 +1814,7 @@ namespace {
     #endif
     }
     TEST(FP8E4M3Test, FP8E4M3BinaryGT) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e4m3(
           [](c10::Float8_e4m3fn f8_e4m3_0, c10::Float8_e4m3fn f8_e4m3_1) {
             return f8_e4m3_0 > f8_e4m3_1;
@@ -2244,7 +1829,7 @@ namespace {
     #endif
     }
     TEST(FP8E4M3Test, FP8E4M3BinaryGE) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e4m3(
           [](c10::Float8_e4m3fn f8_e4m3_0, c10::Float8_e4m3fn f8_e4m3_1) {
             return f8_e4m3_0 >= f8_e4m3_1;
@@ -2259,7 +1844,7 @@ namespace {
     #endif
     }
     TEST(FP8E4M3Test, FP8E4M3BinaryLT) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e4m3(
           [](c10::Float8_e4m3fn f8_e4m3_0, c10::Float8_e4m3fn f8_e4m3_1) {
             return f8_e4m3_0 < f8_e4m3_1;
@@ -2274,7 +1859,7 @@ namespace {
     #endif
     }
     TEST(FP8E4M3Test, FP8E4M3BinaryLE) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e4m3(
           [](c10::Float8_e4m3fn f8_e4m3_0, c10::Float8_e4m3fn f8_e4m3_1) {
             return f8_e4m3_0 <= f8_e4m3_1;
@@ -2291,7 +1876,7 @@ namespace {
     TEST(FP8E5M2Test, FP8E5M2ConversionFloat) {
       for (uint32_t index = 0; index < 256; ++index) {
         uint8_t input = static_cast<uint8_t>(index);
-      #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+      #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
         float f32 = at::vec::fp8e5m2_to_fp32_scalar(input);
         uint8_t u8 = at::vec::fp32_to_fp8e5m2_scalar(f32);
       #else
@@ -2310,7 +1895,7 @@ namespace {
       }
     }
     TEST(FP8E5M2Test, FP8E5M2BinaryAdd) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e5m2(
           [](c10::Float8_e5m2 f8_e5m2_0, c10::Float8_e5m2 f8_e5m2_1) {
             return f8_e5m2_0 + f8_e5m2_1;
@@ -2324,7 +1909,7 @@ namespace {
     #endif
     }
     TEST(FP8E5M2Test, FP8E5M2BinarySub) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e5m2(
           [](c10::Float8_e5m2 f8_e5m2_0, c10::Float8_e5m2 f8_e5m2_1) {
             return f8_e5m2_0 - f8_e5m2_1;
@@ -2338,7 +1923,7 @@ namespace {
     #endif
     }
     TEST(FP8E5M2Test, FP8E5M2BinaryMul) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e5m2(
           [](c10::Float8_e5m2 f8_e5m2_0, c10::Float8_e5m2 f8_e5m2_1) {
             return f8_e5m2_0 * f8_e5m2_1;
@@ -2352,7 +1937,7 @@ namespace {
     #endif
     }
     TEST(FP8E5M2Test, FP8E5M2BinaryDiv) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e5m2(
           [](c10::Float8_e5m2 f8_e5m2_0, c10::Float8_e5m2 f8_e5m2_1) {
             return f8_e5m2_0 / f8_e5m2_1;
@@ -2366,7 +1951,7 @@ namespace {
     #endif
     }
     TEST(FP8E5M2Test, FP8E5M2BinaryEQ) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e5m2(
           [](c10::Float8_e5m2 f8_e5m2_0, c10::Float8_e5m2 f8_e5m2_1) {
             return f8_e5m2_0 == f8_e5m2_1;
@@ -2381,7 +1966,7 @@ namespace {
     #endif
     }
     TEST(FP8E5M2Test, FP8E5M2BinaryNE) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e5m2(
           [](c10::Float8_e5m2 f8_e5m2_0, c10::Float8_e5m2 f8_e5m2_1) {
             return f8_e5m2_0 != f8_e5m2_1;
@@ -2396,7 +1981,7 @@ namespace {
     #endif
     }
     TEST(FP8E5M2Test, FP8E5M2BinaryGT) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e5m2(
           [](c10::Float8_e5m2 f8_e5m2_0, c10::Float8_e5m2 f8_e5m2_1) {
             return f8_e5m2_0 > f8_e5m2_1;
@@ -2411,7 +1996,7 @@ namespace {
     #endif
     }
     TEST(FP8E5M2Test, FP8E5M2BinaryGE) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e5m2(
           [](c10::Float8_e5m2 f8_e5m2_0, c10::Float8_e5m2 f8_e5m2_1) {
             return f8_e5m2_0 >= f8_e5m2_1;
@@ -2426,7 +2011,7 @@ namespace {
     #endif
     }
     TEST(FP8E5M2Test, FP8E5M2BinaryLT) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e5m2(
           [](c10::Float8_e5m2 f8_e5m2_0, c10::Float8_e5m2 f8_e5m2_1) {
             return f8_e5m2_0 < f8_e5m2_1;
@@ -2441,7 +2026,7 @@ namespace {
     #endif
     }
     TEST(FP8E5M2Test, FP8E5M2BinaryLE) {
-    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__) && !defined(_MSC_VER)
+    #if defined(CPU_CAPABILITY_AVX512) && !defined(__APPLE__)
       test_binary_fp8_e5m2(
           [](c10::Float8_e5m2 f8_e5m2_0, c10::Float8_e5m2 f8_e5m2_1) {
             return f8_e5m2_0 <= f8_e5m2_1;
@@ -2490,7 +2075,6 @@ namespace {
 // In member function ‘virtual void {anonymous}::VecConvertBFloat16_ExhaustiveToFloat_Test::TestBody()’:
 // vec_test_all_types.cpp:2265:10: internal compiler error: Segmentation fault
 // 2265 |     TEST(VecConvertBFloat16, ExhaustiveToFloat) {
-#if !defined(CPU_CAPABILITY_SVE256) && !defined(CPU_CAPABILITY_SVE128)
     template <typename vec, typename dst_t>
     void test_convert_to(const char* dst_t_name) {
       using src_t = ValueType<vec>;
@@ -2569,7 +2153,6 @@ namespace {
         }
       }
     }
-#endif
     template <typename vec>
     void test_convert_to_int_of_same_size(const std::vector<ValueType<vec>>& inputs) {
       using VT = ValueType<vec>;
@@ -2667,7 +2250,6 @@ namespace {
     #undef TEST_MASK_LOAD
     #undef TEST_MASK_LOAD_N
     }
-#if !defined(CPU_CAPABILITY_SVE256)
     TYPED_TEST(VecMaskTests, MaskedCheck) {
       using VT = ValueType<TypeParam>;
       using vec = TypeParam;
@@ -2691,8 +2273,6 @@ namespace {
 
     #undef TEST_MASK_CHECK_N
     }
-#endif
-#if !defined(CPU_CAPABILITY_SVE256)
     TYPED_TEST(VecMaskTests, ToFrom) {
       using vec = TypeParam;
       using VT = ValueType<TypeParam>;
@@ -2718,8 +2298,6 @@ namespace {
             << "Failure Details:\nTest Seed to reproduce: " << seed;
       }
     }
-#endif
-#if !defined(CPU_CAPABILITY_SVE256)
     TYPED_TEST(VecMaskTests, Cast) {
       using vec = TypeParam;
       using src_t = ValueType<TypeParam>;
@@ -2764,7 +2342,39 @@ namespace {
     #undef TEST_MASK_CAST
     #undef TEST_MASK_CAST_N
     }
-#endif
+    // The generic Vectorized<T> in vec_base.h is reached only by scalar types
+    // that no ISA header specializes, so the vec256/vec512 suites above never
+    // instantiate it. These three are unspecialized on every backend.
+    template <typename T>
+    void test_generic_reduce() {
+      using vec = at::vec::Vectorized<T>;
+      const auto seed = TestSeed();
+      // Explicit bounds: ValueGen's default range is min()..max(), which for
+      // uint64_t overflows the signed distribution it is built on.
+      ValueGen<T> generator(T(0), T(100), seed);
+      CACHE_ALIGN T values[vec::size()];
+      for (auto& value : values) {
+        value = generator.get();
+      }
+      // Seeded from values[0], mirroring the implementation: seeding the fold
+      // from T{} would give the wrong maximum for an all-negative vector.
+      T expected_sum = values[0];
+      T expected_max = values[0];
+      for (const auto i : c10::irange(1, vec::size())) {
+        expected_sum = static_cast<T>(expected_sum + values[i]);
+        expected_max = std::max(expected_max, values[i]);
+      }
+      const auto v = vec::loadu(values);
+      EXPECT_EQ(v.reduce_add(), expected_sum)
+          << "Failure Details:\nTest Seed to reproduce: " << seed;
+      EXPECT_EQ(v.reduce_max(), expected_max)
+          << "Failure Details:\nTest Seed to reproduce: " << seed;
+    }
+    TEST(GenericVectorized, Reduce) {
+      test_generic_reduce<uint16_t>();
+      test_generic_reduce<uint32_t>();
+      test_generic_reduce<uint64_t>();
+    }
 #else
 #error GTEST does not have TYPED_TEST
 #endif

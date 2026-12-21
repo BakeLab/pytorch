@@ -1,6 +1,5 @@
 #include <torch/nativert/executor/memory/LayoutPlanner.h>
 
-#include <c10/util/Enumerate.h>
 
 #include <torch/nativert/executor/ExecutionPlanner.h>
 #include <torch/nativert/executor/memory/AliasAnalyzer.h>
@@ -37,7 +36,7 @@ LayoutPlanner::LayoutPlanner(
 
   const auto& tensor_meta = graph.tensorValuesMeta();
 
-  for (auto&& [i, node] : at::enumerate(graph.nodes())) {
+  for (auto&& [i, node] : std::views::enumerate(graph.nodes())) {
     // only manage out variant values
     if (const auto schemaIt = kernelSchemas.find(std::string(node.target()));
         schemaIt == kernelSchemas.end() ||
@@ -182,30 +181,24 @@ const std::vector<ValueId>& LayoutPlanner::get_unplanned_values() const {
 }
 
 void LayoutPlanner::start_worker_if_not_started() {
-  c10::call_once(worker_once_flag_, [&]() {
+  std::call_once(worker_once_flag_, [&]() {
     // make sure plan is populated by the time this
     // returns for the first time :P
     create_plan();
-    worker_ =
-        std::thread([this]() { run_periodic([this] { create_plan(); }); });
+    worker_ = std::jthread([this](std::stop_token st) {
+      run_periodic(st, [this] { create_plan(); });
+    });
   });
 }
 
-LayoutPlanner::~LayoutPlanner() {
-  {
-    std::unique_lock<std::mutex> l(mutex_);
-    stopped_ = true;
-  }
-  cv_.notify_one();
-  if (worker_.joinable()) {
-    worker_.join();
-  }
-}
 
-void LayoutPlanner::run_periodic(const std::function<void()>& f) {
+void LayoutPlanner::run_periodic(
+    std::stop_token st,
+    const std::function<void()>& f) {
   std::unique_lock<std::mutex> l(mutex_);
-  while (!cv_.wait_for(
-      l, settings_.planningInterval(), [&]() { return stopped_; })) {
+  while (!cv_.wait_for(l, st, settings_.planningInterval(), [&st]() {
+    return st.stop_requested();
+  })) {
     f();
   }
 }

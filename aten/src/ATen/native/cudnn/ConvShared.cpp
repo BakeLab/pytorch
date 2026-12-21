@@ -1,8 +1,6 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/Context.h>
-#include <ATen/TensorGeometry.h>
 #include <ATen/TensorUtils.h>
-#include <ATen/core/Tensor.h>
 #include <ATen/cuda/CUDAConfig.h>
 #include <ATen/cuda/EmptyTensor.h>
 #include <ATen/native/ConvUtils.h>
@@ -11,10 +9,6 @@
 
 #include <ATen/native/cudnn/ConvShared.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/cudnn_convolution_add_relu_native.h>
 #include <ATen/ops/cudnn_convolution_native.h>
 #include <ATen/ops/cudnn_convolution_relu_native.h>
@@ -23,7 +17,6 @@
 #include <ATen/ops/empty_like.h>
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/zeros_like.h>
-#endif
 
 // NOTE [cuDNN API version]
 //

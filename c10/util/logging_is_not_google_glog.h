@@ -1,7 +1,6 @@
 #ifndef C10_UTIL_LOGGING_IS_NOT_GOOGLE_GLOG_H_
 #define C10_UTIL_LOGGING_IS_NOT_GOOGLE_GLOG_H_
 
-#include <chrono>
 #include <climits>
 #include <ctime>
 #include <iomanip>
@@ -10,10 +9,12 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <c10/util/Flags.h>
 #include <c10/util/logging_common.h>
+#include <source_location>
 
 const char CAFFE2_SEVERITY_PREFIX[] = "FEWIV";
 
@@ -35,9 +36,7 @@ T& CheckNotNullCommon(
     T& t,
     bool fatal) {
   if (t == nullptr) {
-    MessageLogger(
-        SourceLocation::current(file, nullptr, line), GLOG_FATAL, fatal)
-            .stream()
+    MessageLogger(nullptr, file, line, GLOG_FATAL, fatal).stream()
         << "Check failed: '" << names << "' must be non NULL. ";
   }
   return t;
@@ -73,19 +72,19 @@ static_assert(
 // should not generate anything in optimized code.
 #define LOG(n)                                                            \
   if (::c10::GLOG_##n >= CAFFE2_LOG_THRESHOLD)                            \
-  ::c10::MessageLogger(::c10::SourceLocation::current(), ::c10::GLOG_##n) \
+  ::c10::MessageLogger(std::source_location::current(), ::c10::GLOG_##n) \
       .stream()
 #define VLOG(n)                   \
   if (-n >= CAFFE2_LOG_THRESHOLD) \
-  ::c10::MessageLogger(::c10::SourceLocation::current(), -n).stream()
+  ::c10::MessageLogger(std::source_location::current(), -n).stream()
 
 #define LOG_IF(n, condition)                                              \
   if (::c10::GLOG_##n >= CAFFE2_LOG_THRESHOLD && (condition))             \
-  ::c10::MessageLogger(::c10::SourceLocation::current(), ::c10::GLOG_##n) \
+  ::c10::MessageLogger(std::source_location::current(), ::c10::GLOG_##n) \
       .stream()
 #define VLOG_IF(n, condition)                    \
   if (-n >= CAFFE2_LOG_THRESHOLD && (condition)) \
-  ::c10::MessageLogger(::c10::SourceLocation::current(), -n).stream()
+  ::c10::MessageLogger(std::source_location::current(), -n).stream()
 
 #define VLOG_IS_ON(verboselevel) (CAFFE2_LOG_THRESHOLD <= -(verboselevel))
 
@@ -93,15 +92,13 @@ static_assert(
 // warning/error handlers implemented as functions, not macros)
 #define LOG_AT_FILE_LINE(n, file, line)                                     \
   if (::c10::GLOG_##n >= CAFFE2_LOG_THRESHOLD)                              \
-  ::c10::MessageLogger(                                                     \
-      ::c10::SourceLocation::current(file, nullptr, line), ::c10::GLOG_##n) \
-      .stream()
+  ::c10::MessageLogger(nullptr, file, line, ::c10::GLOG_##n).stream()
 // Log only if condition is met.  Otherwise evaluates to void.
 #define FATAL_IF(condition)                                        \
   condition ? (void)0                                              \
             : ::c10::LoggerVoidify() &                             \
           ::c10::MessageLogger(                                    \
-              ::c10::SourceLocation::current(), ::c10::GLOG_FATAL) \
+              std::source_location::current(), ::c10::GLOG_FATAL) \
               .stream()
 
 // Check for a given boolean condition.
@@ -121,7 +118,7 @@ static_assert(
   true ? (void)0                                                 \
        : ::c10::LoggerVoidify() &                                \
           ::c10::MessageLogger(                                  \
-              ::c10::SourceLocation::current(), ::c10::GLOG_##n) \
+              std::source_location::current(), ::c10::GLOG_##n) \
               .stream()
 #endif // NDEBUG
 
@@ -129,6 +126,7 @@ static_assert(
 // These are adapted from glog to support a limited set of logging capability
 // for STL objects.
 
+// NOLINTBEGIN(bugprone-std-namespace-modification)
 namespace std {
 // Forward declare these two, and define them after all the container streams
 // operators so that we can recurse from pair -> container -> container -> pair
@@ -136,12 +134,17 @@ namespace std {
 template <class First, class Second>
 std::ostream& operator<<(std::ostream& out, const std::pair<First, Second>& p);
 } // namespace std
+// NOLINTEND(bugprone-std-namespace-modification)
 
 namespace c10 {
 template <class Iter>
 void PrintSequence(std::ostream& ss, Iter begin, Iter end);
 } // namespace c10
 
+// Adding operator<< for std types is what [namespace.std]/1 forbids, and ADL
+// is exactly why they are here: LOG(INFO) << some_vector from outside c10
+// finds them only in namespace std.
+// NOLINTBEGIN(bugprone-std-namespace-modification)
 namespace std {
 #define INSTANTIATE_FOR_CONTAINER(container)               \
   template <class... Types>                                \
@@ -170,6 +173,7 @@ inline std::ostream& operator<<(
   out << "(null)";
   return out;
 }
+// NOLINTEND(bugprone-std-namespace-modification)
 } // namespace std
 
 namespace c10 {

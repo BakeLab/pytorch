@@ -1,11 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <ATen/cuda/CUDABlasHandle.h>
 #include <ATen/cuda/CUDAContext.h>
+#include <ATen/cuda/CUDABlasWorkspace.h>
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/util/ScopeExit.h>
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <vector>
 

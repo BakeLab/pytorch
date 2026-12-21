@@ -1,12 +1,7 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/Context.h>
 #include <ATen/core/Tensor.h>
-#include <ATen/native/ConvUtils.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_like.h>
 #include <ATen/ops/empty_native.h>
@@ -19,10 +14,10 @@
 #include <ATen/ops/sum.h>
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/zeros_like.h>
-#endif
 
 // TODO: Remove the condition on AT_ROCM_ENABLED entirely,
 // don't build this file as part of CPU build.
+#include <ATen/native/ConvUtils.h>
 #include <ATen/cuda/CUDAConfig.h>
 
 #if !AT_ROCM_ENABLED()
@@ -1847,13 +1842,6 @@ void raw_miopen_convolution_add_relu_out(
       at::native::reshape_bias(input.dim(), bias).add(z, alpha);
   output.add_(alpha_mul_z_add_bias);
   output.relu_();
-}
-
-static at::Tensor self_or_new_memory_format(at::Tensor& self, at::MemoryFormat memory_format) {
-  if (self.is_contiguous(memory_format)) {
-    return self;
-  }
-  return at::empty_like(self, self.options(), memory_format);
 }
 
 Tensor miopen_convolution_add_relu(

@@ -1,6 +1,6 @@
 #include <c10/util/irange.h>
 #include <torch/csrc/jit/frontend/source_range.h>
-#include <torch/csrc/jit/serialization/source_range_serialization.h>
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <regex>
@@ -73,7 +73,7 @@ size_t StringCordView::find_regex(const std::string& tok, size_t start) const {
 
 StringCordView StringCordView::substr(size_t start, size_t size) const {
   std::vector<std::string_view> pieces;
-  std::vector<std::shared_ptr<std::string>> ownerships;
+  auto ownerships = owned_strings_;
   if (start >= this->size()) {
     // out of bounds
     return StringCordView();
@@ -104,10 +104,6 @@ StringCordView StringCordView::substr(size_t start, size_t size) const {
   }
 
   // share ownership
-  std::copy(
-      owned_strings_.begin(),
-      owned_strings_.end(),
-      std::back_inserter(ownerships));
 
   return StringCordView(std::move(pieces), std::move(ownerships));
 }
@@ -116,18 +112,18 @@ bool StringCordView::operator==(const std::string& rhs) const {
   if (size() != rhs.size()) {
     return false;
   }
-  auto res = std::mismatch(begin(), end(), rhs.begin(), rhs.end());
+  auto res = std::ranges::mismatch(*this, rhs);
   // both need to exhaust
-  return res.first == end() && res.second == rhs.end();
+  return res.in1 == end() && res.in2 == rhs.end();
 }
 
 bool StringCordView::operator==(const StringCordView& rhs) const {
   if (size() != rhs.size()) {
     return false;
   }
-  auto res = std::mismatch(begin(), end(), rhs.begin(), rhs.end());
+  auto res = std::ranges::mismatch(*this, rhs);
   // both need to exhaust
-  return res.first == end() && res.second == rhs.end();
+  return res.in1 == end() && res.in2 == rhs.end();
 }
 
 StringCordView::Iterator StringCordView::iter_for_pos(size_t pos) const {
@@ -163,9 +159,8 @@ StringCordView::IteratorImpl& StringCordView::IteratorImpl::operator+=(
     *this = str_->end_impl();
     return *this;
   }
-  auto upper = std::upper_bound(
-      str_->accumulated_sizes_.begin(),
-      str_->accumulated_sizes_.end(),
+  auto upper = std::ranges::upper_bound(
+      str_->accumulated_sizes_,
       target_abs_pos);
   if (upper == str_->accumulated_sizes_.end()) {
     *this = str_->end_impl();
@@ -184,63 +179,8 @@ StringCordView::IteratorImpl& StringCordView::IteratorImpl::operator+=(
   return *this;
 }
 
-size_t SourceRangeHasher::operator()(const torch::jit::SourceRange& key) const {
-  return (
-      std::hash<const void*>()(key.source().get()) ^
-      std::hash<size_t>()(key.start()) ^ std::hash<size_t>()(key.end()));
-}
-
-std::optional<SourceRange> Source::findSourceRangeThatGenerated(
-    const SourceRange& range) {
-  if (!gen_ranges_) {
-    return std::nullopt;
-  }
-  return gen_ranges_->findSourceRangeThatGenerated(range);
-}
-
 void SourceRange::highlight(std::ostream& out) const {
-  // Retrieve original SourceRange, if present.
-  if (auto orig_source_range = findSourceRangeThatGenerated()) {
-    orig_source_range->highlight(out);
-    out << "Serialized ";
-  }
   print_with_context(out, CONTEXT, true, "");
-}
-
-void format_stack_trace(
-    std::ostream& out,
-    const std::vector<StackEntry>& entries) {
-  bool has_orig_ranges = false;
-  std::vector<SourceRange> orig_ranges;
-  // gather original ranges. if we have a situation where we do not have orig
-  // ranges for some frames, we still want to report them for the frames we do
-  // have,
-  //  so substitute the current range for that frame
-  for (const StackEntry& entry : entries) {
-    if (auto orig_source_range = entry.range.findSourceRangeThatGenerated()) {
-      orig_ranges.emplace_back(std::move(orig_source_range.value()));
-      has_orig_ranges = true;
-    } else {
-      orig_ranges.emplace_back(entry.range);
-    }
-  }
-  out << "Traceback of TorchScript";
-  if (has_orig_ranges) {
-    out << ", serialized code";
-  }
-  out << " (most recent call last):\n";
-  for (const StackEntry& entry : entries) {
-    entry.range.print_with_context(
-        out, SourceRange::CONTEXT, true, entry.filename);
-  }
-  if (has_orig_ranges) {
-    out << "\nTraceback of TorchScript, original code (most recent call last):\n";
-    auto it = entries.begin();
-    for (const SourceRange& range : orig_ranges) {
-      range.print_with_context(
-          out, SourceRange::CONTEXT, true, (*it++).filename);
-    }
-  }
 }
 
 void SourceRange::print_with_context(

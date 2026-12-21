@@ -11,11 +11,8 @@ static inline void barf(const char *fmt, ...) {
   TORCH_CHECK(false, msg);
 }
 
-#if defined(_MSC_VER) && _MSC_VER <= 1900
-#define __func__ __FUNCTION__
-#endif
 
-#if defined(__GNUC__) || defined(__ICL) || defined(__clang__)
+#if defined(__GNUC__)
 #define AT_EXPECT(x, y) (__builtin_expect((x),(y)))
 #else
 #define AT_EXPECT(x, y) (x)
@@ -41,7 +38,7 @@ static inline void barf(const char *fmt, ...) {
   }
 
 #define ASSERT_THROWSM(fn, message)     \
-  TRY_CATCH_ELSE(fn, ASSERT(std::string(e.what()).find(message) != std::string::npos), ASSERT(false))
+  TRY_CATCH_ELSE(fn, ASSERT(std::string(e.what()).contains(message)), ASSERT(false))
 
 #define ASSERT_THROWS(fn)  \
   ASSERT_THROWSM(fn, "");

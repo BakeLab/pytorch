@@ -14,7 +14,7 @@
 #include <ATen/native/cpu/LogAddExp.h>
 #include <ATen/native/cpu/Loops.h>
 #include <c10/macros/Macros.h>
-#include <c10/util/TypeSafeSignMath.h>
+#include <torch/headeronly/util/TypeSafeSignMath.h>
 #include <c10/util/generic_math.h>
 
 namespace at::native {
@@ -80,7 +80,6 @@ void atan2_kernel(TensorIteratorBase& iter) {
       });
 }
 
-#if !defined(C10_MOBILE)
 #define _AT_DISPATCH_INTEGRAL_TYPES_V2(TYPE, NAME, ...)  \
   AT_DISPATCH_V2(                                        \
       TYPE,                                              \
@@ -109,19 +108,6 @@ void atan2_kernel(TensorIteratorBase& iter) {
 #define _AT_DISPATCH_MUL_TYPES(TYPE, NAME, ...) \
   AT_DISPATCH_V2(TYPE, NAME, AT_WRAP(__VA_ARGS__),       \
       kHalf, kBFloat16, AT_EXPAND(AT_FLOAT8_TYPES), AT_EXPAND(AT_ALL_TYPES_AND_COMPLEX), AT_EXPAND(AT_BAREBONES_UNSIGNED_TYPES))
-#else
-#define _AT_DISPATCH_INTEGRAL_TYPES_V2(TYPE, NAME, ...)  \
-  AT_DISPATCH_INTEGRAL_TYPES(TYPE, NAME, __VA_ARGS__)
-#define _AT_DISPATCH_ALL_TYPES_AND_BOOL(TYPE, NAME, ...) \
-  AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND4(                \
-      kComplexHalf, kHalf, kBool, kBFloat16, TYPE, NAME, __VA_ARGS__)
-#define _AT_DISPATCH_ALL_TYPES_NO_BOOL(TYPE, NAME, ...) \
-  AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND3(               \
-      kComplexHalf, kHalf, kBFloat16, TYPE, NAME, __VA_ARGS__)
-#define _AT_DISPATCH_MUL_TYPES(TYPE, NAME, ...) \
-  AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND2(       \
-      kHalf, kBFloat16, TYPE, NAME, __VA_ARGS__)
-#endif
 
 void mul_kernel(TensorIteratorBase& iter) {
   auto dtype = iter.common_dtype();
@@ -271,7 +257,7 @@ inline Vectorized<scalar_t> div_floor_floating_vec(
   return floordiv;
 }
 
-#if defined(CPU_CAPABILITY_SVE256) && defined(__ARM_FEATURE_BF16)
+#if defined(__ARM_FEATURE_BF16)
 
 // Since sve lacks sufficient bf16 intrinsics, do the calculations in f32 to
 // avoid rounding errors. This should not cause performance issues as
@@ -891,7 +877,7 @@ void sigmoid_backward_kernel(TensorIteratorBase& iter) {
       cpu_kernel_vec(
           iter,
           [=](scalar_t a, scalar_t b) -> scalar_t {
-            return a * std::conj((scalar_t(1) - b) * b);
+            return a * ::conj((scalar_t(1) - b) * b);
           },
           [=](Vectorized<scalar_t> a, Vectorized<scalar_t> b) {
             return a * ((one_vec - b) * b).conj();
@@ -986,7 +972,7 @@ void tanh_backward_kernel(TensorIteratorBase& iter) {
       cpu_kernel_vec(
           iter,
           [=](scalar_t a, scalar_t b) -> scalar_t {
-            return a * std::conj(scalar_t{1} - b * b);
+            return a * ::conj(scalar_t{1} - b * b);
           },
           [=](Vectorized<scalar_t> a, Vectorized<scalar_t> b) {
             return a * (one_vec - b * b).conj();
@@ -1293,34 +1279,107 @@ void copysign_kernel(TensorIteratorBase& iter) {
       });
 }
 
+// x * log(y) is already NaN for a NaN y, so the zero blend must not override
+// that; y == y is a cheaper NaN test here than negating isnan().
+template <typename scalar_t>
+inline Vectorized<scalar_t> mul_log_vec(
+    const Vectorized<scalar_t>& x,
+    const Vectorized<scalar_t>& y,
+    const Vectorized<scalar_t>& log_y) {
+  const Vectorized<scalar_t> zero(0);
+  return Vectorized<scalar_t>::blendv(x * log_y, zero, (x == zero) & (y == y));
+}
+
 void xlogy_kernel(TensorIteratorBase& iter) {
-  AT_DISPATCH_FLOATING_TYPES_AND2(
-      kBFloat16, kHalf, iter.common_dtype(), "xlogy_cpu", [&]() {
-        cpu_kernel(iter, [](scalar_t x, scalar_t y) -> scalar_t {
-          if (at::_isnan(y)) {
-            return NAN;
-          }
-          if (x == 0) {
-            return 0;
-          }
-          return x * std::log(y);
-        });
-      });
+  const auto dtype = iter.common_dtype();
+  if (at::isReducedFloatingType(dtype)) {
+    AT_DISPATCH_REDUCED_FLOATING_TYPES(dtype, "xlogy_cpu", [&]() {
+      cpu_kernel_vec(
+          iter,
+          [](scalar_t x, scalar_t y) -> scalar_t {
+            float y0 = float(y);
+            if (at::_isnan(y0)) {
+              return NAN;
+            }
+            float x0 = float(x);
+            if (x0 == 0) {
+              return 0;
+            }
+            return x0 * std::log(y0);
+          },
+          [](Vectorized<scalar_t> x, Vectorized<scalar_t> y) {
+            // Unpack once so the whole body runs in float, avoiding per-op round-trips.
+            auto [x0, x1] = convert_to_float<scalar_t>(x);
+            auto [y0, y1] = convert_to_float<scalar_t>(y);
+            return convert_from_float<scalar_t>(
+                mul_log_vec(x0, y0, y0.log()),
+                mul_log_vec(x1, y1, y1.log()));
+          });
+    });
+  } else {
+    AT_DISPATCH_FLOATING_TYPES(dtype, "xlogy_cpu", [&]() {
+      cpu_kernel_vec(
+          iter,
+          [](scalar_t x, scalar_t y) -> scalar_t {
+            if (at::_isnan(y)) {
+              return NAN;
+            }
+            if (x == 0) {
+              return 0;
+            }
+            return x * std::log(y);
+          },
+          [](Vectorized<scalar_t> x, Vectorized<scalar_t> y) {
+            return mul_log_vec(x, y, y.log());
+          });
+    });
+  }
 }
 
 void xlog1py_kernel(TensorIteratorBase& iter) {
-  AT_DISPATCH_FLOATING_TYPES_AND2(
-      kBFloat16, kHalf, iter.common_dtype(), "xlog1py_cpu", [&]() {
-        cpu_kernel(iter, [](scalar_t x, scalar_t y) -> scalar_t {
-          if (at::_isnan(y)) {
-            return NAN;
-          }
-          if (x == 0) {
-            return 0;
-          }
-          return x * std::log1p(y);
-        });
-      });
+  const auto dtype = iter.common_dtype();
+  if (at::isReducedFloatingType(dtype)) {
+    AT_DISPATCH_REDUCED_FLOATING_TYPES(dtype, "xlog1py_cpu", [&]() {
+      cpu_kernel_vec(
+          iter,
+          [](scalar_t x, scalar_t y) -> scalar_t {
+            float y0 = float(y);
+            if (at::_isnan(y0)) {
+              return NAN;
+            }
+            float x0 = float(x);
+            if (x0 == 0) {
+              return 0;
+            }
+            return x0 * std::log1p(y0);
+          },
+          [](Vectorized<scalar_t> x, Vectorized<scalar_t> y) {
+            // Unpack once so the whole body runs in float, avoiding per-op round-trips.
+            auto [x0, x1] = convert_to_float<scalar_t>(x);
+            auto [y0, y1] = convert_to_float<scalar_t>(y);
+            return convert_from_float<scalar_t>(
+                mul_log_vec(x0, y0, y0.log1p()),
+                mul_log_vec(x1, y1, y1.log1p()));
+          });
+    });
+  } else {
+    AT_DISPATCH_FLOATING_TYPES(dtype, "xlog1py_cpu", [&]() {
+      cpu_kernel_vec(
+          iter,
+          [](scalar_t x, scalar_t y) -> scalar_t {
+            if (at::_isnan(y)) {
+              return NAN;
+            }
+            if (x == 0) {
+              return 0;
+            }
+            return x * std::log1p(y);
+          },
+          [](Vectorized<scalar_t> x, Vectorized<scalar_t> y) {
+            return mul_log_vec(x, y, y.log1p());
+          });
+    });
+  }
 }
 
 void zeta_kernel(TensorIteratorBase& iter) {

@@ -1,23 +1,20 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/core/Tensor.h>
+#include <ATen/cuda/ApplyGridUtils.cuh>
+#include <ATen/cuda/detail/IndexUtils.cuh>
+#include <ATen/cuda/detail/TensorInfo.cuh>
 #include <ATen/AccumulateType.h>
 #include <ATen/Dispatch.h>
 #include <ATen/TensorUtils.h>
 #include <ATen/cuda/CUDAContext.h>
-#include <ATen/cuda/CUDAApplyUtils.cuh>
 #include <c10/macros/Macros.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_like.h>
 #include <ATen/ops/_thnn_fused_lstm_cell_native.h>
 #include <ATen/ops/_thnn_fused_lstm_cell_backward_impl_native.h>
 #include <ATen/ops/_thnn_fused_gru_cell_native.h>
 #include <ATen/ops/_thnn_fused_gru_cell_backward_native.h>
-#endif
 
 namespace at::native {
 
@@ -537,7 +534,7 @@ std::tuple<Tensor, Tensor, Tensor> _thnn_fused_lstm_cell_cuda(
   return std::make_tuple(std::move(hy), std::move(cy), std::move(workspace));
 }
 
-void checkLSTMBackwardSizes(const TensorArg& grad_hy, const TensorArg& grad_cy,
+static void checkLSTMBackwardSizes(const TensorArg& grad_hy, const TensorArg& grad_cy,
                             const TensorArg& cx, const TensorArg& cy,
                             const TensorArg& workspace) {
   CheckedFrom c = "fused_lstm_cell_backward";
@@ -622,7 +619,7 @@ std::tuple<Tensor, Tensor> _thnn_fused_gru_cell_cuda(
   return std::make_tuple(std::move(hy), std::move(workspace));
 }
 
-void checkGRUBackwardSizes(const TensorArg& grad_hy, const TensorArg& workspace) {
+static void checkGRUBackwardSizes(const TensorArg& grad_hy, const TensorArg& workspace) {
   CheckedFrom c = "fused_gru_cell_backward";
   checkDim(c, grad_hy, 2);
   checkSize(c, workspace, {grad_hy->size(0), grad_hy->size(1) * GRU_WORKSPACE_MULTIPLIER});

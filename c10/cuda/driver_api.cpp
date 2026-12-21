@@ -1,35 +1,15 @@
 #if !defined(USE_ROCM) && defined(PYTORCH_C10_DRIVER_API_SUPPORTED)
 #include <c10/cuda/driver_api.h>
+#include <cuda_runtime.h>
 #include <c10/util/Exception.h>
 #include <c10/util/Logging.h>
-#include <cuda_runtime.h>
 
-#ifdef _WIN32
-#include <c10/util/win32-headers.h>
-#include <fmt/os.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace c10::cuda {
 
 namespace {
 
-#ifdef _WIN32
-void* nvml_dlopen(const char* name) {
-  return LoadLibraryA(name);
-}
-
-void* nvml_dlsym(void* handle, const char* name) {
-  return reinterpret_cast<void*>(
-      GetProcAddress(static_cast<HMODULE>(handle), name));
-}
-
-std::string nvml_dlerror() {
-  auto err = static_cast<int>(GetLastError());
-  return fmt::windows_error(err, "WinError {}", err).what();
-}
-#else
 void* nvml_dlopen(const char* name) {
   return dlopen(name, RTLD_LAZY);
 }
@@ -41,7 +21,6 @@ void* nvml_dlsym(void* handle, const char* name) {
 const char* nvml_dlerror() {
   return dlerror();
 }
-#endif // _WIN32
 
 void* get_symbol(const char* name, int version);
 
@@ -83,23 +62,11 @@ void* get_symbol(const char* name, int version) {
   void* out = nullptr;
   cudaDriverEntryPointQueryResult qres{};
 
-  // CUDA 12.5+ supports version-based lookup
-#if defined(CUDA_VERSION) && (CUDA_VERSION >= 12050)
   if (auto st = cudaGetDriverEntryPointByVersion(
           name, &out, version, cudaEnableDefault, &qres);
       st == cudaSuccess && qres == cudaDriverEntryPointSuccess && out) {
     return out;
   }
-#endif
-
-  // As of CUDA 13, this API is deprecated.
-#if defined(CUDA_VERSION) && (CUDA_VERSION < 13000)
-  // This fallback to the old API to try getting the symbol again.
-  if (auto st = cudaGetDriverEntryPoint(name, &out, cudaEnableDefault, &qres);
-      st == cudaSuccess && qres == cudaDriverEntryPointSuccess && out) {
-    return out;
-  }
-#endif
 
   // If the symbol cannot be resolved, report and return nullptr;
   // the caller is responsible for checking the pointer.
@@ -110,11 +77,7 @@ void* get_symbol(const char* name, int version) {
 } // namespace
 
 void* DriverAPI::get_nvml_handle() {
-#ifdef _WIN32
-  static void* nvml_handle = nvml_dlopen("nvml.dll");
-#else
   static void* nvml_handle = nvml_dlopen("libnvidia-ml.so.1");
-#endif
   return nvml_handle;
 }
 

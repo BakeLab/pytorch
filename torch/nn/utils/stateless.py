@@ -1,7 +1,7 @@
 # mypy: allow-untyped-defs
 import contextlib
 from typing import Any
-from typing_extensions import deprecated
+from warnings import deprecated
 
 import torch
 from torch import Tensor
@@ -250,19 +250,6 @@ def _functional_call(
     strict: bool = False,
 ):
     # TODO allow kwargs such as unsafe and others for parametrization
-    if (
-        torch.jit.is_tracing()
-        or torch.jit.is_scripting()
-        or isinstance(
-            module,
-            (
-                torch.jit.RecursiveScriptModule,
-                torch.jit.ScriptModule,
-                torch.jit.ScriptFunction,
-            ),
-        )
-    ):
-        raise RuntimeError("The stateless API can't be used with Jitted modules")
     if isinstance(module, torch.nn.DataParallel):
         raise RuntimeError(
             "The stateless API can't be used with nn.DataParallel module"

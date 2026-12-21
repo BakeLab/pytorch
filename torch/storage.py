@@ -103,21 +103,6 @@ class _StorageBase:
         device2 = torch.device("cuda", device) if device else torch.device("cuda")
         return self.to(device=device2, non_blocking=non_blocking)
 
-    def hpu(self, device=None, non_blocking=False) -> _StorageBase | TypedStorage:
-        """Returns a copy of this object in HPU memory.
-
-        If this object is already in HPU memory and on the correct device, then
-        no copy is performed and the original object is returned.
-
-        Args:
-            device (int): The destination HPU id. Defaults to the current device.
-            non_blocking (bool): If ``True`` and the source is in pinned memory,
-                the copy will be asynchronous with respect to the host. Otherwise,
-                the argument has no effect.
-        """
-        device2 = torch.device("hpu", device) if device else torch.device("hpu")
-        return self.to(device=device2, non_blocking=non_blocking)
-
     def element_size(self) -> _int:
         raise NotImplementedError
 
@@ -130,15 +115,7 @@ class _StorageBase:
     def resizable(self) -> _bool:
         raise NotImplementedError
 
-    # Defined in torch/csrc/generic/StorageSharing.cpp
-    def _share_filename_cpu_(self, *args, **kwargs):
-        raise NotImplementedError
-
     def _share_fd_cpu_(self, *args, **kwargs):
-        raise NotImplementedError
-
-    @classmethod
-    def _new_using_filename_cpu(cls, size: _int) -> Self:
         raise NotImplementedError
 
     @classmethod
@@ -147,18 +124,6 @@ class _StorageBase:
 
     @classmethod
     def from_buffer(cls, *args, **kwargs) -> Self:
-        raise NotImplementedError
-
-    @classmethod
-    def _new_shared_filename_cpu(
-        cls,
-        manager,
-        obj,
-        size,
-        *,
-        device=None,
-        dtype=None,
-    ) -> Self:
         raise NotImplementedError
 
     @classmethod
@@ -171,9 +136,6 @@ class _StorageBase:
 
     @classmethod
     def _new_with_weak_ptr(cls, *args, **kwargs) -> Self:
-        raise NotImplementedError
-
-    def _shared_decref(self) -> _StorageBase | TypedStorage:
         raise NotImplementedError
 
     def _write_file(self, *args, **kwargs):
@@ -201,19 +163,12 @@ class _StorageBase:
     def _new_shared_cuda(cls, *args, **kwargs) -> Self:
         raise NotImplementedError
 
-    def _shared_incref(self, *args, **kwargs):
-        raise NotImplementedError
-
     @classmethod
     def _free_weak_ref(cls, *args, **kwargs):
         raise NotImplementedError
 
     @property
     def is_cuda(self):
-        raise NotImplementedError
-
-    @property
-    def is_hpu(self):
         raise NotImplementedError
 
     @classmethod
@@ -357,12 +312,8 @@ class _StorageBase:
         """Casts this storage to float8_e4m3fnuz type"""
         return self._to(torch.float8_e4m3fnuz)
 
-    def is_pinned(self, device: DeviceLikeType | None = None):
-        r"""Determine whether the CPU storage is already pinned on device.
-
-        Args:
-            device (str or torch.device): The device to pin memory on (default: ``None``).
-                This argument is discouraged and subject to deprecated.
+    def is_pinned(self):
+        r"""Determine whether the CPU storage is already pinned on the current accelerator.
 
         Returns:
             A boolean variable.
@@ -370,15 +321,11 @@ class _StorageBase:
         return (
             torch.tensor([], dtype=torch.uint8, device=self.device)
             .set_(cast(Storage, self))
-            .is_pinned(device)
+            .is_pinned()
         )
 
-    def pin_memory(self, device: DeviceLikeType | None = None):
+    def pin_memory(self):
         r"""Copy the CPU storage to pinned memory, if it's not already pinned.
-
-        Args:
-            device (str or torch.device): The device to pin memory on (default: ``None``).
-                This argument is discouraged and subject to deprecated.
 
         Returns:
             A pinned CPU storage.
@@ -389,18 +336,14 @@ class _StorageBase:
         pinned_tensor = (
             torch.tensor([], dtype=torch.uint8, device=self.device)
             .set_(cast(Storage, self))
-            .pin_memory(device)
+            .pin_memory()
         )
         return pinned_tensor.untyped_storage()
 
     def share_memory_(self):
         """See :meth:`torch.UntypedStorage.share_memory_`"""
-        from torch.multiprocessing import get_sharing_strategy
-
         if self.device.type not in ("cpu", "meta"):
             pass  # only CPU uses POSIX shared memory
-        elif get_sharing_strategy() == "file_system":
-            self._share_filename_cpu_()
         else:
             self._share_fd_cpu_()
         return self
@@ -408,13 +351,9 @@ class _StorageBase:
     @classmethod
     def _new_shared(cls, size, *, device="cpu"):
         """Create a new storage in shared memory with the same data type."""
-        from torch.multiprocessing import get_sharing_strategy
-
         device = torch.device(device)
         if device.type != "cpu":
             return cls(size, device=device)
-        elif get_sharing_strategy() == "file_system":
-            return cls._new_using_filename_cpu(size)
         else:
             return cls._new_using_fd_cpu(size)
 
@@ -480,10 +419,6 @@ class UntypedStorage(torch._C.StorageBase, _StorageBase):
         return self.device.type == "cuda"
 
     @property
-    def is_hpu(self):
-        return self.device.type == "hpu"
-
-    @property
     def filename(self) -> str | None:
         """Returns the file name associated with this storage.
 
@@ -530,10 +465,6 @@ class UntypedStorage(torch._C.StorageBase, _StorageBase):
     @_share_memory_lock_protected
     def _share_fd_cpu_(self, *args, **kwargs):
         return super()._share_fd_cpu_(*args, **kwargs)
-
-    @_share_memory_lock_protected
-    def _share_filename_cpu_(self, *args, **kwargs):
-        return super()._share_filename_cpu_(*args, **kwargs)
 
 
 def _load_from_bytes(b):
@@ -590,11 +521,6 @@ def _dtype_to_storage_type_map():
         torch.bfloat16: "BFloat16Storage",
         torch.cdouble: "ComplexDoubleStorage",
         torch.cfloat: "ComplexFloatStorage",
-        torch.qint8: "QInt8Storage",
-        torch.qint32: "QInt32Storage",
-        torch.quint8: "QUInt8Storage",
-        torch.quint4x2: "QUInt4x2Storage",
-        torch.quint2x4: "QUInt2x4Storage",
     }
 
 
@@ -602,31 +528,6 @@ def _dtype_to_storage_type_map():
 def _storage_type_to_dtype_map():
     dtype_map = {val: key for key, val in _dtype_to_storage_type_map().items()}
     return dtype_map
-
-
-def _get_storage_from_sequence(sequence, dtype, device):
-    if dtype in [
-        torch.quint8,
-        torch.quint4x2,
-        torch.quint2x4,
-        torch.qint32,
-        torch.qint8,
-    ]:
-        interpret_dtypes = {
-            torch.quint8: torch.uint8,
-            torch.quint4x2: torch.uint8,
-            torch.quint2x4: torch.uint8,
-            torch.qint32: torch.int32,
-            torch.qint8: torch.int8,
-        }
-        tmp_tensor = torch.tensor(
-            sequence, dtype=interpret_dtypes[dtype], device=device
-        )
-
-    else:
-        tmp_tensor = torch.tensor(sequence, dtype=dtype, device=device)
-
-    return tmp_tensor._typed_storage()._untyped_storage
 
 
 def _isint(x):
@@ -678,7 +579,7 @@ def _reset_warn_typed_storage_removal():
 
 def _get_device_from_module(module: str):
     last_part = module.rsplit(".", 1)[-1]
-    if last_part in ["cuda", torch._C._get_privateuse1_backend_name(), "hpu"]:
+    if last_part in ["cuda", torch._C._get_privateuse1_backend_name()]:
         return last_part
     else:
         return "cpu"
@@ -856,18 +757,6 @@ class TypedStorage:
             self.dtype = torch.get_default_dtype() if dtype is None else dtype
             device = torch.device("cpu" if device is None else device)
 
-            if self.dtype in [
-                torch.quint8,
-                torch.quint4x2,
-                torch.quint2x4,
-                torch.qint32,
-                torch.qint8,
-            ]:
-                if device.type == "cuda":
-                    raise RuntimeError(
-                        "Cannot create CUDA storage with quantized dtype"
-                    )
-
             if len(args) == 0:
                 self._untyped_storage = torch.UntypedStorage(device=device)
 
@@ -877,8 +766,10 @@ class TypedStorage:
                         int(args[0]) * self._element_size(), device=device
                     )
                 elif isinstance(args[0], collections.abc.Sequence):
-                    self._untyped_storage = _get_storage_from_sequence(
-                        args[0], self.dtype, device
+                    self._untyped_storage = (
+                        torch.tensor(args[0], dtype=self.dtype, device=device)
+                        ._typed_storage()
+                        ._untyped_storage
                     )
                 else:
                     raise TypeError(
@@ -893,11 +784,6 @@ class TypedStorage:
     def is_cuda(self):
         _warn_typed_storage_removal()
         return self._untyped_storage.device.type == "cuda"
-
-    @property
-    def is_hpu(self):
-        _warn_typed_storage_removal()
-        return self._untyped_storage.device.type == "hpu"
 
     def untyped(self):
         """Return the internal :class:`torch.UntypedStorage`."""
@@ -959,33 +845,9 @@ class TypedStorage:
             raise RuntimeError(f"can't index a {type(self)} with {type(idx)}")
         if torch.is_storage(value):
             raise RuntimeError(f"cannot set item with value type {type(value)}")
-        if self.dtype in [
-            torch.quint8,
-            torch.quint4x2,
-            torch.quint2x4,
-            torch.qint32,
-            torch.qint8,
-        ]:
-            interpret_dtypes = {
-                torch.quint8: torch.uint8,
-                torch.quint4x2: torch.uint8,
-                torch.quint2x4: torch.uint8,
-                torch.qint32: torch.int32,
-                torch.qint8: torch.int8,
-            }
-            tmp_dtype = interpret_dtypes[self.dtype]
-            tmp_tensor = torch.tensor(
-                [], dtype=tmp_dtype, device=self._untyped_storage.device
-            )
-            tmp_tensor.set_(
-                TypedStorage(
-                    wrap_storage=self._untyped_storage, dtype=tmp_dtype, _internal=True
-                )
-            )
-        else:
-            tmp_tensor = torch.tensor(
-                [], dtype=self.dtype, device=self._untyped_storage.device
-            ).set_(self)
+        tmp_tensor = torch.tensor(
+            [], dtype=self.dtype, device=self._untyped_storage.device
+        ).set_(self)
 
         tmp_tensor[idx] = value
 
@@ -1007,26 +869,6 @@ class TypedStorage:
             )
         elif not isinstance(idx, int):
             raise RuntimeError(f"can't index a {type(self)} with {type(idx)}")
-
-        if self.dtype in [
-            torch.quint8,
-            torch.quint4x2,
-            torch.quint2x4,
-            torch.qint32,
-            torch.qint8,
-        ]:
-            interpret_dtypes = {
-                torch.quint8: torch.uint8,
-                torch.quint4x2: torch.uint8,
-                torch.quint2x4: torch.uint8,
-                torch.qint32: torch.int32,
-                torch.qint8: torch.int8,
-            }
-            return TypedStorage(
-                wrap_storage=self._untyped_storage,
-                dtype=interpret_dtypes[self.dtype],
-                _internal=True,
-            )._getitem(idx)
 
         idx_wrapped = self._maybe_wrap_index(idx)
         from torch._subclasses.fake_tensor import unset_fake_temporarily
@@ -1072,44 +914,13 @@ class TypedStorage:
 
     def cuda(self, device=None, non_blocking=False) -> Self:
         _warn_typed_storage_removal()
-        if self.dtype in [
-            torch.quint8,
-            torch.quint4x2,
-            torch.quint2x4,
-            torch.qint32,
-            torch.qint8,
-        ]:
-            raise RuntimeError("Cannot create CUDA storage with quantized dtype")
         cuda_storage = self._untyped_storage.cuda(device, non_blocking)
         return self._new_wrapped_storage(cuda_storage)
-
-    def hpu(self, device=None, non_blocking=False) -> Self:
-        _warn_typed_storage_removal()
-        if self.dtype in [
-            torch.quint8,
-            torch.quint4x2,
-            torch.quint2x4,
-            torch.qint32,
-            torch.qint8,
-        ]:
-            raise RuntimeError("Cannot create HPU storage with quantized dtype")
-        hpu_storage = self._untyped_storage.hpu(device, non_blocking)
-        return self._new_wrapped_storage(hpu_storage)
 
     def to(self, *, device: DeviceLikeType, non_blocking: bool = False) -> Self:
         _warn_typed_storage_removal()
         if not isinstance(device, torch.device):
             device = torch.device(device)
-        if self.dtype in [
-            torch.quint8,
-            torch.quint4x2,
-            torch.quint2x4,
-            torch.qint32,
-            torch.qint8,
-        ]:
-            raise RuntimeError(
-                f"Cannot create {device.type.upper()} storage with quantized dtype"
-            )
         to_storage = self._untyped_storage.to(device=device, non_blocking=non_blocking)
         return self._new_wrapped_storage(to_storage)
 
@@ -1167,33 +978,23 @@ class TypedStorage:
         _warn_typed_storage_removal()
         return self._new_wrapped_storage(self._untyped_storage.cpu())
 
-    def is_pinned(self, device: DeviceLikeType | None = None):
-        r"""Determine whether the CPU TypedStorage is already pinned on device.
-
-        Args:
-            device (str or torch.device): The device to pin memory on (default: ``None``).
-                This argument is discouraged and subject to deprecated.
+    def is_pinned(self):
+        r"""Determine whether the CPU TypedStorage is already pinned on the current accelerator.
 
         Returns:
             A boolean variable.
         """
         _warn_typed_storage_removal()
-        return self._untyped_storage.is_pinned(device)
+        return self._untyped_storage.is_pinned()
 
-    def pin_memory(self, device: DeviceLikeType | None = None):
+    def pin_memory(self):
         r"""Copy the CPU TypedStorage to pinned memory, if it's not already pinned.
-
-        Args:
-            device (str or torch.device): The device to pin memory on (default: ``None``).
-                This argument is discouraged and subject to deprecated.
 
         Returns:
             A pinned CPU storage.
         """
         _warn_typed_storage_removal()
-        return self._new_wrapped_storage(
-            self._untyped_storage.pin_memory(device=device)
-        )
+        return self._new_wrapped_storage(self._untyped_storage.pin_memory())
 
     def share_memory_(self):
         """See :meth:`torch.UntypedStorage.share_memory_`"""
@@ -1466,24 +1267,9 @@ class TypedStorage:
     def _new_shared_cuda(cls, *args, **kwargs):
         return torch.UntypedStorage._new_shared_cuda(*args, **kwargs)
 
-    def _share_filename_cpu_(self, *args, **kwargs):
-        (
-            manager_handle,
-            storage_handle,
-            size,
-        ) = self._untyped_storage._share_filename_cpu_(*args, **kwargs)
-        return manager_handle, storage_handle, size // self._element_size()
-
-    def _shared_decref(self):
-        self._untyped_storage._shared_decref()
-        return self
-
     @classmethod
     def _release_ipc_counter(cls, *args, device=None, **kwargs):
         return torch.UntypedStorage._release_ipc_counter_cuda(*args, **kwargs)
-
-    def _shared_incref(self, *args, **kwargs):
-        return self._untyped_storage._shared_incref(*args, **kwargs)
 
     def _share_fd_cpu_(self, *args, **kwargs):
         fd, size = self._untyped_storage._share_fd_cpu_(*args, **kwargs)
@@ -1498,7 +1284,6 @@ class TypedStorage:
         if self.device.type not in [
             "cpu",
             "cuda",
-            "hpu",
             torch._C._get_privateuse1_backend_name(),
         ]:
             return None
@@ -1515,7 +1300,6 @@ class TypedStorage:
 
 TypedStorage.type.__doc__ = _type.__doc__
 TypedStorage.cuda.__doc__ = _StorageBase.cuda.__doc__
-TypedStorage.hpu.__doc__ = _StorageBase.hpu.__doc__
 TypedStorage.to.__doc__ = _to.__doc__
 
 
@@ -1541,15 +1325,6 @@ class _LegacyStorage(TypedStorage, metaclass=_LegacyStorageMeta):
     @classmethod
     def _release_ipc_counter(cls, *args, **kwargs):
         return torch.UntypedStorage._release_ipc_counter_cuda(*args, **kwargs)
-
-    @classmethod
-    def _new_shared_filename(cls, manager, obj, size):
-        bytes_size = size * torch._utils._element_size(cls.dtype)
-        return cls(
-            wrap_storage=torch.UntypedStorage._new_shared_filename_cpu(
-                manager, obj, bytes_size
-            )
-        )
 
 
 def _get_dtype_from_pickle_storage_type(pickle_storage_type: str):

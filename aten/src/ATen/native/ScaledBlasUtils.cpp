@@ -1,24 +1,14 @@
 #include <algorithm>
 #include <cstdint>
-#include <c10/util/typeid.h>
 #include <c10/util/Exception.h>
-#include <c10/util/SmallVector.h>
-#include <c10/core/Scalar.h>
 #include <c10/core/ScalarType.h>
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 
 #include <ATen/BlasBackend.h>
 #include <ATen/Context.h>
 #include <ATen/core/Tensor.h>
-#include <ATen/TensorUtils.h>
-#include <ATen/native/GroupedMMUtils.h>
 #include <ATen/native/ScaledBlasUtils.h>
-#include <ATen/ceil_div.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_addmm_activation_native.h>
 #include <ATen/ops/addmm_native.h>
 #include <ATen/ops/addmv_native.h>
@@ -26,7 +16,6 @@
 #include <ATen/ops/bmm_native.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/mm_native.h>
-#endif
 
 using at::blas::ScalingType;
 using at::blas::SwizzleType;

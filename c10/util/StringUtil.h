@@ -2,7 +2,6 @@
 #define C10_UTIL_STRINGUTIL_H_
 
 #include <c10/macros/Macros.h>
-#include <c10/util/string_utils.h>
 
 #include <cstddef>
 #include <optional>
@@ -24,8 +23,6 @@ namespace detail {
 
 // Obtains the base name from a full path.
 C10_API std::string StripBasename(const std::string& full_path);
-
-C10_API std::string ExcludeFileExtension(const std::string& full_path);
 
 struct CompileTimeEmptyString {
   operator const std::string&() const {
@@ -63,7 +60,7 @@ template <typename T>
 inline std::ostream& _str(std::ostream& ss, const T& t) {
   if constexpr (std::is_enum_v<T> && !Streamable<T>::value) {
     // NOLINTNEXTLINE(modernize-type-traits)
-    return _str(ss, static_cast<typename std::underlying_type<T>::type>(t));
+    return _str(ss, static_cast<std::underlying_type<T>::type>(t));
   } else {
     // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
     ss << t;
@@ -79,11 +76,6 @@ inline std::ostream& _str(std::ostream& ss, const std::optional<T>& t) {
   ss << "std::nullopt";
   return ss;
 }
-// Overloads of _str for wide types; forces narrowing.
-C10_API std::ostream& _str(std::ostream& ss, const wchar_t* wCStr);
-C10_API std::ostream& _str(std::ostream& ss, const wchar_t& wChar);
-C10_API std::ostream& _str(std::ostream& ss, const std::wstring& wString);
-
 template <>
 inline std::ostream& _str<CompileTimeEmptyString>(
     std::ostream& ss,
@@ -156,22 +148,6 @@ template <class Container>
 // Returns number of replacements
 size_t C10_API
 ReplaceAll(std::string& s, std::string_view from, std::string_view to);
-
-/// Represents a location in source code (for debugging).
-struct C10_API SourceLocation {
-  const char* function;
-  const char* file;
-  uint32_t line;
-
-  [[nodiscard]] static constexpr SourceLocation current(
-      const char* file = __builtin_FILE(),
-      const char* function = __builtin_FUNCTION(),
-      const std::uint_least32_t line = __builtin_LINE()) noexcept {
-    return {.function = function, .file = file, .line = line};
-  }
-};
-
-std::ostream& operator<<(std::ostream& out, const SourceLocation& loc);
 
 // unix isprint but insensitive to locale
 [[nodiscard]] inline bool isPrint(char s) {

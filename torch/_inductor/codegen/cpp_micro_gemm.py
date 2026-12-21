@@ -1,13 +1,12 @@
 # mypy: allow-untyped-defs
 import dataclasses
 import operator
-import sys
 from collections.abc import Callable
 from enum import Enum
 
 import torch
 
-from .. import cpp_builder, ir
+from .. import ir
 from ..cpu_vec_isa import (
     pick_vec_isa,
     VecAMX,
@@ -16,7 +15,6 @@ from ..cpu_vec_isa import (
     VecAVX512VNNI,
     VecISA,
     VecNEON,
-    VecSVE,
 )
 from ..utils import IndentedBuffer, parallel_num_threads
 from ..virtualized import V
@@ -31,15 +29,10 @@ class LayoutType(Enum):
     VNNI4 = 2
 
 
-_IS_WINDOWS = sys.platform == "win32"
 
 
 def get_restrict_keyword() -> str:
-    if _IS_WINDOWS:
-        # https://learn.microsoft.com/en-us/cpp/cpp/extension-restrict?view=msvc-170
-        return "__restrict"
-    else:
-        return "__restrict__"
+    return "__restrict__"
 
 
 class CppMicroGemm:
@@ -204,17 +197,11 @@ inline void {{kernel_name}}(
         return LayoutType.NORMAL
 
     ALLOCATE_WEIGHT_BUFFER = r"""
-    {%- if is_msvc_compiler %}
-    // MSVC doesn't support stack-allocated dynamic-sized arrays, so using heap memory here.
-    auto heap_deq_b_buf_ptr = std::make_unique<{{buffer_dtype}}[]>({{buffer_size}});
-    {{buffer_dtype}}* {{buffer_name}} = heap_deq_b_buf_ptr.get();
-    {%- else %}
     // It's safe to use a stack-allocated array since the blocking strategy would
     // require us to allocate an array that's smaller than the size of L1D cache,
     // and the default per thread max stack size on Linux is quite higher,
     // so we need not worry about stack overflow.
     alignas(4096) {{buffer_dtype}} {{buffer_name}}[{{buffer_size}}];
-    {%- endif %}
 """
 
     def codegen_allocate_weight_buffer(
@@ -226,7 +213,6 @@ inline void {{kernel_name}}(
                 "buffer_name": buffer_name,
                 "buffer_dtype": buffer_dtype,
                 "buffer_size": buffer_size,
-                "is_msvc_compiler": cpp_builder.is_msvc_cl(),
             }
         )
 
@@ -429,14 +415,6 @@ def do_not_use_with_small_m_for_int8_woq(config, m, n, k, alpha, num_threads, **
     ),
     *generate_gemm_config(
         VecNEON,
-        [(4, 24, 1), (4, 16, 1), (8, 8, 1)],
-        input_dtype=torch.float,
-        input2_dtype=torch.float,
-        output_dtype=torch.float,
-        compute_dtype=torch.float,
-    ),
-    *generate_gemm_config(
-        VecSVE,
         [(4, 24, 1), (4, 16, 1), (8, 8, 1)],
         input_dtype=torch.float,
         input2_dtype=torch.float,
@@ -1537,89 +1515,6 @@ inline void {{kernel_name}}_amx_kernel_{{num_rows}}_{{num_columns}}(
             return LayoutType.VNNI4
         else:
             return LayoutType.VNNI2
-
-
-# extra check for CppMicroBrgemm
-def check_brgemm_extra(config, m, n, k, alpha, num_threads, **kwargs):
-    if not (config.input_dtype == torch.half and config.output_dtype == torch.float):
-        raise AssertionError(
-            "expected input_dtype == torch.half and output_dtype == torch.float, "
-            f"got {config.input_dtype}, {config.output_dtype}"
-        )
-    vnni_size = 2
-    # use brgemm for Half when amx_fp16 is supported
-    return torch.cpu._is_amx_fp16_supported() and k % vnni_size == 0 and alpha == 1
-
-
-@register_micro_gemm(
-    *generate_gemm_config(
-        VecAMX,
-        [(32, 32, 32), (48, 16, 32), (16, 48, 32)],
-        input_dtype=torch.half,
-        output_dtype=torch.float,
-        extra_check=check_brgemm_extra,
-    ),
-)
-class CppMicroBrgemm(CppMicroGemm):
-    """
-    This class generates the code for micro gemm using oneDNN brgemm.
-    It supports input types of torch.half.
-    """
-
-    TEMPLATE_ENTRY = r"""
-#include <ATen/native/CPUBlas.h>
-{{declare_kernel}} {
-{%- if pack_vnni_B_locally %}
-    {{template.codegen_allocate_weight_buffer("packed_B_buf", input2_t, "K * N")}}
-    at::vec::pack_vnni2(B, packed_B_buf, ldb, K, N);
-{%- endif %}
-    at::native::cpublas::brgemm(
-      M, N, K,
-    {%- if pack_vnni_B_locally %}
-      lda, N, ldc,
-    {%- else %}
-      lda, ldb, ldc,
-    {%- endif %}
-      accum,
-      A,
-    {%- if pack_vnni_B_locally %}
-      packed_B_buf,
-    {%- else %}
-      B,
-    {%- endif %}
-      C);
-}
-"""
-
-    def codegen_define(self, kernel: CppTemplateKernel) -> str:
-        options = {
-            "declare_kernel": self.get_kernel_declaration(),
-            "kernel": kernel,
-            "block_m": self.register_blocking.block_m,
-            "block_n": self.register_blocking.block_n,
-            "block_k": self.register_blocking.block_k,
-            "restrict_keyword": get_restrict_keyword(),
-            **self.get_common_options(),
-        }
-        result = ""
-        result += KernelTemplate._template_from_string(self.TEMPLATE_ENTRY).render(
-            options
-        )
-        return result
-
-    def codegen_finalize(
-        self,
-        kernel: CppTemplateKernel,
-    ) -> str:
-        return "at::native::cpublas::brgemm_release();"
-
-    def get_b_layout(self):
-        if not (self.input_dtype == torch.half and torch.cpu._is_amx_fp16_supported()):
-            raise AssertionError(
-                "expected input_dtype == torch.half and AMX fp16 support, "
-                f"got {self.input_dtype}"
-            )
-        return LayoutType.VNNI2
 
 
 def check_woq_int4_extra(config, m, n, k, alpha, num_threads, **kwargs):

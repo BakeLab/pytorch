@@ -22,13 +22,8 @@
 #include <ATen/cuda/Exceptions.h>
 #include <c10/util/StringUtil.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/allclose.h>
 #include <ATen/ops/from_blob.h>
-#endif
 #include <ATen/OpMathType.h>
 #include <fmt/printf.h>
 
@@ -330,7 +325,7 @@ inline const char* bias_signature(const void* bias) {
 
 namespace detail {
 
-static bool NumericalCheck(ScalarType dtype, void* c, void* other_c, int64_t size, const NumericalCheckConfig& config) {
+inline bool NumericalCheck(ScalarType dtype, void* c, void* other_c, int64_t size, const NumericalCheckConfig& config) {
 
   if (!config.enabled) {
     return true; // skip when disabled

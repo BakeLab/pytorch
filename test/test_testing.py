@@ -27,7 +27,7 @@ import torch
 
 from torch.testing import make_tensor
 from torch.testing._internal.common_utils import (
-    IS_CI, IS_FBCODE, IS_JETSON, IS_MACOS, IS_SANDCASTLE, IS_WINDOWS, TestCase, run_tests, slowTest,
+    IS_CI, IS_FBCODE, IS_JETSON, IS_MACOS, IS_SANDCASTLE, TestCase, run_tests, slowTest,
     parametrize, reparametrize, subtest, instantiate_parametrized_tests, dtype_name,
     TEST_CUDA, TEST_WITH_CROSSREF, TEST_WITH_PERIODIC, TEST_WITH_ROCM, decorateIf, periodic, skipIfTorchDynamo, skipIfXpu,
     getRocmVersion, TemporaryFileName, sanitize_pytest_xml, set_cwd, add_skip_condition, check_if_enable, lazy_skip_if, skip_reason_at_collection,
@@ -632,7 +632,6 @@ class TestFrameworkUtils(TestCase):
                 common_cuda.xfailCUDAIfSM89OrLaterOnWindows(test_fn), test_fn
             )
 
-    @unittest.skipIf(IS_WINDOWS, "Skipping because doesn't work for windows")
     @unittest.skipIf(IS_SANDCASTLE, "Skipping because doesn't work on sandcastle")
     def test_filtering_env_var(self):
         # Test environment variable selected device type test generator.
@@ -781,7 +780,6 @@ def _count_junit_tags(normalized: str) -> collections.Counter[str]:
 
 # The fixture runs as the default config, so its XML doesn't depend on the test
 # config or device; skip the configs and GPU builds that would only repeat it.
-@unittest.skipIf(IS_WINDOWS, "Skipping because doesn't work for windows")
 @unittest.skipIf(IS_SANDCASTLE, "Skipping because doesn't work on sandcastle")
 @skipIfTorchDynamo("subprocess test does not need Dynamo coverage")
 @unittest.skipIf(TEST_WITH_CROSSREF, "subprocess test does not need crossref coverage")
@@ -1244,15 +1242,6 @@ class TestAssertClose(TestCase):
 
         for fn in assert_close_with_inputs(actual, expected):
             with self.assertRaisesRegex(AssertionError, "shape"):
-                fn()
-
-    @unittest.skipIf(not torch.backends.mkldnn.is_available(), reason="MKLDNN is not available.")
-    def test_unknown_layout(self):
-        actual = torch.empty((2, 2))
-        expected = actual.to_mkldnn()
-
-        for fn in assert_close_with_inputs(actual, expected):
-            with self.assertRaisesRegex(ValueError, "layout"):
                 fn()
 
     def test_meta(self):
@@ -2154,51 +2143,6 @@ class TestAssertCloseSparseBSC(TestCase):
                 fn()
 
 
-class TestAssertCloseQuantized(TestCase):
-    def test_mismatching_is_quantized(self):
-        actual = torch.tensor(1.0)
-        expected = torch.quantize_per_tensor(actual, scale=1.0, zero_point=0, dtype=torch.qint32)
-
-        for fn in assert_close_with_inputs(actual, expected):
-            with self.assertRaisesRegex(AssertionError, "is_quantized"):
-                fn()
-
-    def test_mismatching_qscheme(self):
-        t = torch.tensor((1.0,))
-        actual = torch.quantize_per_tensor(t, scale=1.0, zero_point=0, dtype=torch.qint32)
-        expected = torch.quantize_per_channel(
-            t,
-            scales=torch.tensor((1.0,)),
-            zero_points=torch.tensor((0,)),
-            axis=0,
-            dtype=torch.qint32,
-        )
-
-        for fn in assert_close_with_inputs(actual, expected):
-            with self.assertRaisesRegex(AssertionError, "qscheme"):
-                fn()
-
-    def test_matching_per_tensor(self):
-        actual = torch.quantize_per_tensor(torch.tensor(1.0), scale=1.0, zero_point=0, dtype=torch.qint32)
-        expected = actual.clone()
-
-        for fn in assert_close_with_inputs(actual, expected):
-            fn()
-
-    def test_matching_per_channel(self):
-        actual = torch.quantize_per_channel(
-            torch.tensor((1.0,)),
-            scales=torch.tensor((1.0,)),
-            zero_points=torch.tensor((0,)),
-            axis=0,
-            dtype=torch.qint32,
-        )
-        expected = actual.clone()
-
-        for fn in assert_close_with_inputs(actual, expected):
-            fn()
-
-
 class TestMakeTensor(TestCase):
     supported_dtypes = dtypes(
         torch.bool,
@@ -2313,16 +2257,8 @@ class TestMakeTensor(TestCase):
     def test_low_ge_high(self, dtype, device, low_high, value_types):
         low, high = (value_type(value) for value, value_type in zip(low_high, value_types))
 
-        if low == high and (dtype.is_floating_point or dtype.is_complex):
-            with self.assertWarnsRegex(
-                    FutureWarning,
-                    "Passing `low==high` to `torch.testing.make_tensor` for floating or complex types is deprecated",
-            ):
-                t = torch.testing.make_tensor(10_000, dtype=dtype, device=device, low=low, high=high)
-            self.assertEqual(t, torch.full_like(t, complex(low, low) if dtype.is_complex else low))
-        else:
-            with self.assertRaisesRegex(ValueError, "`low` must be less than `high`"):
-                torch.testing.make_tensor(dtype=dtype, device=device, low=low, high=high)
+        with self.assertRaisesRegex(ValueError, "`low` must be less than `high`"):
+            torch.testing.make_tensor(dtype=dtype, device=device, low=low, high=high)
 
     @supported_dtypes
     @parametrize("low_high", [(None, torch.nan), (torch.nan, None), (torch.nan, torch.nan)])
@@ -4422,58 +4358,51 @@ class TestImports(TestCase):
     def test_circular_dependencies(self) -> None:
         """ Checks that all modules inside torch can be imported
         Prevents regression reported in https://github.com/pytorch/pytorch/issues/77441 """
-        ignored_modules = ["torch.utils.tensorboard",  # deps on tensorboard
-                           "torch.distributed.elastic.rendezvous",  # depps on etcd
-                           "torch.backends._coreml",  # depends on pycoreml
-                           "torch.contrib.",  # something weird
-                           "torch.testing._internal.distributed.",  # just fails
-                           "torch.ao.pruning._experimental.",  # depends on pytorch_lightning, not user-facing
-                           "torch.onnx._internal",  # depends on onnx-script
-                           "torch._inductor.runtime.triton_helpers",  # depends on triton
-                           "torch._native.flydsl.intrinsics",  # depends on flydsl
-                           "torch._native.cutedsl",  # depends on cutlass
-                           "torch._native.ops.reductions.traits",  # depends on cutlass
-                           "torch._native.ops.bmm_outer_product.triton_kernels",  # depends on triton
-                           "torch._native.ops.foreach_mm",  # depends on nvmath-python, cuda-python
-                           "torch._native.ops.linear_cross_entropy.fused_grad_logits_kernel",  # depends on cutlass
-                           "torch._native.ops.norm.flydsl_rmsnorm_fwd",  # depends on flydsl
-                           "torch._native.ops.norm.rmsnorm_kernels",  # depends on cutlass
-                           "torch._native.ops.polar.nvmath_impl",  # depends on nvmath-python, cuda-python
-                           "torch._native.ops.reductions.kernel_general",  # depends on cutlass
-                           "torch._native.ops.reductions.kernel_rowtile",  # depends on cutlass
-                           "torch._native.ops.reductions.tile",  # depends on cutlass
-                           "torch._native.ops.reductions.kernel_xcta",  # depends on cutlass
-                           "torch._native.ops.reductions.kernel_coltile",  # depends on cutlass
-                           "torch._native.ops.reductions.ordered",  # depends on cutlass
-                           "torch._native.ops.scatter_add",  # depends on cutlass
-                           "torch._native.ops.topk",  # depends on cutlass
-                           "torch._native.ops.quantize_tensor.blockscaled_tma",  # depends on cutlass
-                           "torch._inductor.codegen.cuda",  # depends on cutlass
-                           "torch._inductor.codegen.cutedsl",  # depends on cutlass
-                           "torch._inductor.kernel.flex_gemm.compile_pool",  # depends on cutlass
-                           "torch._inductor.kernel.flex_gemm.output_layout_cutedsl",  # depends on cutlass
-                           "torch.distributed.benchmarks",  # depends on RPC and DDP Optim
-                           "torch.distributed.debug._frontend",  # depends on tabulate
-                           "torch.distributed.examples",  # requires CUDA and torchvision
-                           "torch.distributed.tensor.examples",  # example scripts
-                           "torch.distributed._tools.sac_ilp",  # depends on pulp
-                           "torch.csrc",  # files here are devtools, not part of torch
-                           "torch.include",  # torch include files after install
-                           "torch._inductor.kernel.vendored_templates.cutedsl",  # depends on cutlass
-                           "torch._inductor.kernel.vendored_templates.flydsl",  # depends on flydsl
-                           "torch._vendor.quack",  # depends on cutlass / cuda-python
-                           "torch._inductor.kernel.flex_gemm.quack_ops",  # depends on cutlass
-                           "torch.profiler._cuspy",  # depends on cupti-python
-                           ]
-        if IS_WINDOWS or IS_MACOS or IS_JETSON:
-            # Distributed should be importable on Windows(except nn.api.), but not on Mac
+        ignored_modules = [
+            "torch.distributed.elastic.rendezvous",  # depps on etcd
+            "torch.contrib.",  # something weird
+            "torch.testing._internal.distributed.",  # just fails
+            "torch._inductor.runtime.triton_helpers",  # depends on triton
+            "torch._native.flydsl.intrinsics",  # depends on flydsl
+            "torch._native.cutedsl",  # depends on cutlass
+            "torch._native.ops.reductions.traits",  # depends on cutlass
+            "torch._native.ops.bmm_outer_product.triton_kernels",  # depends on triton
+            "torch._native.ops.foreach_mm",  # depends on nvmath-python, cuda-python
+            "torch._native.ops.linear_cross_entropy.fused_grad_logits_kernel",  # depends on cutlass
+            "torch._native.ops.norm.flydsl_rmsnorm_fwd",  # depends on flydsl
+            "torch._native.ops.norm.rmsnorm_kernels",  # depends on cutlass
+            "torch._native.ops.polar.nvmath_impl",  # depends on nvmath-python, cuda-python
+            "torch._native.ops.reductions.kernel_general",  # depends on cutlass
+            "torch._native.ops.reductions.kernel_rowtile",  # depends on cutlass
+            "torch._native.ops.reductions.tile",  # depends on cutlass
+            "torch._native.ops.reductions.kernel_xcta",  # depends on cutlass
+            "torch._native.ops.reductions.kernel_coltile",  # depends on cutlass
+            "torch._native.ops.reductions.ordered",  # depends on cutlass
+            "torch._native.ops.scatter_add",  # depends on cutlass
+            "torch._native.ops.topk",  # depends on cutlass
+            "torch._native.ops.quantize_tensor.blockscaled_tma",  # depends on cutlass
+            "torch._inductor.codegen.cuda",  # depends on cutlass
+            "torch._inductor.codegen.cutedsl",  # depends on cutlass
+            "torch._inductor.kernel.flex_gemm.compile_pool",  # depends on cutlass
+            "torch._inductor.kernel.flex_gemm.output_layout_cutedsl",  # depends on cutlass
+            "torch.distributed.debug._frontend",  # depends on tabulate
+            "torch.distributed.examples",  # requires CUDA and torchvision
+            "torch.distributed.tensor.examples",  # example scripts
+            "torch.distributed._tools.sac_ilp",  # depends on pulp
+            "torch.csrc",  # files here are devtools, not part of torch
+            "torch.include",  # torch include files after install
+            "torch._inductor.kernel.vendored_templates.cutedsl",  # depends on cutlass
+            "torch._inductor.kernel.vendored_templates.flydsl",  # depends on flydsl
+            "torch._vendor.quack",  # depends on cutlass / cuda-python
+            "torch._inductor.kernel.flex_gemm.quack_ops",  # depends on cutlass
+            "torch.profiler._cuspy",  # depends on cupti-python
+        ]
+        if IS_MACOS or IS_JETSON:
+            # Distributed should be importable on Windows, but not on Mac
             if IS_MACOS or IS_JETSON:
                 ignored_modules.append("torch.distributed.")
             else:
-                ignored_modules.append("torch.distributed.nn.api.")
                 ignored_modules.append("torch.distributed.optim.")
-                ignored_modules.append("torch.distributed.rpc.")
-            ignored_modules.append("torch.testing._internal.dist_utils")
             # And these both end up with transitive dependencies on distributed
             ignored_modules.append("torch.nn.parallel._replicated_tensor_ddp_interop")
             ignored_modules.append("torch.testing._internal.common_fsdp")

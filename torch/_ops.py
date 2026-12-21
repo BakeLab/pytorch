@@ -10,8 +10,9 @@ import weakref
 from collections.abc import Callable, Iterator, MutableMapping
 from dataclasses import dataclass
 from functools import cached_property
+from types import NotImplementedType
 from typing import Any, ClassVar, Concatenate, final, Generic, TYPE_CHECKING
-from typing_extensions import ParamSpec, TypeVar
+from typing import ParamSpec, TypeVar
 
 import torch
 import torch.utils._pytree as pytree
@@ -23,12 +24,6 @@ from torch._C import (
 )
 from torch._functorch.pyfunctorch import dispatch_functorch, TransformType
 from torch.utils._python_dispatch import TorchDispatchMode
-
-
-try:
-    from types import NotImplementedType  # Python 3.10+
-except ImportError:  # pragma: no cover
-    NotImplementedType = type(NotImplemented)  # type: ignore[misc]
 
 
 if TYPE_CHECKING:
@@ -184,7 +179,7 @@ class OperatorBase:
 
     def py_impl(
         self,
-        k: type[TorchDispatchMode] | type[torch.Tensor] | TransformType | DispatchKey,
+        k: type[TorchDispatchMode | torch.Tensor] | TransformType | DispatchKey,
     ) -> Callable[[Callable[_P, _T]], Callable[_P, _T]]:
         def inner(fn: Callable[_P, _T]) -> Callable[_P, _T]:
             if inspect.isclass(k) and (
@@ -384,7 +379,7 @@ class HigherOrderOperator(OperatorBase, abc.ABC):
 
     def py_impl(
         self,
-        k: type[TorchDispatchMode] | type[torch.Tensor] | TransformType | DispatchKey,
+        k: type[TorchDispatchMode | torch.Tensor] | TransformType | DispatchKey,
     ) -> Callable[[Callable[_P, _T]], Callable[_P, _T]]:
         if isinstance(k, DispatchKey) and not self.non_fallthrough_keys.has(k):
             self.non_fallthrough_keys = self.non_fallthrough_keys.add(k)
@@ -1631,9 +1626,6 @@ class _OpNamespace(types.ModuleType):
 def _get_packet(qualname, op_module):
     op, overload_names = torch._C._jit_get_operation(qualname)
     if op is not None:
-        # let the script frontend know that op is identical to the builtin op
-        # with qualified_op_name
-        torch.jit._builtins._register_builtin(op, qualname)
         op.__module__ = op_module
     return op, overload_names
 

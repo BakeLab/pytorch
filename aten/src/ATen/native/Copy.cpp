@@ -1,46 +1,23 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/native/Copy.h>
 
-#include <ATen/core/Tensor.h>
-#include <ATen/Dispatch.h>
 #include <ATen/Dispatch_v2.h>
 #include <ATen/ExpandUtils.h>
-#include <ATen/FunctionalTensorWrapper.h>
 #include <ATen/TensorIterator.h>
-#include <ATen/native/quantized/Copy.h>
-#include <ATen/native/mps/Copy.h>
-#include <ATen/native/vulkan/ops/Copy.h>
 #include <ATen/native/ForeachUtils.h>
 #include <ATen/native/TensorShape.h>
-#include <ATen/quantized/Quantizer.h>
-#include <ATen/vulkan/Context.h>
-#include <ATen/metal/Context.h>
 #include <ATen/Parallel.h>
 #include <c10/util/irange.h>
 
-#include <cstring>
-
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_copy_from.h>
-#include <ATen/ops/_propagate_xla_data.h>
-#include <ATen/ops/_propagate_xla_data_native.h>
 #include <ATen/ops/copy.h>
 #include <ATen/ops/copy_native.h>
 #include <ATen/ops/_foreach_copy.h>
 #include <ATen/ops/_foreach_copy_native.h>
 #include <ATen/ops/empty_strided.h>
 #include <ATen/ops/expand_copy.h>
-#endif
 
-#ifdef USE_FBGEMM
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wextra-semi")
-#include <fbgemm/Fbgemm.h>
 #include <fbgemm/FbgemmConvert.h>
-C10_DIAGNOSTIC_POP()
-#endif
 
 namespace {
 
@@ -139,7 +116,7 @@ void copy_same_type_transpose_(Tensor& self, const Tensor& src) {
 // (e.g. XLA) may be supported by overriding copy_ and _copy_from.
 bool is_supported_device(Device device) {
   DeviceType device_type = device.type();
-  return device_type == kCPU || device_type == kCUDA || device_type == kHIP || device_type == kVulkan || device_type == kMetal || device_type == kMPS || device_type == kXPU;
+  return device_type == kCPU || device_type == kCUDA || device_type == kHIP || device_type == kMPS || device_type == kXPU;
 }
 
 } // namespace
@@ -185,7 +162,6 @@ static Tensor & copy_impl(Tensor & self, const Tensor & src, bool non_blocking) 
   // support broadcasting. This also guards against out of bounds memory access
   // when copying, see fbgemm::Float16ToFloat_ref.
   // https://github.com/pytorch/pytorch/issues/88543
-  #ifdef USE_FBGEMM
     if (((self.dtype() == at::kFloat && src.dtype() == at::kHalf) ||
         (self.dtype() == at::kHalf && src.dtype() == at::kFloat)) &&
         (self.device().is_cpu() && src.device().is_cpu()) &&
@@ -226,7 +202,6 @@ static Tensor & copy_impl(Tensor & self, const Tensor & src, bool non_blocking) 
       }
       return self;
     }
-  #endif
 
   if (self.is_same(src)) {
     return self;
@@ -264,31 +239,8 @@ static Tensor & copy_impl(Tensor & self, const Tensor & src, bool non_blocking) 
     return self;
   }
 
-  if (self.is_quantized() && !src.is_quantized()) {
-    return quantized_copy_from_float_(self, src);
-  }
-
-  if (self.is_quantized() && src.is_quantized()) {
-    TORCH_CHECK(self.qscheme() == src.qscheme(),
-                "Quantized Copy only works with same qscheme");
-    TORCH_CHECK(self.scalar_type() == src.scalar_type());
-    set_quantizer_(self, src.quantizer());
-  }
-
-  if (!self.is_quantized() && src.is_quantized()) {
-    TORCH_CHECK(false, "Copying from quantized Tensor to non-quantized Tensor is not allowed, please use dequantize to get a float Tensor from a quantized Tensor");
-  }
-
-  if (self.device().type() == at::kVulkan || src.device().type() == at::kVulkan) {
-  #ifdef USE_VULKAN_API
-    return vulkan::ops::copy_(self, src);
-  #else
-    return at::vulkan::vulkan_copy_(self, src);
-  #endif
-  }
-
-  if (self.device().type() == at::kMetal || src.device().type() == at::kMetal) {
-    return at::metal::metal_copy_(self, src);
+  if (self.is_quantized() || src.is_quantized()) {
+    TORCH_CHECK(false, "Quantized tensors are not supported in this build.");
   }
 
   // Exit early if self and src are views of the same data
@@ -349,8 +301,7 @@ static Tensor & copy_impl(Tensor & self, const Tensor & src, bool non_blocking) 
     device_type = kXPU;
   }
 
-  // TODO: if we need to, we can also enable this path for quantized tensor
-  if (device_type == kCPU && copy_transpose_valid(self, src) && !self.is_quantized()) {
+  if (device_type == kCPU && copy_transpose_valid(self, src)) {
     copy_same_type_transpose_(self, src);
     return self;
   }
@@ -394,6 +345,9 @@ Tensor copy(const Tensor& self, const Tensor& src, bool non_blocking) {
 }
 
 ::std::vector<at::Tensor> _foreach_copy(at::TensorList self, at::TensorList src, bool non_blocking) {
+  // The in-place sibling in ForeachOpsKernels.cpp has always checked this. The
+  // loop below is bounded by src, so without it a shorter self is indexed past
+  // its end and the operator segfaults on a plain Python call.
   check_foreach_api_restrictions(self, src);
   std::vector<at::Tensor> outs;
   outs.reserve(self.size());
@@ -435,10 +389,6 @@ void copy_ignoring_overlaps(const TensorBase &dst, const TensorBase &src) {
       .check_all_same_device(true)
       .build();
   copy_stub(iter.device_type(), iter, /*non_blocking=*/false);
-}
-
-void _propagate_xla_data(const Tensor& input, const Tensor& output) {
-  TORCH_INTERNAL_ASSERT(input.device().type() == kXLA, "This op should only be called by XLA")
 }
 
 DEFINE_DISPATCH(copy_stub);

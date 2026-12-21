@@ -1,8 +1,6 @@
-#if !defined(C10_MOBILE) && !defined(ANDROID)
 #include <ATen/core/functional.h>
 #include <c10/util/irange.h>
 #include <torch/csrc/inductor/aoti_eager/kernel_meta_info.h>
-#include <iostream>
 #include <utility>
 
 namespace torch::inductor {
@@ -91,30 +89,6 @@ bool TensorMetadata::dynamic_check(const TensorMetadata& other) const {
       this->dispatch_key_set_ == other.dispatch_key_set_ &&
       this->requires_grad_ == other.requires_grad_ &&
       this->sizes_.size() == other.sizes_.size();
-}
-
-std::ostream& operator<<(
-    std::ostream& stream,
-    const TensorMetadata& tensor_metadata) {
-  stream << "is_symbolic_: " << tensor_metadata.is_symbolic_ << '\n';
-  stream << "dtype_: " << tensor_metadata.dtype_ << '\n';
-  stream << "device_: " << tensor_metadata.device_ << '\n';
-  stream << "sizes_: ";
-  for (const auto& size : tensor_metadata.sizes_) {
-    stream << size << ' ';
-  }
-  stream << '\n';
-  stream << "strides_: ";
-  for (const auto& stride : tensor_metadata.strides_) {
-    stream << stride << ' ';
-  }
-
-  stream << "requires_grad_: " << tensor_metadata.requires_grad_ << '\n';
-  stream << "dispatch_key_set_: " << tensor_metadata.dispatch_key_set_ << '\n';
-  stream << "tensor_check_: " << tensor_metadata.tensor_check_.has_value()
-         << '\n';
-  stream << '\n';
-  return stream;
 }
 
 ParameterMetadata::ParameterMetadata(
@@ -260,4 +234,3 @@ bool ParameterMetadata::dynamic_check(const ParameterMetadata& other) const {
 }
 
 } // namespace torch::inductor
-#endif

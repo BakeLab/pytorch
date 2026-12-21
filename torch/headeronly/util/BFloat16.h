@@ -4,22 +4,20 @@
 // 1 bit for the sign, 8 bits for the exponent and 7 bits for the mantissa.
 
 #include <torch/headeronly/macros/Macros.h>
-#include <torch/headeronly/util/bit_cast.h>
+#include <bit>
+#include <torch/headeronly/util/floating_point_utils.h>
 
-#include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <iosfwd>
 #include <ostream>
+#include <type_traits>
 
-#if defined(__CUDACC__) && (!defined(USE_ROCM) || (TORCH_HIP_VERSION >= 702))
+#if defined(__CUDACC__)
 #include <cuda_bf16.h>
 #endif
 
-#if defined(CL_SYCL_LANGUAGE_VERSION)
-#include <CL/sycl.hpp> // for SYCL 1.2.1
-#elif defined(SYCL_LANGUAGE_VERSION)
-#include <sycl/sycl.hpp> // for SYCL 2020
+#if defined(SYCL_LANGUAGE_VERSION)
+#include <sycl/sycl.hpp>
 #endif
 
 namespace c10 {
@@ -43,10 +41,10 @@ struct alignas(2) BFloat16 {
       unsigned short bits,
       from_bits_t /*unused*/)
       : x(bits) {}
-  /* implicit */ inline C10_HOST_DEVICE BFloat16(float value);
-  inline C10_HOST_DEVICE operator float() const;
+  /* implicit */ constexpr C10_HOST_DEVICE BFloat16(float value);
+  constexpr C10_HOST_DEVICE operator float() const;
 
-#if defined(__CUDACC__) && (!defined(USE_ROCM) || (TORCH_HIP_VERSION >= 702))
+#if defined(__CUDACC__)
   inline C10_HOST_DEVICE BFloat16(const __nv_bfloat16& value);
   explicit inline C10_HOST_DEVICE operator __nv_bfloat16() const;
 #endif
@@ -58,59 +56,28 @@ struct alignas(2) BFloat16 {
 };
 
 inline std::ostream& operator<<(std::ostream& out, const BFloat16& value) {
-  out << (float)value;
+  out << static_cast<float>(value);
   return out;
 }
 
 namespace detail {
-inline C10_HOST_DEVICE float f32_from_bits(uint16_t src) {
-  float res = 0;
-  uint32_t tmp = src;
-  tmp <<= 16;
-
-#if defined(USE_ROCM) && defined(__HIPCC__)
-  float* tempRes;
-
-  // We should be using memcpy in order to respect the strict aliasing rule
-  // but it fails in the HIP environment.
-  tempRes = reinterpret_cast<float*>(&tmp);
-  res = *tempRes;
-#else
-  std::memcpy(&res, &tmp, sizeof(tmp));
-#endif
-
-  return res;
+C10_HOST_DEVICE constexpr float f32_from_bits(uint16_t src) {
+  return fp32_from_bits(static_cast<uint32_t>(src) << 16);
 }
 
-inline C10_HOST_DEVICE uint16_t bits_from_f32(float src) {
-  uint32_t res = 0;
-
-#if defined(USE_ROCM) && defined(__HIPCC__)
-  // We should be using memcpy in order to respect the strict aliasing rule
-  // but it fails in the HIP environment.
-  uint32_t* tempRes = reinterpret_cast<uint32_t*>(&src);
-  res = *tempRes;
-#else
-  std::memcpy(&res, &src, sizeof(res));
-#endif
-
-  return res >> 16;
+C10_HOST_DEVICE constexpr uint16_t bits_from_f32(float src) {
+  return static_cast<uint16_t>(fp32_to_bits(src) >> 16);
 }
 
-inline C10_HOST_DEVICE uint16_t round_to_nearest_even(float src) {
-#if defined(USE_ROCM) && defined(__HIPCC__)
+C10_HOST_DEVICE constexpr uint16_t round_to_nearest_even(float src) {
+  // src != src is std::isnan without the library call, which clang cannot
+  // constant-evaluate.
   if (src != src) {
-#elif defined(_MSC_VER)
-  if (isnan(src)) {
-#else
-  if (std::isnan(src)) {
-#endif
     return UINT16_C(0x7FC0);
-  } else {
-    const uint32_t U32 = c10::bit_cast<uint32_t>(src);
-    uint32_t rounding_bias = ((U32 >> 16) & 1) + UINT32_C(0x7FFF);
-    return static_cast<uint16_t>((U32 + rounding_bias) >> 16);
   }
+  const uint32_t U32 = fp32_to_bits(src);
+  const uint32_t rounding_bias = ((U32 >> 16) & 1) + UINT32_C(0x7FFF);
+  return static_cast<uint16_t>((U32 + rounding_bias) >> 16);
 }
 
 } // namespace detail
@@ -121,39 +88,54 @@ C10_CLANG_DIAGNOSTIC_PUSH()
 C10_CLANG_DIAGNOSTIC_IGNORE("-Wimplicit-int-float-conversion")
 #endif
 
-/// Constructors
-inline C10_HOST_DEVICE BFloat16::BFloat16(float value)
-    :
-#if defined(__CUDACC__) &&                                                   \
-    (!defined(USE_ROCM) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800 || \
-     defined(USE_ROCM) && (TORCH_HIP_VERSION >= 702))
-      x(__bfloat16_as_ushort(__float2bfloat16(value)))
+namespace detail {
+
+// As in Half: a hardware conversion is never a constant expression, so constant
+// evaluation takes the software path and everything else keeps the instruction
+// it had. Both round to nearest even.
+C10_HOST_DEVICE constexpr uint16_t float_to_bfloat16_bits(float value) {
+#if defined(__CUDACC__) && \
+    (!defined(USE_ROCM) && defined(__CUDA_ARCH__) || defined(USE_ROCM))
+  if !consteval {
+    return __bfloat16_as_ushort(__float2bfloat16(value));
+  }
 #elif defined(__SYCL_DEVICE_ONLY__) && \
     defined(SYCL_EXT_ONEAPI_BFLOAT16_MATH_FUNCTIONS)
-      x(c10::bit_cast<uint16_t>(sycl::ext::oneapi::bfloat16(value)))
-#else
-      // RNE by default
-      x(detail::round_to_nearest_even(value))
+  if !consteval {
+    return std::bit_cast<uint16_t>(sycl::ext::oneapi::bfloat16(value));
+  }
 #endif
-{
+  return round_to_nearest_even(value);
 }
+
+C10_HOST_DEVICE constexpr float bfloat16_bits_to_float(uint16_t x) {
+#if defined(__CUDACC__)
+  if !consteval {
+    return __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&x));
+  }
+#elif defined(__SYCL_DEVICE_ONLY__) && \
+    defined(SYCL_EXT_ONEAPI_BFLOAT16_MATH_FUNCTIONS)
+  if !consteval {
+    return float(*reinterpret_cast<const sycl::ext::oneapi::bfloat16*>(&x));
+  }
+#endif
+  return f32_from_bits(x);
+}
+
+} // namespace detail
+
+/// Constructors
+constexpr C10_HOST_DEVICE BFloat16::BFloat16(float value)
+    : x(detail::float_to_bfloat16_bits(value)) {}
 
 /// Implicit conversions
-inline C10_HOST_DEVICE BFloat16::operator float() const {
-#if defined(__CUDACC__) && (!defined(USE_ROCM) || (TORCH_HIP_VERSION >= 702))
-  return __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&x));
-#elif defined(__SYCL_DEVICE_ONLY__) && \
-    defined(SYCL_EXT_ONEAPI_BFLOAT16_MATH_FUNCTIONS)
-  return float(*reinterpret_cast<const sycl::ext::oneapi::bfloat16*>(&x));
-#else
-  return detail::f32_from_bits(x);
-#endif
+constexpr C10_HOST_DEVICE BFloat16::operator float() const {
+  return detail::bfloat16_bits_to_float(x);
 }
 
-#if defined(__CUDACC__) && (!defined(USE_ROCM) || (TORCH_HIP_VERSION >= 702))
-inline C10_HOST_DEVICE BFloat16::BFloat16(const __nv_bfloat16& value) {
-  x = *reinterpret_cast<const unsigned short*>(&value);
-}
+#if defined(__CUDACC__)
+inline C10_HOST_DEVICE BFloat16::BFloat16(const __nv_bfloat16& value)
+    : x(*reinterpret_cast<const unsigned short*>(&value)) {}
 inline C10_HOST_DEVICE BFloat16::operator __nv_bfloat16() const {
   return *reinterpret_cast<const __nv_bfloat16*>(&x);
 }
@@ -161,9 +143,8 @@ inline C10_HOST_DEVICE BFloat16::operator __nv_bfloat16() const {
 
 #if defined(SYCL_EXT_ONEAPI_BFLOAT16_MATH_FUNCTIONS)
 inline C10_HOST_DEVICE BFloat16::BFloat16(
-    const sycl::ext::oneapi::bfloat16& value) {
-  x = *reinterpret_cast<const unsigned short*>(&value);
-}
+    const sycl::ext::oneapi::bfloat16& value)
+    : x(*reinterpret_cast<const unsigned short*>(&value)) {}
 inline C10_HOST_DEVICE BFloat16::operator sycl::ext::oneapi::bfloat16() const {
   return *reinterpret_cast<const sycl::ext::oneapi::bfloat16*>(&x);
 }
@@ -173,7 +154,7 @@ inline C10_HOST_DEVICE BFloat16::operator sycl::ext::oneapi::bfloat16() const {
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
 inline C10_DEVICE BFloat16 __ldg(const BFloat16* ptr) {
-#if !defined(USE_ROCM) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if !defined(USE_ROCM) && defined(__CUDA_ARCH__)
   return __ldg(reinterpret_cast<const __nv_bfloat16*>(ptr));
 #else
   return *ptr;
@@ -184,17 +165,17 @@ inline C10_DEVICE BFloat16 __ldg(const BFloat16* ptr) {
 /// Arithmetic
 
 inline C10_HOST_DEVICE BFloat16
-operator+(const BFloat16& a, const BFloat16& b) {
+operator+(BFloat16 a, BFloat16 b) {
   return static_cast<float>(a) + static_cast<float>(b);
 }
 
 inline C10_HOST_DEVICE BFloat16
-operator-(const BFloat16& a, const BFloat16& b) {
+operator-(BFloat16 a, BFloat16 b) {
   return static_cast<float>(a) - static_cast<float>(b);
 }
 
 inline C10_HOST_DEVICE BFloat16
-operator*(const BFloat16& a, const BFloat16& b) {
+operator*(BFloat16 a, BFloat16 b) {
   return static_cast<float>(a) * static_cast<float>(b);
 }
 
@@ -203,41 +184,41 @@ operator/(const BFloat16& a, const BFloat16& b) {
   return static_cast<float>(a) / static_cast<float>(b);
 }
 
-inline C10_HOST_DEVICE BFloat16 operator-(const BFloat16& a) {
+inline C10_HOST_DEVICE BFloat16 operator-(BFloat16 a) {
   return -static_cast<float>(a);
 }
 
-inline C10_HOST_DEVICE BFloat16& operator+=(BFloat16& a, const BFloat16& b) {
+inline C10_HOST_DEVICE BFloat16& operator+=(BFloat16& a, BFloat16 b) {
   a = a + b;
   return a;
 }
 
-inline C10_HOST_DEVICE BFloat16& operator-=(BFloat16& a, const BFloat16& b) {
+inline C10_HOST_DEVICE BFloat16& operator-=(BFloat16& a, BFloat16 b) {
   a = a - b;
   return a;
 }
 
-inline C10_HOST_DEVICE BFloat16& operator*=(BFloat16& a, const BFloat16& b) {
+inline C10_HOST_DEVICE BFloat16& operator*=(BFloat16& a, BFloat16 b) {
   a = a * b;
   return a;
 }
 
-inline C10_HOST_DEVICE BFloat16& operator/=(BFloat16& a, const BFloat16& b) {
+inline C10_HOST_DEVICE BFloat16& operator/=(BFloat16& a, BFloat16 b) {
   a = a / b;
   return a;
 }
 
-inline C10_HOST_DEVICE BFloat16& operator|(BFloat16& a, const BFloat16& b) {
+inline C10_HOST_DEVICE BFloat16& operator|(BFloat16& a, BFloat16 b) {
   a.x = a.x | b.x;
   return a;
 }
 
-inline C10_HOST_DEVICE BFloat16& operator^(BFloat16& a, const BFloat16& b) {
+inline C10_HOST_DEVICE BFloat16& operator^(BFloat16& a, BFloat16 b) {
   a.x = a.x ^ b.x;
   return a;
 }
 
-inline C10_HOST_DEVICE BFloat16& operator&(BFloat16& a, const BFloat16& b) {
+inline C10_HOST_DEVICE BFloat16& operator&(BFloat16& a, BFloat16 b) {
   a.x = a.x & b.x;
   return a;
 }
@@ -270,16 +251,16 @@ inline C10_HOST_DEVICE float operator/(float a, BFloat16 b) {
   return a / static_cast<float>(b);
 }
 
-inline C10_HOST_DEVICE float& operator+=(float& a, const BFloat16& b) {
+inline C10_HOST_DEVICE float& operator+=(float& a, BFloat16 b) {
   return a += static_cast<float>(b);
 }
-inline C10_HOST_DEVICE float& operator-=(float& a, const BFloat16& b) {
+inline C10_HOST_DEVICE float& operator-=(float& a, BFloat16 b) {
   return a -= static_cast<float>(b);
 }
-inline C10_HOST_DEVICE float& operator*=(float& a, const BFloat16& b) {
+inline C10_HOST_DEVICE float& operator*=(float& a, BFloat16 b) {
   return a *= static_cast<float>(b);
 }
-inline C10_HOST_DEVICE float& operator/=(float& a, const BFloat16& b) {
+inline C10_HOST_DEVICE float& operator/=(float& a, BFloat16 b) {
   return a /= static_cast<float>(b);
 }
 
@@ -386,11 +367,11 @@ inline C10_HOST_DEVICE BFloat16 operator/(int64_t a, BFloat16 b) {
 // Overloading < and > operators, because std::max and std::min use them.
 
 inline C10_HOST_DEVICE bool operator>(BFloat16& lhs, BFloat16& rhs) {
-  return float(lhs) > float(rhs);
+  return static_cast<float>(lhs) > static_cast<float>(rhs);
 }
 
 inline C10_HOST_DEVICE bool operator<(BFloat16& lhs, BFloat16& rhs) {
-  return float(lhs) < float(rhs);
+  return static_cast<float>(lhs) < static_cast<float>(rhs);
 }
 
 C10_CLANG_DIAGNOSTIC_POP()
@@ -430,9 +411,6 @@ class numeric_limits<c10::BFloat16> {
   static constexpr bool has_infinity = true;
   static constexpr bool has_quiet_NaN = true;
   static constexpr bool has_signaling_NaN = true;
-  static constexpr auto has_denorm = numeric_limits<float>::has_denorm;
-  static constexpr auto has_denorm_loss =
-      numeric_limits<float>::has_denorm_loss;
   static constexpr auto round_style = numeric_limits<float>::round_style;
   static constexpr bool is_iec559 = false;
   static constexpr bool is_bounded = true;

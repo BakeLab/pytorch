@@ -38,6 +38,25 @@ if(NOT SYCL_FOUND)
 endif()
 set(PYTORCH_FOUND_XPU TRUE)
 
+if(SYCL_COMPILER_VERSION LESS 20260100)
+  message(FATAL_ERROR
+    "PyTorch XPU requires oneAPI 2026.1 or newer. "
+    "Detected SYCL compiler version: ${SYCL_COMPILER_VERSION}.")
+endif()
+
+# SYCL library interface
+add_library(torch::sycl INTERFACE IMPORTED)
+
+set_property(
+    TARGET torch::sycl PROPERTY INTERFACE_INCLUDE_DIRECTORIES
+    ${SYCL_INCLUDE_DIR})
+set_property(
+    TARGET torch::sycl PROPERTY INTERFACE_LINK_DIRECTORIES
+    ${SYCL_LIBRARY_DIR})
+set_property(
+    TARGET torch::sycl PROPERTY INTERFACE_LINK_LIBRARIES
+    ${SYCL_LIBRARY})
+
 # xpurt
 add_library(torch::xpurt INTERFACE IMPORTED)
 set_property(
@@ -55,10 +74,10 @@ torch_xpu_get_arch_list(XPU_ARCH_FLAGS)
 # propagate to torch-xpu-ops
 set(TORCH_XPU_ARCH_LIST ${XPU_ARCH_FLAGS})
 
-# Ensure SYCL device code compiles with C++20 (matching CMAKE_CXX_STANDARD).
+# Ensure SYCL device code compiles with the same standard as host code.
 # SYCL_FLAGS flows into SYCL_COMPILE_FLAGS in torch-xpu-ops' BuildFlags.cmake
 # and is passed directly to icpx on the device compilation command line.
-list(APPEND SYCL_FLAGS -std=c++20)
+list(APPEND SYCL_FLAGS -std=c++${CMAKE_CXX_STANDARD})
 
 # Ensure USE_XPU is enabled.
 list(APPEND XPU_HOST_CXX_DEFINITIONS "USE_XPU")

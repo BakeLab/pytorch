@@ -29,55 +29,48 @@ through the `torch.distributed.backends` entry point group and loaded on first u
 - `nccl`: CUDA.
 - `nccl-lazy`: CUDA. Variant of `nccl` that runs collectives on one communicator and
   creates a 2-rank communicator per point-to-point peer pair on first use.
-- `nccl-legacy`: CUDA. The legacy `ProcessGroupNCCL` implementation.
-- `mpi`: only when PyTorch is built with MPI.
-- `ucc`: CPU and CUDA; only when PyTorch is built with UCC.
 - `xccl`: Intel XPU.
 - `fake`: no-op backend for testing.
 
 The table below shows which functions are available for use with a CPU or GPU
-for four of these backends. For NCCL, GPU refers to CUDA GPU while for XCCL to
+for three of these backends. For NCCL, GPU refers to CUDA GPU while for XCCL to
 XPU GPU.
 
-MPI supports CUDA only if the implementation used to build PyTorch supports it.
-
 ```{eval-rst}
-+----------------+-----------+-----------+-----------+-----------+
-| Backend        | ``gloo``  | ``mpi``   | ``nccl``  | ``xccl``  |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
-| Device         | CPU | GPU | CPU | GPU | CPU | GPU | CPU | GPU |
-+================+=====+=====+=====+=====+=====+=====+=====+=====+
-| send           | ✓   | ✘   | ✓   | ?   | ✘   | ✓   | ✘   | ✓   |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
-| recv           | ✓   | ✘   | ✓   | ?   | ✘   | ✓   | ✘   | ✓   |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
-| broadcast      | ✓   | ✓   | ✓   | ?   | ✘   | ✓   | ✘   | ✓   |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
-| all_reduce     | ✓   | ✓   | ✓   | ?   | ✘   | ✓   | ✘   | ✓   |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
-| reduce         | ✓   | ✓   | ✓   | ?   | ✘   | ✓   | ✘   | ✓   |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
-| all_gather     | ✓   | ✓   | ✓   | ?   | ✘   | ✓   | ✘   | ✓   |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
-| gather         | ✓   | ✓   | ✓   | ?   | ✘   | ✓   | ✘   | ✓   |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
-| scatter        | ✓   | ✓   | ✓   | ?   | ✘   | ✓   | ✘   | ✓   |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
-| reduce_scatter | ✓   | ✓   | ✘   | ✘   | ✘   | ✓   | ✘   | ✓   |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
-| all_to_all     | ✘   | ✘   | ✓   | ?   | ✘   | ✓   | ✘   | ✓   |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
-| barrier        | ✓   | ✘   | ✓   | ?   | ✘   | ✓   | ✘   | ✓   |
-+----------------+-----+-----+-----+-----+-----+-----+-----+-----+
++----------------+-----------+-----------+-----------+
+| Backend        | ``gloo``  | ``nccl``  | ``xccl``  |
++----------------+-----+-----+-----+-----+-----+-----+
+| Device         | CPU | GPU | CPU | GPU | CPU | GPU |
++================+=====+=====+=====+=====+=====+=====+
+| send           | ✓   | ✘   | ✘   | ✓   | ✘   | ✓   |
++----------------+-----+-----+-----+-----+-----+-----+
+| recv           | ✓   | ✘   | ✘   | ✓   | ✘   | ✓   |
++----------------+-----+-----+-----+-----+-----+-----+
+| broadcast      | ✓   | ✓   | ✘   | ✓   | ✘   | ✓   |
++----------------+-----+-----+-----+-----+-----+-----+
+| all_reduce     | ✓   | ✓   | ✘   | ✓   | ✘   | ✓   |
++----------------+-----+-----+-----+-----+-----+-----+
+| reduce         | ✓   | ✓   | ✘   | ✓   | ✘   | ✓   |
++----------------+-----+-----+-----+-----+-----+-----+
+| all_gather     | ✓   | ✓   | ✘   | ✓   | ✘   | ✓   |
++----------------+-----+-----+-----+-----+-----+-----+
+| gather         | ✓   | ✓   | ✘   | ✓   | ✘   | ✓   |
++----------------+-----+-----+-----+-----+-----+-----+
+| scatter        | ✓   | ✓   | ✘   | ✓   | ✘   | ✓   |
++----------------+-----+-----+-----+-----+-----+-----+
+| reduce_scatter | ✓   | ✓   | ✘   | ✓   | ✘   | ✓   |
++----------------+-----+-----+-----+-----+-----+-----+
+| all_to_all     | ✘   | ✘   | ✘   | ✓   | ✘   | ✓   |
++----------------+-----+-----+-----+-----+-----+-----+
+| barrier        | ✓   | ✘   | ✘   | ✓   | ✘   | ✓   |
++----------------+-----+-----+-----+-----+-----+-----+
 ```
 
 ### Backends that come with PyTorch
 
 PyTorch distributed package supports Linux (stable), macOS (stable), and Windows (prototype).
 By default for Linux, the Gloo and NCCL backends are built and included in PyTorch
-distributed (NCCL only when building with CUDA). MPI is an optional backend that can only be
-included if you build PyTorch from source. (e.g. building PyTorch on a host that has MPI
-installed.)
+distributed (NCCL only when building with CUDA).
 
 :::{note}
 As of PyTorch v1.8, Windows supports all collective communications backends but NCCL,
@@ -116,13 +109,11 @@ In the past, we were often asked: "which backend should I use?".
 
 - CPU hosts with InfiniBand interconnect
 
-  - If your InfiniBand has enabled IP over IB, use Gloo, otherwise,
-    use MPI instead. We are planning on adding InfiniBand support for
-    Gloo in the upcoming releases.
+  - Use Gloo with IP over IB.
 
 - CPU hosts with Ethernet interconnect
 
-  - Use Gloo, unless you have specific reasons to use MPI.
+  - Use Gloo.
 
 ### Common environment variables
 
@@ -166,8 +157,7 @@ You can tune NCCL communicators even further using `torch.distributed.ProcessGro
 set through the `config` attribute of `torch.distributed.ProcessGroupNCCL.Options`.
 Pass the `Options` to {func}`torch.distributed.init_process_group` or
 {func}`torch.distributed.new_group` as `pg_options`.
-The same `Options` type is used by the `nccl`, `nccl-lazy` and `nccl-legacy`
-backends. Learn more about them using `help`
+The same `Options` type is used by the `nccl` and `nccl-lazy` backends. Learn more about them using `help`
 (e.g. `help(torch.distributed.ProcessGroupNCCL.NCCLConfig)`) in the interpreter.
 
 (nccl-collective-config)=
@@ -199,7 +189,7 @@ agree on `cga_cluster_size`. Passing `None` preserves existing behavior and does
 not require nccl4py.
 
 Backends receive `config` as its attribute dictionary (`vars(config)`); a plain
-`dict` with the same keys is equivalent. `nccl-legacy`, `gloo` and the other built-in backends ignore it.
+`dict` with the same keys is equivalent. `gloo` and the other built-in backends ignore it.
 `nccl` rejects vendor options and unsupported operations. `all_to_all_single`
 with a config requires even splits on every rank. External NCCL group scopes are unsupported.
 
@@ -262,10 +252,6 @@ inconsistent 'UUID' assignment across ranks, and to prevent races during initial
 ```
 
 ```{eval-rst}
-.. autofunction:: is_mpi_available
-```
-
-```{eval-rst}
 .. autofunction:: is_nccl_available
 ```
 
@@ -281,10 +267,8 @@ inconsistent 'UUID' assignment across ranks, and to prevent races during initial
 .. autofunction:: torch.distributed.distributed_c10d.irecv
 .. autofunction:: torch.distributed.distributed_c10d.is_gloo_available
 .. autofunction:: torch.distributed.distributed_c10d.is_initialized
-.. autofunction:: torch.distributed.distributed_c10d.is_mpi_available
 .. autofunction:: torch.distributed.distributed_c10d.is_nccl_available
 .. autofunction:: torch.distributed.distributed_c10d.is_torchelastic_launched
-.. autofunction:: torch.distributed.distributed_c10d.is_ucc_available
 ```
 
 ```{eval-rst}
@@ -617,8 +601,7 @@ A window exposes a tensor on every rank of a group for one-sided (RMA) writes:
 a rank can write into a peer's tensor with {meth}`~torch.distributed.distributed_c10d.Window.put` without the peer
 posting a matching receive. Peers synchronize with {meth}`~torch.distributed.distributed_c10d.Window.signal` and
 {meth}`~torch.distributed.distributed_c10d.Window.wait_signal`. The `nccl` and `nccl-lazy` backends support
-windows when PyTorch is built against, and runs with, NCCL 2.29 or later. `nccl-legacy` does not, nor does `nccl`
-when `TORCH_DIST_USE_NCCL2=0` selects the legacy implementation.
+windows when PyTorch is built against, and runs with, NCCL 2.29 or later. The `nccl` backend does not support windows when `TORCH_DIST_USE_NCCL2=0` selects the legacy implementation.
 {func}`~torch.distributed.distributed_c10d._supports_window` only checks the backend and NCCL version:
 registration can still fail if no transport between the ranks supports
 symmetric memory (e.g. no NVLink or InfiniBand).
@@ -758,8 +741,8 @@ is guaranteed to support two methods:
   default stream without further synchronization.
 - `wait()` - in the case of CPU collectives, will block the process until the operation is completed. In the case
   of CUDA collectives, will block the currently active CUDA stream until the operation is completed (but will not block the CPU).
-- `get_future()` - returns `torch._C.Future` object. Supported for NCCL, also supported for most operations on GLOO
-  and MPI, except for peer to peer operations.
+- `get_future()` - returns `torch._C.Future` object. Supported for NCCL and for most operations on GLOO,
+  except for peer-to-peer operations.
   Note: as we continue adopting Futures and merging APIs, `get_future()` call might become redundant.
 
 **Example**
@@ -935,8 +918,8 @@ Key-Value Stores: {class}`~torch.distributed.TCPStore`,
 
 ## Profiling Collective Communication
 
-Note that you can use `torch.profiler` (recommended, only available after 1.8.1) or `torch.autograd.profiler` to profile collective communication and point-to-point communication APIs mentioned here. All out-of-the-box backends (`gloo`,
-`nccl`, `mpi`) are supported and collective communication usage will be rendered as expected in profiling output/traces. Profiling your code is the same as any regular torch operator:
+Note that you can use `torch.profiler` (recommended, only available after 1.8.1) or `torch.autograd.profiler` to profile collective communication and point-to-point communication APIs mentioned here. All built-in backends (`gloo`,
+`nccl`, `xccl`) are supported and collective communication usage will be rendered as expected in profiling output/traces. Profiling your code is the same as any regular torch operator:
 
 ```
 import torch

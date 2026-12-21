@@ -303,7 +303,7 @@ struct CppNode : public Node {
   void release_variables() override;
   void release_resources() override;
 
-  void set_ctx_grad_fn(c10::intrusive_ptr<Node> node);
+  void set_ctx_grad_fn(const c10::intrusive_ptr<Node>& node);
   void save_variables_to_ctx();
 
   void compiled_args(CompiledNodeArgs& args) const override {
@@ -451,15 +451,15 @@ inline void extract_vars(
 }
 
 template <typename T>
-std::enable_if_t<std::is_same_v<T, variable_list>, T> to_output_type(
-    std::vector<std::optional<Variable>>& output_list) {
+T to_output_type(
+    std::vector<std::optional<Variable>>& output_list) requires (std::is_same_v<T, variable_list>) {
   return c10::fmap(
       output_list, [](const std::optional<Variable>& var) { return *var; });
 }
 
 template <typename T>
-std::enable_if_t<std::is_same_v<T, Variable>, T> to_output_type(
-    std::vector<std::optional<Variable>>& output_list) {
+T to_output_type(
+    std::vector<std::optional<Variable>>& output_list) requires (std::is_same_v<T, Variable>) {
   return *output_list[0];
 }
 
@@ -596,8 +596,8 @@ void CppNode<T>::save_variables_to_ctx() {
 }
 
 template <class T>
-void CppNode<T>::set_ctx_grad_fn(c10::intrusive_ptr<Node> node) {
-  ctx_.grad_fn_ = std::move(node);
+void CppNode<T>::set_ctx_grad_fn(const c10::intrusive_ptr<Node>& node) {
+  ctx_.grad_fn_ = node;
 }
 
 } // namespace torch::autograd

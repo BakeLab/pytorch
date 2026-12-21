@@ -86,17 +86,12 @@ from torch.testing._internal.common_utils import (
     HardwareClassification,
     IS_FBCODE,
     IS_MACOS,
-    IS_ARM64,
-    IS_LINUX,
-    IS_CPU_CAPABILITY_SVE256,
-    IS_WINDOWS,
     TEST_WITH_CROSSREF,
     run_tests,
     skipIfTorchDynamo,
-    xfailIf,
     xfailIfNoAcceleratorTriton,
 )
-from torch.testing._internal.jit_utils import JitTestCase
+from torch.testing._internal.common_utils import TestCase
 
 import json
 import tempfile
@@ -273,9 +268,7 @@ def _parse_profiler_trace_lines(traces: str) -> list[tuple[str, str, str]]:
     return lines
 
 
-class TestFX(JitTestCase):
-    hw_classification = HardwareClassification.GENERIC
-
+class TestFX(TestCase):
     def setUp(self):
         super().setUp()
         # Checking for mutable operations while tracing is feature flagged
@@ -285,7 +278,7 @@ class TestFX(JitTestCase):
         )
         torch.fx.proxy.TracerBase.check_mutable_operations = True
 
-        if not (IS_FBCODE or IS_WINDOWS or IS_MACOS):
+        if not (IS_FBCODE or IS_MACOS):
             lib_file_path = find_library_location("libtorchbind_test.so")
             torch.ops.load_library(str(lib_file_path))
 
@@ -329,7 +322,7 @@ class TestFX(JitTestCase):
                 )
 
         m = MyModule()
-        gm = symbolic_trace(m)
+        symbolic_trace(m)
 
         class M2(torch.nn.Module):
             def forward(self, A):
@@ -1464,7 +1457,7 @@ class TestFX(JitTestCase):
 
     @unittest.skipIf(IS_FBCODE or IS_WINDOWS or IS_MACOS, 'non-portable load_library call used in test')
     def test_native_callable(self):
-        if IS_FBCODE or IS_WINDOWS or IS_MACOS:
+        if IS_FBCODE or IS_MACOS:
             raise unittest.SkipTest("non-portable load_library call used in test")
         # This test exercises the case where we use FX to translate from Python
         # code to some native callable object
@@ -2066,7 +2059,6 @@ class TestFX(JitTestCase):
         tracer_2.trace(AutowrapFnTest2())
         self.assertEqual(traced(torch.rand(4)), 2)
 
-
     _LAZY = object()
 
     def _lazy_globals(self, name, resolve, **values):
@@ -2283,34 +2275,7 @@ class TestFX(JitTestCase):
             _wrapped_fns_to_patch.pop((id(module_globals), "not_defined_yet"))
         self.assertEqual(gm(torch.ones(1)), torch.full((1,), 2.0))
 
-    def test_script_a_caller_of_a_wrapped_function_on_another_thread_during_a_trace(self):
-        # TorchScript compiling FX's wrapper for ``scaled`` resolves ``Scale`` in
-        # torch/fx/_symbolic_trace.py's globals and fails with "Unknown type name".
-        from fx import lazy_wrap_helper
-
-        results = []
-
-        def script_double():
-            double = lazy_wrap_helper.double
-            fn = types.FunctionType(double.__code__, double.__globals__)
-            try:
-                results.append(torch.jit._script.script(fn)(torch.ones(1)).item())
-            except Exception as e:
-                results.append(e)
-
-        class M(torch.nn.Module):
-            def forward(self, x):
-                t = threading.Thread(target=script_double)
-                t.start()
-                t.join()
-                return x
-
-        torch.fx.symbolic_trace(M())
-        self.assertEqual(results, [2.0])
-
-    def test_lazy_import_body_scripts_a_function_calling_a_wrapped_helper(self):
-        # TorchScript compiling FX's wrapper for ``scaled`` resolves ``Scale`` in
-        # torch/fx/_symbolic_trace.py's globals and fails with "Unknown type name".
+    def test_lazy_import_body_calls_a_wrapped_helper(self):
         from fx import lazy_wrap_helper
 
         resolved = []
@@ -2318,7 +2283,7 @@ class TestFX(JitTestCase):
         def resolve(d):
             double = lazy_wrap_helper.double
             fn = types.FunctionType(double.__code__, double.__globals__)
-            resolved.append(torch.jit._script.script(fn)(torch.ones(1)).item())
+            resolved.append(fn(torch.ones(1)).item())
             return 1
 
         def child_forward(self, x):
@@ -2348,17 +2313,16 @@ class TestFX(JitTestCase):
 
     @unittest.skipIf(not hasattr(importlib, "is_lazy_import"), "needs a lazy-import runtime")
     def test_symbolic_trace_on_a_real_lazy_import_runtime(self):
-        # Same scenario as test_lazy_import_body_scripts_a_function_calling_a_wrapped_helper
+        # Same scenario as test_lazy_import_body_calls_a_wrapped_helper
         # with real lazy imports: lazy_body resolves from the root forward's globals,
         # lazy_body2 from the globals of a child forward defined in another file.
-        # Each body scripts a fresh function so torch.jit.script's per-function
-        # cache cannot reuse lazy_body's compilation for lazy_body2.
+        # Each body creates a function from its lazily imported globals.
         # No CI runner has a PEP 690 interpreter, so this is skipped in CI and
         # kept for manual runs on one.
         from fx import lazy_wrap_helper
 
         helper_src = inspect.getsource(lazy_wrap_helper)
-        body_src = "import torch, types\nimport lazy_wrap_helper\nd = lazy_wrap_helper.double\nSCALE = torch.jit._script.script(types.FunctionType(d.__code__, d.__globals__))(torch.ones(1)).item()\n"
+        body_src = "import torch, types\nimport lazy_wrap_helper\nd = lazy_wrap_helper.double\nSCALE = types.FunctionType(d.__code__, d.__globals__)(torch.ones(1)).item()\n"
         files = {
             "lazy_wrap_helper.py": helper_src,
             "lazy_body.py": body_src,
@@ -3160,7 +3124,6 @@ def forward(self, x : _torch_Tensor_) -> _torch_Tensor_:
                         f"Expected tensor_meta[1].shape == torch.Size([]), "
                         f"got {tensor_meta[1].shape}"
                     )
-    @xfailIf(IS_ARM64 and IS_LINUX and IS_CPU_CAPABILITY_SVE256) # RuntimeError: label is too far
     def test_shape_prop_layout_3d(self):
         class ConvTest3d(torch.nn.Module):
             def __init__(self) -> None:
@@ -3519,13 +3482,11 @@ def forward(self, x : _torch_Tensor_) -> _torch_Tensor_:
         input = torch.randn(3, 4)
         self.assertEqual(new_gm(input), gm(input))
 
-
-
     def test_optional_typing_dict_placeholder_annotation_python314(self):
         class OptionalTypingDictModule(torch.nn.Module):
             def forward(
                 self,
-                value: typing.Optional[  # noqa: UP045
+                value: typing.Optional[
                     typing.Dict[  # noqa: UP006
                         int, typing.Tuple[torch.Tensor, torch.Tensor]  # noqa: UP006
                     ]
@@ -4194,7 +4155,7 @@ def forward(self, x : _torch_Tensor_) -> _torch_Tensor_:
 
     @unittest.skipIf(IS_FBCODE or IS_WINDOWS or IS_MACOS, 'torch.classes._TorchScriptTesting._StackString is registered, skipping')
     def test_torchbind_class_attribute_in_fx(self):
-        if IS_FBCODE or IS_WINDOWS or IS_MACOS:
+        if IS_FBCODE or IS_MACOS:
             self.skipTest(
                 "torch.classes._TorchScriptTesting._StackString is registered, skipping"
             )
@@ -4212,7 +4173,7 @@ def forward(self, x : _torch_Tensor_) -> _torch_Tensor_:
 
     @unittest.skipIf(IS_FBCODE or IS_WINDOWS or IS_MACOS, 'torch.classes._TorchScriptTesting._ReLUClass is registered, skipping')
     def test_torchbind_class_attribute_in_fx_tensor_arg(self):
-        if IS_FBCODE or IS_WINDOWS or IS_MACOS:
+        if IS_FBCODE or IS_MACOS:
             self.skipTest(
                 "torch.classes._TorchScriptTesting._ReLUClass is registered, skipping"
             )
@@ -4231,27 +4192,13 @@ def forward(self, x : _torch_Tensor_) -> _torch_Tensor_:
         input = torch.randn(3, 4)
         self.assertEqual(traced(input), m(input))
 
-        self.assertTrue(any(n.op == "call_method" for n in traced.graph.nodes))
-
-    def test_script_method_trace(self):
-        class Scripted(torch.nn.Module):
-            def forward(self, x):
-                return torch.relu(x)
-
-        class Holder(torch.nn.Module):
-            def __init__(self) -> None:
-                super().__init__()
-                self.s = torch.jit._script.script(Scripted())
-
-            def forward(self, x):
-                return self.s(x)
-
-        h = Holder()
-        traced = symbolic_trace(h)
-        input = torch.randn(3, 4)
-        self.assertEqual(traced(input), h(input))
-
-        self.assertTrue(any(n.op == "call_method" for n in traced.graph.nodes))
+        # The call_method node has to name the torchbind object as its receiver.
+        # Asserting only that some call_method exists would also accept a graph
+        # calling `run` on the tensor, which does not execute.
+        (call,) = [n for n in traced.graph.nodes if n.op == "call_method"]
+        self.assertEqual(call.target, "run")
+        self.assertEqual(call.args[0].op, "get_attr")
+        self.assertEqual(call.args[1].op, "placeholder")
 
     def test_namedtuple_return_trace(self):
         class NamedTupReturn(torch.nn.Module):
@@ -4355,8 +4302,6 @@ def forward(self, x : _torch_Tensor_) -> _torch_Tensor_:
         proc.join()
         self.assertEqual(proc.exitcode, 0)
 
-
-
     def test_snake_case(self):
         class M(torch.nn.Module):
             def __init__(self) -> None:
@@ -4448,12 +4393,13 @@ def forward(self, x : _torch_Tensor_) -> _torch_Tensor_:
 
         traced.recompile()
 
-        with self.capture_stderr() as captured:
+        captured = io.StringIO()
+        with contextlib.redirect_stderr(captured):
             with self.assertRaises(TypeError):
                 traced(5)
 
         self.assertRegex(
-            captured[0],
+            captured.getvalue(),
             r"Call using an FX-traced Module, line .* of the "
             r"traced Module's generated forward function:",
         )
@@ -5855,7 +5801,7 @@ def run_getitem_target():
         _wrapped_methods_to_patch.pop()
 
 
-class TestFXCUDA(JitTestCase):
+class TestFXCUDA(TestCase):
     hw_classification = HardwareClassification.CUDA
 
     def setUp(self):
@@ -5948,24 +5894,13 @@ class TestFXCUDA(JitTestCase):
         else:
             kernel_event = "cudaLaunchKernel"
             kernel_event_relu = "cudaLaunchKernel"
-
-        if IS_WINDOWS:
-            self._assert_profiler_stack_traces_for_nodes(
-                actual_traces,
-                {
-                    "addmm": ("linear",),
-                    "relu": ("relu",),
-                    "addmm_1": ("linear",),
-                },
-            )
-        else:
-            # cuBLASLt's internal capture checks need not all appear in the trace.
-            actual_traces = "\n".join(
-                line
-                for line in actual_traces.splitlines()
-                if not line.startswith("event=cudaStreamIsCapturing ")
-            )
-            expected = f"""\
+        # cuBLASLt's internal capture checks need not all appear in the trace.
+        actual_traces = "\n".join(
+            line
+            for line in actual_traces.splitlines()
+            if not line.startswith("event=cudaStreamIsCapturing ")
+        )
+        expected = f"""\
 event=aten::t node=t stack_trace=x = self.linear1(x)
 event=aten::transpose node=t stack_trace=x = self.linear1(x)
 event=aten::as_strided node=t stack_trace=x = self.linear1(x)
@@ -5979,7 +5914,7 @@ event=aten::transpose node=t_1 stack_trace=x = self.linear2(x)
 event=aten::as_strided node=t_1 stack_trace=x = self.linear2(x)
 event=aten::addmm node=addmm_1 stack_trace=x = self.linear2(x)
 event={kernel_event} node=addmm_1 stack_trace=x = self.linear2(x)"""
-            self.assertExpectedInline(actual_traces, expected)
+        self.assertExpectedInline(actual_traces, expected)
 
     @torch.fx.experimental._config.patch("enrich_profiler_metadata", True)
     def test_profiler_multiple_modules(self, device):
@@ -6178,16 +6113,12 @@ class TestFXDevice(JitTestCase):
 instantiate_device_type_tests(TestFXDevice, globals())
 
 
-class TestOperatorSignatures(JitTestCase):
+class TestOperatorSignatures(TestCase):
     hw_classification = HardwareClassification.CPU
 
     @preserves_device_selection
     def setUp(self):
-        # Don't call super().setUp() — JitTestCase.setUp installs JIT emit
-        # hooks that cause segfaults during process cleanup. Record state
-        # baselines that tearDown checks for.
-        self._prev_torch_function_mode_stack_len = torch._C._len_torch_function_stack()
-        self._prev_torch_function_state = torch._C._get_torch_function_state()
+        super().setUp()
         # Checking for mutable operations while tracing is feature flagged
         # Enable it in testing but not by default
         self.orig_tracer_mutable_flag = (
@@ -6225,9 +6156,7 @@ class TestOperatorSignatures(JitTestCase):
                 raise RuntimeError(f"Did not match any schemas for op {op.name}!")
 
 
-class TestFXAPIBackwardCompatibility(JitTestCase):
-    hw_classification = HardwareClassification.GENERIC
-
+class TestFXAPIBackwardCompatibility(TestCase):
     def setUp(self):
         super().setUp()
         self.maxDiff = None
@@ -6591,9 +6520,7 @@ class TestFXAPIBackwardCompatibility(JitTestCase):
 
 # This is failing on Python 3.12 : https://github.com/pytorch/pytorch/issues/119454
 @unittest.skipIf(sys.version_info >= (3, 12), "Failing on python 3.12+")
-class TestFunctionalTracing(JitTestCase):
-    hw_classification = HardwareClassification.GENERIC
-
+class TestFunctionalTracing(TestCase):
     def setUp(self):
         super().setUp()
         # Checking for mutable operations while tracing is feature flagged
@@ -6865,135 +6792,6 @@ TestFunctionalTracing.generate_tests()
 
 
 instantiate_device_type_tests(TestOperatorSignatures, globals(), only_for="cpu")
-
-
-@skipIfTorchDynamo("too slow")
-@skipIfNoTorchVision
-class TestVisionTracing(JitTestCase):
-    hw_classification = HardwareClassification.GENERIC
-
-    def setUp(self):
-        # Don't call super().setUp() — JitTestCase.setUp installs JIT emit
-        # hooks that cause segfaults during process cleanup. Record state
-        # baselines that tearDown checks for.
-        self._prev_torch_function_mode_stack_len = torch._C._len_torch_function_stack()
-        self._prev_torch_function_state = torch._C._get_torch_function_state()
-        # Checking for mutable operations while tracing is feature flagged
-        # Enable it in testing but not by default
-        self.orig_tracer_mutable_flag = (
-            torch.fx.proxy.TracerBase.check_mutable_operations
-        )
-        torch.fx.proxy.TracerBase.check_mutable_operations = True
-
-    def tearDown(self):
-        torch.fx.proxy.TracerBase.check_mutable_operations = (
-            self.orig_tracer_mutable_flag
-        )
-
-    PROXY_ITERATED = (TraceError, r"Proxy object cannot be iterated")
-
-    UNTRACEABLE_MODELS = {
-        "fasterrcnn_resnet50_fpn": PROXY_ITERATED,
-        "fasterrcnn_resnet50_fpn_v2": PROXY_ITERATED,
-        "fasterrcnn_mobilenet_v3_large_320_fpn": PROXY_ITERATED,
-        "fasterrcnn_mobilenet_v3_large_fpn": PROXY_ITERATED,
-        "maskrcnn_resnet50_fpn": PROXY_ITERATED,
-        "maskrcnn_resnet50_fpn_v2": PROXY_ITERATED,
-        "keypointrcnn_resnet50_fpn": PROXY_ITERATED,
-        "retinanet_resnet50_fpn": PROXY_ITERATED,
-        "retinanet_resnet50_fpn_v2": PROXY_ITERATED,
-        "ssd300_vgg16": PROXY_ITERATED,
-        "fcos_resnet50_fpn": PROXY_ITERATED,
-        "ssdlite320_mobilenet_v3_large": PROXY_ITERATED,
-    }
-
-    output_transform = {
-        "fcn_resnet50": lambda x: x["out"],
-        "fcn_resnet101": lambda x: x["out"],
-        "deeplabv3_resnet50": lambda x: x["out"],
-        "deeplabv3_resnet101": lambda x: x["out"],
-        "deeplabv3_mobilenet_v3_large": lambda x: x["out"],
-        "lraspp_mobilenet_v3_large": lambda x: x["out"],
-        "fasterrcnn_resnet50_fpn": lambda x: x[1],
-        "fasterrcnn_mobilenet_v3_large_fpn": lambda x: x[1],
-        "fasterrcnn_mobilenet_v3_large_320_fpn": lambda x: x[1],
-        "maskrcnn_resnet50_fpn": lambda x: x[1],
-        "keypointrcnn_resnet50_fpn": lambda x: x[1],
-        "retinanet_resnet50_fpn": lambda x: x[1],
-    }
-
-    @classmethod
-    def generate_test_fn(cls, name, x, kwargs):
-        def run_test(self):
-            model = torchvision_models.get_model(name, **kwargs)
-            model = model.eval()
-            if name in self.UNTRACEABLE_MODELS:
-                err, exc = self.UNTRACEABLE_MODELS[name]
-                with self.assertRaisesRegex(err, exc):
-                    graph = symbolic_trace(model)
-            else:
-                out_transform = self.output_transform.get(name, lambda x: x)
-                graph: torch.fx.GraphModule = symbolic_trace(model)
-                a = out_transform(model(x))
-                b = out_transform(graph(x))
-                self.assertEqual(a, b)
-
-        return run_test
-
-    @classmethod
-    def generate_classification_tests(cls):
-        for k in torchvision_models.list_models(module=torchvision_models):
-            test_name = "test_torchvision_models_" + k
-            x = (
-                torch.rand(1, 3, 299, 299)
-                if k == "inception_v3"
-                else torch.rand(1, 3, 224, 224)
-            )
-            kwargs = dict(num_classes=50)
-            model_test = cls.generate_test_fn(k, x, kwargs)
-            setattr(cls, test_name, model_test)
-
-    @classmethod
-    def generate_segmentation_tests(cls):
-        for k in torchvision_models.list_models(module=torchvision_models.segmentation):
-            test_name = "test_torchvision_models_segmentation_" + k
-            x = torch.rand(1, 3, 32, 32)
-            kwargs = dict(num_classes=10, pretrained_backbone=False)
-            model_test = cls.generate_test_fn(k, x, kwargs)
-            setattr(cls, test_name, model_test)
-
-    @classmethod
-    def generate_detection_tests(cls):
-        for k in torchvision_models.list_models(module=torchvision_models.detection):
-            test_name = "test_torchvision_models_detection_" + k
-            x = [torch.rand(3, 300, 300)]
-            kwargs = dict(num_classes=10, pretrained_backbone=False)
-            model_test = cls.generate_test_fn(k, x, kwargs)
-            setattr(cls, test_name, model_test)
-
-    @classmethod
-    def generate_video_tests(cls):
-        for k in torchvision_models.list_models(module=torchvision_models.video):
-            test_name = "test_torchvision_models_video_" + k
-            x = (
-                torch.rand(1, 3, 4, 112, 112)
-                if k not in {"mvit_v1_b", "mvit_v2_s", "s3d"}
-                else torch.rand(1, 3, 16, 224, 224)
-            )
-            kwargs = dict(num_classes=50)
-            model_test = cls.generate_test_fn(k, x, kwargs)
-            setattr(cls, test_name, model_test)
-
-    @classmethod
-    def generate_tests(cls):
-        cls.generate_classification_tests()
-        cls.generate_detection_tests()
-        cls.generate_segmentation_tests()
-        cls.generate_video_tests()
-
-
-if HAS_TORCHVISION:
-    TestVisionTracing.generate_tests()
 
 
 if __name__ == "__main__":

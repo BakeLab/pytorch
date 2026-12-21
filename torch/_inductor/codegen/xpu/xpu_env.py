@@ -13,8 +13,9 @@ log = logging.getLogger(__name__)
 @functools.lru_cache(1)
 def get_xpu_arch_for_sycl_tla() -> str | None:
     name2arch = {
-        XPUCodename.PVC: "Xe12",
         XPUCodename.BMG: "Xe20",
+        XPUCodename.LNL: "Xe20",
+        XPUCodename.PTL: "Xe30",
     }
 
     codename = get_xpu_codename()

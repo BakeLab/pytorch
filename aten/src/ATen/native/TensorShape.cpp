@@ -3,8 +3,6 @@
 #include <c10/core/ScalarType.h>
 #include <c10/core/SymInt.h>
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/AccumulateType.h>
-#include <ATen/Dispatch.h>
 #include <ATen/ExpandUtils.h>
 #include <ATen/FakeTensor.h>
 #include <ATen/InferSize.h>
@@ -14,8 +12,6 @@
 #include <ATen/TensorSubclassLikeUtils.h>
 #include <ATen/WrapDimUtils.h>
 #include <ATen/core/DimVector.h>
-#include <ATen/core/IListRef.h>
-#include <ATen/core/Tensor.h>
 #include <ATen/core/functional.h>
 #include <ATen/native/Copy.h>
 #include <ATen/native/NonSymbolicBC.h>
@@ -26,27 +22,18 @@
 #include <ATen/native/cpu/CatKernel.h>
 #include <ATen/native/cpu/SerialStackImpl.h>
 #include <ATen/native/cpu/StackKernel.h>
-#include <ATen/quantized/QTensorImpl.h>
-#include <c10/core/Contiguity.h>
 #include <c10/core/GradMode.h>
 #include <c10/core/impl/FakeTensorModeTLS.h>
 #include <c10/util/Exception.h>
 #include <c10/util/SmallVector.h>
-#include <c10/util/accumulate.h>
 #include <c10/util/irange.h>
 #include <optional>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_chunk_cat_native.h>
 #include <ATen/ops/_convert_indices_from_coo_to_csr.h>
 #include <ATen/ops/_convert_indices_from_csr_to_coo.h>
 #include <ATen/ops/_foreach_copy.h>
 #include <ATen/ops/_make_dual.h>
-#include <ATen/ops/_mkldnn_reshape.h>
-#include <ATen/ops/_mkldnn_transpose.h>
 #include <ATen/ops/_reshape_alias_native.h>
 #include <ATen/ops/_reshape_copy_native.h>
 #include <ATen/ops/_reshape_from_tensor_native.h>
@@ -96,7 +83,6 @@
 #include <ATen/ops/dstack_native.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_like.h>
-#include <ATen/ops/empty_quantized.h>
 #include <ATen/ops/expand_as_native.h>
 #include <ATen/ops/expand_native.h>
 #include <ATen/ops/flatten_dense_tensors_native.h>
@@ -180,10 +166,11 @@
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/zeros_like.h>
 #include <ATen/ops/zeros_native.h>
-#endif
 
 #include <algorithm>
 #include <cstdint>
+#include <numeric>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -222,8 +209,8 @@ TORCH_PRECOMPUTE_META_FUNC(cat)(const ITensorListRef& tensors, int64_t dim) {
 
   // Look for the first valid tensor.
   size_t valid = materialized.size();
-  for (const auto i : c10::irange(materialized.size())) {
-    if (!at::native::cat_should_skip_tensor(materialized[i].get())) {
+  for (auto&& [i, materialized_elem] : std::views::enumerate(materialized)) {
+    if (!at::native::cat_should_skip_tensor(materialized_elem.get())) {
       valid = i;
       break;
     }
@@ -272,8 +259,8 @@ TORCH_PRECOMPUTE_META_FUNC(cat)(const ITensorListRef& tensors, int64_t dim) {
     // It should have the same shape as any other valid tensor,
     // except in the dimension 'dim'.
     size_t size_at_dim = 0;
-    for (const auto i : c10::irange(materialized.size())) {
-      const Tensor& t = materialized[i];
+    for (auto&& [i, materialized_elem] : std::views::enumerate(materialized)) {
+      const Tensor& t = materialized_elem;
       all_same_dtype = all_same_dtype && out_dtype == t.scalar_type();
       if (!at::native::cat_should_skip_tensor(t)) {
         at::native::check_cat_shape_except_dim(materialized[valid], t, dim, i);
@@ -424,9 +411,9 @@ Tensor& set_storage_meta__symint(
 
       c10::SymInt new_size_bytes = result.is_contiguous()
           ? at::detail::computeStorageNbytesContiguous(
-                size, itemsize, std::move(storage_offset))
+                size, itemsize, storage_offset)
           : at::detail::computeStorageNbytes(
-                size, stride, itemsize, std::move(storage_offset));
+                size, stride, itemsize, storage_offset);
 
       if (new_size_bytes.has_hint() && storage.sym_nbytes().has_hint() &&
           (new_size_bytes > storage.sym_nbytes())) {
@@ -817,8 +804,8 @@ static Tensor cat_sparse_impl(
   if (wrapped < sparse_dim) {
     indices.reserve(tensors.size());
     values.reserve(tensors.size());
-    for (const auto i : c10::irange(tensors.size())) {
-      const Tensor& t = tensors[i];
+    for (auto&& [i, tensor] : std::views::enumerate(tensors)) {
+      const Tensor& t = tensor;
       check_cat_sparse_dims(t, i, sizes, wrapped, sparse_dim, dense_dim);
       indices.push_back(t._indices());
       values.push_back(t._values());
@@ -836,8 +823,8 @@ static Tensor cat_sparse_impl(
     // and idxs[1][6:9] by 14.
     int64_t col = 0;
     int64_t cumulative_offset = 0;
-    for (const auto i : c10::irange(tensors.size())) {
-      const Tensor& t = tensors[i];
+    for (auto&& [i, tensor] : std::views::enumerate(tensors)) {
+      const Tensor& t = tensor;
       int64_t this_piece_size = t._nnz();
       // cumulative_offset is zero for the first piece, so
       // don't waste time doing this operation unless i > 0.
@@ -893,8 +880,8 @@ static Tensor cat_sparse_impl(
     std::vector<Tensor> idxs_pieces;
     vals_pieces.reserve(tensors.size());
     idxs_pieces.reserve(tensors.size());
-    for (const auto i : c10::irange(tensors.size())) {
-      const Tensor& t = tensors[i];
+    for (auto&& [i, tensors_elem] : std::views::enumerate(tensors)) {
+      const Tensor& t = tensors_elem;
       check_cat_sparse_dims(t, i, sizes, wrapped, sparse_dim, dense_dim);
       // dimension 0 of values corresponds to the number of values,
       // rather than to any logical dimension of the sparse tensor.
@@ -1310,23 +1297,6 @@ Tensor sum_to_size_symint(const Tensor& self, SymIntArrayRef size) {
 
 // We currently do not support per-channel quant for unfold, diagonal, expand,
 // permute.
-// TODO: Make this an aten function and replace as_strided_qtensorimpl once that
-// is done.
-static Tensor make_qtensor(
-    const Tensor& self,
-    IntArrayRef size,
-    IntArrayRef stride,
-    QuantizerPtr quantizer) {
-  auto result = at::detail::make_tensor<QTensorImpl>(
-      c10::TensorImpl::VIEW,
-      Storage(self.storage()),
-      self.key_set(),
-      self.dtype(),
-      quantizer);
-  setStrided(result, size, stride, self.storage_offset());
-  return result;
-}
-
 // Outside Meta kernels a view keeps its input's fake metadata. Inside a
 // kernel it is a new Meta output; see Note [C++ fake outputs inside Meta
 // kernels].
@@ -1390,53 +1360,6 @@ Tensor as_strided_tensorimpl_meta_symint(
   setStridedUnchecked(
       result, sym_size, sym_stride, std::move(sym_storage_offset));
   maybe_copy_fake_tensor_metadata(self, result.unsafeGetTensorImpl());
-  return result;
-}
-
-Tensor as_strided_qtensorimpl(
-    const Tensor& self,
-    IntArrayRef size,
-    IntArrayRef stride,
-    std::optional<int64_t> storage_offset_) {
-  auto storage_offset = storage_offset_.value_or(self.storage_offset());
-  auto quantizer = get_qtensorimpl(self)->quantizer();
-  TORCH_CHECK(
-      quantizer->qscheme() == QScheme::PER_TENSOR_AFFINE,
-      "Setting strides is possible only on uniformly quantized tensor");
-  auto result = at::detail::make_tensor<QTensorImpl>(
-      c10::TensorImpl::VIEW,
-      Storage(self.storage()),
-      self.key_set(),
-      self.dtype(),
-      quantizer);
-  setStrided(result, size, stride, storage_offset);
-  return result;
-}
-
-// This is an overloaded function similar to
-// Tensor as_strided_qtensorimpl(const Tensor& self, IntArrayRef size,
-// IntArrayRef stride, std::optional<int64_t> storage_offset_) and is currently
-// not available through the dispatcher. The additional input, quantizer, is
-// called by the select & slice methods.
-// TODO: Make this function compatible with the dispatcher
-static Tensor as_strided_qtensorimpl(
-    const Tensor& self,
-    IntArrayRef size,
-    IntArrayRef stride,
-    std::optional<int64_t> storage_offset_,
-    QuantizerPtr quantizer) {
-  auto storage_offset = storage_offset_.value_or(self.storage_offset());
-  TORCH_CHECK(
-      (quantizer->qscheme() == QScheme::PER_TENSOR_AFFINE) ||
-          (quantizer->qscheme() == QScheme::PER_CHANNEL_AFFINE),
-      "Setting strides is possible only on uniformly or per channel quantized tensors");
-  auto result = at::detail::make_tensor<QTensorImpl>(
-      c10::TensorImpl::VIEW,
-      Storage(self.storage()),
-      self.key_set(),
-      self.dtype(),
-      quantizer);
-  setStrided(result, size, stride, storage_offset);
   return result;
 }
 
@@ -1855,8 +1778,7 @@ Tensor repeat(const Tensor& self, IntArrayRef repeats) {
   // number of source dimensions.
   int64_t num_new_dimensions = repeats.size() - self.dim();
   DimVector padded_size(num_new_dimensions, 1);
-  padded_size.insert(
-      padded_size.end(), self.sizes().begin(), self.sizes().end());
+  padded_size.append_range(self.sizes());
   DimVector target_size(repeats.size());
   bool zero_tensor = false;
   for (const auto idx : c10::irange(repeats.size())) {
@@ -1869,11 +1791,7 @@ Tensor repeat(const Tensor& self, IntArrayRef repeats) {
   Tensor xtensor = self.expand(padded_size);
 
   Tensor urtensor;
-  if (self.is_quantized()) {
-    urtensor = at::empty_quantized(target_size, self);
-  } else {
-    urtensor = at::empty(target_size, self.options());
-  }
+  urtensor = at::empty(target_size, self.options());
 
   // return an empty tensor if one of the repeat dimensions is zero
   if (zero_tensor) {
@@ -1937,20 +1855,11 @@ static Tensor alias_with_sizes_and_strides(
   //(storage is sufficient, strides are non-negative, strides and sizes array
   // size is the same)
   Tensor self_;
-  if (self.is_quantized()) {
-    self_ = at::detail::make_tensor<QTensorImpl>(
-        c10::TensorImpl::VIEW,
-        Storage(self.storage()),
-        self.key_set(),
-        self.dtype(),
-        get_qtensorimpl(self)->quantizer());
-  } else {
-    self_ = at::detail::make_tensor<TensorImpl>(
-        c10::TensorImpl::VIEW,
-        Storage(self.storage()),
-        self.key_set(),
-        self.dtype());
-  }
+  self_ = at::detail::make_tensor<TensorImpl>(
+      c10::TensorImpl::VIEW,
+      Storage(self.storage()),
+      self.key_set(),
+      self.dtype());
   auto* self_tmp_ = self_.unsafeGetTensorImpl();
   if constexpr (std::is_same_v<typename Vec::value_type, c10::SymInt>) {
     self_tmp_->set_sizes_and_strides(sizes, strides, self.sym_storage_offset());
@@ -1973,9 +1882,6 @@ Tensor reshape_symint(const Tensor& self, c10::SymIntArrayRef proposed_shape) {
   auto sym_numel = self.sym_numel();
   c10::SymDimVector shape = infer_size_dv(proposed_shape, sym_numel);
 
-  if (self.is_mkldnn()) {
-    return at::_mkldnn_reshape(self, C10_AS_INTARRAYREF_SLOW(shape));
-  }
   auto sym_sizes = self.sym_sizes();
   auto sym_strides = self.sym_strides();
 
@@ -1993,14 +1899,7 @@ Tensor reshape_symint(const Tensor& self, c10::SymIntArrayRef proposed_shape) {
   //     `_reshape_alias` that essentially does the same thing as `view` and
   //     `as_strided` without any of the extra overhead.
   if (stride.has_value()) {
-    // Temporary check to revert to the old behavior/view in cases where the
-    // device is not supported (e.g. for XLA the operation is not supported
-    // so we use `view` instead).
-    //
-    // We need to do the checks here instead of in `native_functions.yaml`
-    // to preserve backwards compatibility.
-    if (!self.is_xla() && !self.is_lazy() && !self.is_ipu() &&
-        !at::isTensorSubclassLike(self)) {
+    if (!at::isTensorSubclassLike(self)) {
       return self._reshape_alias_symint(shape, stride.value());
     } else {
       return self.view_symint(shape);
@@ -2038,9 +1937,6 @@ Tensor reshape(const Tensor& self, IntArrayRef proposed_shape) {
   }
   DimVector shape = infer_size_dv(proposed_shape, self.numel());
 
-  if (self.is_mkldnn()) {
-    return at::_mkldnn_reshape(self, shape);
-  }
 
   // `computeStride` returns the proper strides to use if this
   // `reshape` can be just a view.
@@ -2056,17 +1952,7 @@ Tensor reshape(const Tensor& self, IntArrayRef proposed_shape) {
   //     `_reshape_alias` that essentially does the same thing as `view` and
   //     `as_strided` without any of the extra overhead.
   if (stride.has_value()) {
-    // Temporary check to revert to the old behavior/view in cases where the
-    // device is not supported (e.g. for XLA the operation is not supported
-    // so we use `view` instead).
-    //
-    // We need to do the checks here instead of in `native_functions.yaml`
-    // to preserve backwards compatibility.
-    if (!self.is_xla() && !self.is_lazy() && !self.is_ipu()) {
-      return self._reshape_alias(shape, stride.value());
-    } else {
-      return self.view(shape);
-    }
+    return self._reshape_alias(shape, stride.value());
   }
   return at::_unsafe_view(self.clone(at::MemoryFormat::Contiguous), shape);
 }
@@ -2147,52 +2033,6 @@ static Tensor select_sparse(const Tensor& self, int64_t dim, int64_t index) {
   }
 }
 
-// this is an auxiliary function, called by the select&slice methods, that
-// creates a new quantizer from the given input
-// is_select is true if calling function is select()
-static QuantizerPtr create_subtensor_quantizer(
-    const Tensor& self,
-    bool is_select,
-    int64_t start,
-    int64_t end,
-    int64_t dim,
-    int64_t step) {
-  auto quantizer_prev = get_qtensorimpl(self)->quantizer();
-  if (quantizer_prev->qscheme() == QScheme::PER_TENSOR_AFFINE) {
-    return quantizer_prev;
-  }
-  QuantizerPtr quantizer;
-  auto temp = static_cast<PerChannelAffineQuantizer*>(quantizer_prev.get());
-  auto axis = temp->axis();
-  auto scales = temp->scales();
-  auto zero_points = temp->zero_points();
-  if (dim == axis) {
-    // Compute scales&zps for sub-tensor
-    // *.select(0, start) could alternatively be replaced with *.slice(0, start,
-    // end, step), but select has less overhead
-    scales =
-        is_select ? scales.select(0, start) : scales.slice(0, start, end, step);
-    zero_points = is_select ? zero_points.select(0, start)
-                            : zero_points.slice(0, start, end, step);
-  }
-  if (scales.numel() > 1) {
-    // Axis only needs to be adjusted if the calling function is select(), since
-    // select() reduces the number of dimensions of the tensor by 1, and remains
-    // unchanged if calling function is slice()
-    quantizer = make_per_channel_affine_quantizer(
-        scales,
-        zero_points,
-        (is_select ? axis - 1 : axis),
-        quantizer_prev->scalar_type());
-  } else {
-    quantizer = make_per_tensor_affine_quantizer(
-        scales.item().to<double>(),
-        zero_points.item().to<int64_t>(),
-        quantizer_prev->scalar_type());
-  }
-  return quantizer;
-}
-
 Tensor select(const Tensor& self, int64_t dim, int64_t index) {
   return at::select_symint(self, dim, c10::SymInt{index});
 }
@@ -2227,28 +2067,13 @@ Tensor select_symint(const Tensor& self, int64_t dim, c10::SymInt index) {
   }
 
   Tensor result;
-  if (self.is_quantized()) {
-    auto local_index = index.guard_int(__FILE__, __LINE__);
+  SymDimVector sizes(self.sym_sizes().begin(), self.sym_sizes().end());
+  SymDimVector strides(self.sym_strides().begin(), self.sym_strides().end());
+  auto storage_offset = self.sym_storage_offset() + index * strides[dim];
+  sizes.erase(sizes.begin() + dim);
+  strides.erase(strides.begin() + dim);
 
-    DimVector sizes(self.sizes().begin(), self.sizes().end());
-    DimVector strides(self.strides().begin(), self.strides().end());
-    auto storage_offset = self.storage_offset() + local_index * strides[dim];
-    sizes.erase(sizes.begin() + dim);
-    strides.erase(strides.begin() + dim);
-
-    auto quantizer = create_subtensor_quantizer(
-        self, true, local_index, local_index + 1, dim, 1);
-    result = as_strided_qtensorimpl(
-        self, sizes, strides, storage_offset, std::move(quantizer));
-  } else {
-    SymDimVector sizes(self.sym_sizes().begin(), self.sym_sizes().end());
-    SymDimVector strides(self.sym_strides().begin(), self.sym_strides().end());
-    auto storage_offset = self.sym_storage_offset() + index * strides[dim];
-    sizes.erase(sizes.begin() + dim);
-    strides.erase(strides.begin() + dim);
-
-    result = self.as_strided_symint(sizes, strides, storage_offset);
-  }
+  result = self.as_strided_symint(sizes, strides, storage_offset);
   return result;
 }
 
@@ -2422,8 +2247,7 @@ Tensor index_select_sparse_cpu(
           : false;
 
       // src is a source of indices to binary search in sorted
-      Tensor sorted, sorted_idx, src;
-      std::tie(sorted, sorted_idx, src) =
+      auto [sorted, sorted_idx, src] =
           [&dim_indices, &nneg_index, &self, search_in_dim_indices, dim, nnz]()
           -> std::tuple<Tensor, Tensor, Tensor> {
         // sort dim_indices to binary search into it
@@ -2745,15 +2569,12 @@ Tensor index_select_sparse_cpu(
             : false;
       }();
 
-      Tensor idx, idx_counts_per_thread, idx_offset_counts_per_thread;
-      Tensor src, src_counts_per_thread, src_offset_counts_per_thread;
-      std::tie(
-          idx,
-          idx_counts_per_thread,
-          idx_offset_counts_per_thread,
-          src,
-          src_counts_per_thread,
-          src_offset_counts_per_thread) = [&]() {
+      auto [idx,
+            idx_counts_per_thread,
+            idx_offset_counts_per_thread,
+            src,
+            src_counts_per_thread,
+            src_offset_counts_per_thread] = [&]() {
         return search_in_dim_indices
             ? std::make_tuple(
                   nneg_index,
@@ -2774,8 +2595,7 @@ Tensor index_select_sparse_cpu(
       const auto idx_counts = idx_offset_counts_per_thread.select(0, -1);
       const auto src_counts = src_offset_counts_per_thread.select(0, -1);
 
-      Tensor src_idx, src_idx_offsets;
-      std::tie(src_idx, src_idx_offsets) =
+      auto [src_idx, src_idx_offsets] =
           [&](int64_t grain_size =
                   at::internal::GRAIN_SIZE) -> std::tuple<Tensor, Tensor> {
         const auto src_intersection_counts = src_counts.mul(idx_counts > 0);
@@ -3034,18 +2854,11 @@ Tensor slice(
   strides[dim] *= step;
 
   Tensor result;
-  if (self.is_quantized()) {
-    auto quantizer =
-        create_subtensor_quantizer(self, false, start_val, end_val, dim, step);
-    result = as_strided_qtensorimpl(
-        self, sizes, strides, storage_offset, std::move(quantizer));
-  } else {
-    // NB: it is extremely important to perform a redispatch here for
-    // the MPS backend; if you call directly to as_strided_tensorimpl,
-    // the necessary metadata for MPS will not get setup and you will
-    // get silently wrong results
-    result = self.as_strided(sizes, strides, storage_offset);
-  }
+  // NB: it is extremely important to perform a redispatch here for
+  // the MPS backend; if you call directly to as_strided_tensorimpl,
+  // the necessary metadata for MPS will not get setup and you will
+  // get silently wrong results
+  result = self.as_strided(sizes, strides, storage_offset);
   return result;
 }
 
@@ -3547,17 +3360,13 @@ Tensor row_stack(TensorList tensors) {
 }
 
 static std::vector<Tensor> reshape_input_for_column_stack(TensorList tensors) {
-  std::vector<Tensor> result(tensors.size());
-  auto transform_lambda = [](const Tensor& input) -> Tensor {
+  return fmap(tensors, [](const Tensor& input) -> Tensor {
     // reshape 0D or 1D tensor t into (t.numel(), 1)
     if (input.dim() <= 1) {
       return input.reshape_symint({input.sym_numel(), 1});
     }
     return input;
-  };
-  std::transform(
-      tensors.cbegin(), tensors.cend(), result.begin(), transform_lambda);
-  return result;
+  });
 }
 
 Tensor& column_stack_out(TensorList tensors, Tensor& result) {
@@ -3599,15 +3408,12 @@ Tensor& transpose_(Tensor& self, int64_t dim0, int64_t dim1) {
     return sparse_transpose_(self, dim0, dim1);
   }
 
-  if (self.is_mkldnn()) {
-    return at::_mkldnn_transpose_(self, dim0, dim1);
-  }
 
   SymDimVector sizes(self.sym_sizes().begin(), self.sym_sizes().end());
   std::swap(sizes[dim0], sizes[dim1]);
   SymDimVector strides(self.sym_strides().begin(), self.sym_strides().end());
   std::swap(strides[dim0], strides[dim1]);
-  self.as_strided__symint(std::move(sizes), std::move(strides));
+  self.as_strided__symint(sizes, strides);
   return self;
 }
 
@@ -3665,7 +3471,7 @@ inline Tensor sparse_compressed_transpose(
           TORCH_INTERNAL_ASSERT(
               false,
               "Impossible TransposeDim value: ",
-              static_cast<std::underlying_type_t<TransposeDim>>(dim));
+              std::to_underlying(dim));
       }
     };
 #endif
@@ -3754,9 +3560,6 @@ Tensor transpose(const Tensor& self, int64_t dim0, int64_t dim1) {
     return sparse_compressed_transpose(self, dim0, dim1);
   }
 
-  if (self.is_mkldnn()) {
-    return at::_mkldnn_transpose(self, dim0, dim1);
-  }
 
   // Transpose of a tensor is a view operation.
   if (dim0 == dim1) {
@@ -3876,69 +3679,14 @@ InferUnsqueezeGeometryResult<c10::SymInt> inferUnsqueezeGeometry_symint(
   return result;
 }
 
-InferUnsqueezeGeometryResult<int64_t> inferUnsqueezeGeometry(
-    const Tensor& tensor,
-    int64_t dim) {
-  InferUnsqueezeGeometryResult<int64_t> result(
-      tensor.sizes(), tensor.strides());
-  int64_t new_stride =
-      dim >= tensor.dim() ? 1 : result.sizes[dim] * result.strides[dim];
-  result.sizes.insert(result.sizes.begin() + dim, 1);
-  result.strides.insert(result.strides.begin() + dim, new_stride);
-
-  return result;
-}
-
 // dim is present if squeezing a single dimension and absent if squeezing all
 // dimensions
-Tensor squeeze_qtensor(const Tensor& self, c10::OptionalIntArrayRef dims) {
-  auto quantizer = get_qtensorimpl(self)->quantizer();
-  const auto ndim = self.dim();
-  auto mask = dims.has_value()
-      ? dim_list_to_bitset(dims, self.dim())
-      : std::bitset<dim_bitset_size>((1ull << self.dim()) - 1);
-  auto [sizes, strides] = inferSqueezeGeometry(self, mask);
-  if (quantizer->qscheme() == QScheme::PER_CHANNEL_AFFINE) {
-    const auto* per_channel_quantizer =
-        static_cast<at::PerChannelAffineQuantizer*>(quantizer.get());
-    auto axis = per_channel_quantizer->axis();
-    int64_t shift = 0;
-    for (const auto d : c10::irange(ndim)) {
-      if (mask.test(d) && self.sizes()[d] == 1) {
-        TORCH_CHECK(
-            axis != d,
-            "Squeeze is only possible on non-axis dimension for Per-Channel Quantized Tensors.");
-        if (d < axis) {
-          ++shift;
-        }
-      }
-    }
-    axis -= shift;
-    quantizer = make_per_channel_affine_quantizer(
-        per_channel_quantizer->scales(),
-        per_channel_quantizer->zero_points(),
-        axis,
-        quantizer->scalar_type());
-  }
-  // TODO: quantized Tensor support for SymInt needs to be added but basic
-  // building blocks are missing for now.
-  auto result = make_qtensor(
-      self,
-      C10_AS_INTARRAYREF_SLOW(sizes),
-      C10_AS_INTARRAYREF_SLOW(strides),
-      std::move(quantizer));
-  return result;
-}
 } // namespace
 
 Tensor squeeze(const Tensor& self) {
   auto g = inferSqueezeGeometry(self);
   at::Tensor result = self.as_strided_symint(std::get<0>(g), std::get<1>(g));
   return result;
-}
-
-Tensor squeeze_quantized(const Tensor& self) {
-  return squeeze_qtensor(self, std::nullopt);
 }
 
 Tensor squeeze(const Tensor& self, int64_t dim) {
@@ -3952,19 +3700,11 @@ Tensor squeeze(const Tensor& self, int64_t dim) {
   return result;
 }
 
-Tensor squeeze_quantized(const Tensor& self, int64_t dim) {
-  return squeeze_qtensor(self, dim);
-}
-
 Tensor squeeze(const Tensor& self, IntArrayRef dims) {
   auto mask = dim_list_to_bitset(dims, self.dim());
   auto g = inferSqueezeGeometry(self, mask);
   at::Tensor result = self.as_strided_symint(std::get<0>(g), std::get<1>(g));
   return result;
-}
-
-Tensor squeeze_quantized(const Tensor& self, IntArrayRef dim) {
-  return squeeze_qtensor(self, dim);
 }
 
 Tensor& squeeze_(Tensor& self) {
@@ -4074,26 +3814,6 @@ Tensor unsqueeze_sparse(Tensor const& self, int64_t dim) {
         self._values().unsqueeze(dim - sparse_dim + 1),
         self.options());
   }
-}
-
-Tensor unsqueeze_quantized(const Tensor& self, int64_t dim) {
-  dim = maybe_wrap_dim(dim, self.dim() + 1);
-  auto g = inferUnsqueezeGeometry(self, dim);
-  auto quantizer = get_qtensorimpl(self)->quantizer();
-  if (quantizer->qscheme() == QScheme::PER_CHANNEL_AFFINE) {
-    const auto* per_channel_quantizer =
-        static_cast<at::PerChannelAffineQuantizer*>(quantizer.get());
-    auto axis = per_channel_quantizer->axis();
-    if (axis >= dim) {
-      axis += 1;
-    }
-    quantizer = make_per_channel_affine_quantizer(
-        per_channel_quantizer->scales(),
-        per_channel_quantizer->zero_points(),
-        axis,
-        quantizer->scalar_type());
-  }
-  return make_qtensor(self, g.sizes, g.strides, std::move(quantizer));
 }
 
 Tensor& unsqueeze_(Tensor& self, int64_t dim) {
@@ -4511,8 +4231,8 @@ Tensor movedim(const Tensor& self, IntArrayRef src, IntArrayRef dst) {
 
   auto all_unique = [](const DimVector& dims) {
     DimVector copy = dims;
-    std::sort(copy.begin(), copy.end());
-    auto duplicate = std::adjacent_find(copy.begin(), copy.end());
+    std::ranges::sort(copy);
+    auto duplicate = std::ranges::adjacent_find(copy);
     return duplicate == copy.end();
   };
   TORCH_CHECK(
@@ -4550,8 +4270,8 @@ Tensor movedim(const Tensor& self, IntArrayRef src, IntArrayRef dst) {
   //     order = NA, NA, NA, NA, NA
   //     source_dims = 0, 1, 2, 3, 4
   //     destination_dims = 0, 1, 2, 3, 4
-  std::iota(source_dims.begin(), source_dims.end(), 0);
-  std::iota(destination_dims.begin(), destination_dims.end(), 0);
+  std::ranges::iota(source_dims, 0);
+  std::ranges::iota(destination_dims, 0);
 
   // We mark and update position for the dim provided by user
   // i.e. `normalized_src` and `normalized_dims`
@@ -4570,9 +4290,9 @@ Tensor movedim(const Tensor& self, IntArrayRef src, IntArrayRef dst) {
   // Variable State:
   //     source_dims = 2, 3, 4
   //     destination_dims = 0, 1, 3
-  auto source_iter = std::remove(source_dims.begin(), source_dims.end(), -1);
+  auto source_iter = std::ranges::remove(source_dims, -1).begin();
   auto destination_iter =
-      std::remove(destination_dims.begin(), destination_dims.end(), -1);
+      std::ranges::remove(destination_dims, -1).begin();
 
   int64_t rest_dim = self.dim() - src.size();
   TORCH_INTERNAL_ASSERT(

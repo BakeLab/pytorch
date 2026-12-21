@@ -1,37 +1,9 @@
 # This ill-named file does a number of things:
 # - Installs Caffe2 header files (this has nothing to do with code generation)
-# - Configures caffe2/core/macros.h
+# - Configures ATen/BuildInfo.h
 # - Creates an ATen target for its generated C++ files and adds it
 #   as a dependency
 # - Reads build lists defined in build_variables.bzl
-
-################################################################################
-# Helper functions
-################################################################################
-
-function(filter_list output input)
-    unset(result)
-    foreach(filename ${${input}})
-        foreach(pattern ${ARGN})
-            if("${filename}" MATCHES "${pattern}")
-                list(APPEND result "${filename}")
-            endif()
-        endforeach()
-    endforeach()
-    set(${output} ${result} PARENT_SCOPE)
-endfunction()
-
-function(filter_list_exclude output input)
-    unset(result)
-    foreach(filename ${${input}})
-        foreach(pattern ${ARGN})
-            if(NOT "${filename}" MATCHES "${pattern}")
-                list(APPEND result "${filename}")
-            endif()
-        endforeach()
-    endforeach()
-    set(${output} ${result} PARENT_SCOPE)
-endfunction()
 
 ################################################################################
 
@@ -44,8 +16,8 @@ execute_process(
 
 # ---[ Write the macros file
 configure_file(
-    ${CMAKE_CURRENT_LIST_DIR}/../caffe2/core/macros.h.in
-    ${CMAKE_BINARY_DIR}/caffe2/core/macros.h)
+    ${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen/BuildInfo.h.in
+    ${CMAKE_BINARY_DIR}/aten/src/ATen/BuildInfo.h)
 
 # ---[ Installing the header files
 install(DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/../caffe2
@@ -56,22 +28,18 @@ if(NOT INTERN_BUILD_ATEN_OPS)
           DESTINATION include/ATen
           FILES_MATCHING PATTERN "*.h")
 endif()
-install(FILES ${CMAKE_BINARY_DIR}/caffe2/core/macros.h
-        DESTINATION include/caffe2/core)
+install(FILES ${CMAKE_BINARY_DIR}/aten/src/ATen/BuildInfo.h
+        DESTINATION include/ATen)
 
 # ---[ ATen specific
 if(INTERN_BUILD_ATEN_OPS)
-  if(MSVC)
-    set(OPT_FLAG "/fp:strict ")
-  else(MSVC)
-    set(OPT_FLAG "-O3 ")
-    if("${CMAKE_BUILD_TYPE}" MATCHES "Debug")
-      set(OPT_FLAG " ")
-    endif()
-  endif(MSVC)
+  set(OPT_FLAG "-O3 ")
+  if("${CMAKE_BUILD_TYPE}" MATCHES "Debug")
+    set(OPT_FLAG " ")
+  endif()
 
-  if(NOT MSVC AND NOT "${CMAKE_C_COMPILER_ID}" MATCHES "Clang")
-    set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen/MapAllocator.cpp PROPERTIES COMPILE_OPTIONS "-fno-openmp")
+  if(NOT "${CMAKE_C_COMPILER_ID}" MATCHES "Clang")
+    set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen/MapAllocator.cpp PROPERTIES COMPILE_FLAGS "-fno-openmp")
   endif()
 
   file(GLOB_RECURSE all_python "${CMAKE_CURRENT_LIST_DIR}/../torchgen/*.py")
@@ -107,19 +75,17 @@ if(INTERN_BUILD_ATEN_OPS)
             list(APPEND _file_compile_flags "-gencode;arch=compute_100a,code=sm_100a")
           endif()
         endif()
-        # We need to gate against CUDA version, because sm_103a and sm_103f are available on CUDA 12.9+
-        if("${_arch}" STREQUAL "103a" AND CUDA_VERSION VERSION_GREATER_EQUAL 12.9)
+        if("${_arch}" STREQUAL "103a")
           if(_existing_arch_flags MATCHES ".*compute_100.*")
             list(APPEND _file_compile_flags "-gencode;arch=compute_103a,code=sm_103a")
           endif()
         endif()
-        if("${_arch}" STREQUAL "103f" AND CUDA_VERSION VERSION_GREATER_EQUAL 12.9)
+        if("${_arch}" STREQUAL "103f")
           if(_existing_arch_flags MATCHES ".*compute_100.*")
             list(APPEND _file_compile_flags "-gencode;arch=compute_103f,code=sm_103f")
           endif()
         endif()
-        # We need to gate against CUDA version, because sm_110a is available on CUDA 13.0+
-        if("${_arch}" STREQUAL "110a" AND CUDA_VERSION VERSION_GREATER_EQUAL 13.0)
+        if("${_arch}" STREQUAL "110a")
           if(_existing_arch_flags MATCHES ".*compute_110.*")
             list(APPEND _file_compile_flags "-gencode;arch=compute_110a,code=sm_110a")
           endif()
@@ -129,8 +95,7 @@ if(INTERN_BUILD_ATEN_OPS)
             list(APPEND _file_compile_flags "-gencode;arch=compute_120a,code=sm_120a")
           endif()
         endif()
-        # We will need to gate against CUDA version, sm_121a was introduced in CUDA 12.9
-        if("${_arch}" STREQUAL "121a" AND CUDA_VERSION VERSION_GREATER_EQUAL 12.9)
+        if("${_arch}" STREQUAL "121a")
           if(_existing_arch_flags MATCHES ".*compute_120.*")
             list(APPEND _file_compile_flags "-gencode;arch=compute_121a,code=sm_121a")
           endif()
@@ -168,89 +133,22 @@ if(INTERN_BUILD_ATEN_OPS)
     set(GEN_XPU_FLAG --xpu)
   endif()
 
-  set(GEN_MTIA_FLAG)
-  if(USE_MTIA)
-    set(GEN_MTIA_FLAG --mtia)
-  endif()
-
-  set(CUSTOM_BUILD_FLAGS)
-
-  if(SELECTED_OP_LIST)
-    if(NOT STATIC_DISPATCH_BACKEND)
-      message(WARNING
-        "You have to run tracing-based selective build with dynamic dispatch.\n"
-        "Switching to STATIC_DISPATCH_BACKEND=CPU."
-      )
-      set(STATIC_DISPATCH_BACKEND CPU)
-    endif()
-  endif()
-
-  if(STATIC_DISPATCH_BACKEND)
-    message(STATUS "Custom build with static dispatch backends: ${STATIC_DISPATCH_BACKEND}")
-    list(LENGTH STATIC_DISPATCH_BACKEND len)
-    list(APPEND CUSTOM_BUILD_FLAGS
-      --static_dispatch_backend ${STATIC_DISPATCH_BACKEND})
-  endif()
-
-  # Codegen unboxing
-  if(USE_LIGHTWEIGHT_DISPATCH)
-    file(GLOB_RECURSE all_unboxing_script "${CMAKE_CURRENT_LIST_DIR}/../tools/jit/*.py")
-    list(APPEND CUSTOM_BUILD_FLAGS --skip_dispatcher_op_registration)
-    set(GEN_UNBOXING_COMMAND
-        "${Python_EXECUTABLE}" -m tools.jit.gen_unboxing
-        --source-path ${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen
-        --install_dir ${CMAKE_BINARY_DIR}/aten/src/ATen
-        )
-    if(SELECTED_OP_LIST)
-      list(APPEND GEN_UNBOXING_COMMAND
-              --TEST_ONLY_op_registration_allowlist_yaml_path "${SELECTED_OP_LIST}")
-    endif()
-    set("GEN_UNBOXING_COMMAND_sources"
-        ${GEN_UNBOXING_COMMAND}
-        --output-dependencies ${CMAKE_BINARY_DIR}/aten/src/ATen/generated_unboxing_sources.cmake
-        )
-    message(STATUS "Generating sources for lightweight dispatch")
-    execute_process(
-        COMMAND ${GEN_UNBOXING_COMMAND_sources} --dry-run
-        RESULT_VARIABLE RETURN_VALUE
-        WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/..
-    )
-    if(NOT RETURN_VALUE EQUAL 0)
-      message(FATAL_ERROR "Failed to get generated_unboxing_sources list")
-    endif()
-
-    include("${CMAKE_BINARY_DIR}/aten/src/ATen/generated_unboxing_sources.cmake")
-    add_custom_command(
-        COMMENT "Generating ATen unboxing sources"
-        OUTPUT
-        ${generated_unboxing_sources}
-        ${CMAKE_BINARY_DIR}/aten/src/ATen/generated_unboxing_sources.cmake
-        COMMAND ${GEN_UNBOXING_COMMAND_sources}
-        DEPENDS ${all_unboxing_script} ${sources_templates}
-        ${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen/native/native_functions.yaml
-        ${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen/native/tags.yaml
-        WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/..
-    )
-  else() # Otherwise do not generate or include sources into build.
-    set(generated_unboxing_sources "")
-  endif()
-
-  set(GEN_PER_OPERATOR_FLAG)
-  if(USE_PER_OPERATOR_HEADERS)
-    list(APPEND GEN_PER_OPERATOR_FLAG "--per-operator-headers")
+  set(AOTI_INSTALL_DIR
+      "${CMAKE_CURRENT_LIST_DIR}/../torch/csrc/inductor/aoti_torch/generated")
+  if(USE_ROCM)
+    set(AOTI_INSTALL_DIR
+        "${PYTORCH_HIPIFY_TORCH_DIR}/csrc/inductor/aoti_torch/generated")
   endif()
 
   set(GEN_COMMAND
       "${Python_EXECUTABLE}" -m torchgen.gen
       --source-path ${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen
       --install_dir ${CMAKE_BINARY_DIR}/aten/src/ATen
+      --aoti-install-dir ${AOTI_INSTALL_DIR}
       --headeronly-install-dir ${CMAKE_BINARY_DIR}/torch/headeronly/core
-      ${GEN_PER_OPERATOR_FLAG}
-      ${GEN_ROCM_FLAG}
+        ${GEN_ROCM_FLAG}
       ${GEN_MPS_FLAG}
       ${GEN_XPU_FLAG}
-      ${GEN_MTIA_FLAG}
-      ${CUSTOM_BUILD_FLAGS}
   )
 
   file(GLOB_RECURSE headers_templates "${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen/templates/*\.h")
@@ -262,15 +160,8 @@ if(INTERN_BUILD_ATEN_OPS)
   # source alone is what nvcc was given. This runs after both (caffe2/ is a
   # subdirectory of the top-level list file), so ${TORCH_CUDA_ARCH_LIST} here is it.
   file(WRITE "${CMAKE_BINARY_DIR}/native_aot/arch_list.txt" "${TORCH_CUDA_ARCH_LIST}")
-  # Native-AOT declarations are codegen inputs: they add DispatchStub
-  # declarations and structured-wrapper call sites (torchgen/native_aot.py;
-  # the loader torchgen consumes is torchgen/native_aot_decl.py, already
-  # covered by all_python above).
-  file(GLOB native_aot_manifests CONFIGURE_DEPENDS
-       "${CMAKE_CURRENT_LIST_DIR}/../torch/_native/ops/*/aot.py")
-  set(declarations_yaml_templates "")
 
-  foreach(gen_type "headers" "sources" "declarations_yaml")
+  foreach(gen_type "headers" "sources")
     # The codegen outputs may change dynamically as PyTorch is
     # developed, but add_custom_command only supports dynamic inputs.
     #
@@ -320,6 +211,12 @@ if(INTERN_BUILD_ATEN_OPS)
       list(APPEND OUTPUT_LIST
         "${CMAKE_BINARY_DIR}/torch/headeronly/core/enum_tag.h")
     endif()
+    if(USE_ROCM AND gen_type STREQUAL "sources")
+      list(APPEND OUTPUT_LIST
+        "${AOTI_INSTALL_DIR}/c_shim_aten.cpp"
+        "${AOTI_INSTALL_DIR}/c_shim_cpu.cpp"
+        "${AOTI_INSTALL_DIR}/c_shim_cuda.cpp")
+    endif()
     if(USE_XPU)
       list(APPEND OUTPUT_LIST
         ${xpu_generated_${gen_type}}
@@ -344,8 +241,7 @@ if(INTERN_BUILD_ATEN_OPS)
   # on building the generated ATen files to workaround.
   add_custom_target(ATEN_CPU_FILES_GEN_TARGET DEPENDS
       ${generated_headers} ${core_generated_headers} ${cpu_vec_generated_headers} ${ops_generated_headers}
-      ${generated_sources} ${core_generated_sources} ${cpu_vec_generated_sources} ${ops_generated_sources}
-      ${generated_declarations_yaml} ${generated_unboxing_sources})
+      ${generated_sources} ${core_generated_sources} ${cpu_vec_generated_sources} ${ops_generated_sources})
   add_custom_target(ATEN_CUDA_FILES_GEN_TARGET DEPENDS
       ${cuda_generated_headers} ${cuda_generated_sources})
   add_library(ATEN_CPU_FILES_GEN_LIB INTERFACE)
@@ -353,10 +249,8 @@ if(INTERN_BUILD_ATEN_OPS)
   add_dependencies(ATEN_CPU_FILES_GEN_LIB ATEN_CPU_FILES_GEN_TARGET)
   add_dependencies(ATEN_CUDA_FILES_GEN_LIB ATEN_CUDA_FILES_GEN_TARGET)
 
-  if(USE_PER_OPERATOR_HEADERS)
-    target_compile_definitions(ATEN_CPU_FILES_GEN_LIB INTERFACE AT_PER_OPERATOR_HEADERS)
-    target_compile_definitions(ATEN_CUDA_FILES_GEN_LIB INTERFACE AT_PER_OPERATOR_HEADERS)
-  endif()
+  target_compile_definitions(ATEN_CPU_FILES_GEN_LIB INTERFACE AT_PER_OPERATOR_HEADERS)
+  target_compile_definitions(ATEN_CUDA_FILES_GEN_LIB INTERFACE AT_PER_OPERATOR_HEADERS)
 
   if(USE_XPU)
     add_custom_target(ATEN_XPU_FILES_GEN_TARGET DEPENDS
@@ -364,16 +258,27 @@ if(INTERN_BUILD_ATEN_OPS)
     add_library(ATEN_XPU_FILES_GEN_LIB INTERFACE)
     add_dependencies(ATEN_XPU_FILES_GEN_LIB ATEN_XPU_FILES_GEN_TARGET)
 
-    if(USE_PER_OPERATOR_HEADERS)
-      target_compile_definitions(ATEN_XPU_FILES_GEN_LIB INTERFACE AT_PER_OPERATOR_HEADERS)
-    endif()
+    target_compile_definitions(ATEN_XPU_FILES_GEN_LIB INTERFACE AT_PER_OPERATOR_HEADERS)
   endif()
   # Handle source files that need to be compiled multiple times for
   # different vectorization options
   file(GLOB cpu_kernel_cpp_in "${PROJECT_SOURCE_DIR}/aten/src/ATen/native/cpu/*.cpp" "${PROJECT_SOURCE_DIR}/aten/src/ATen/native/quantized/cpu/kernels/*.cpp")
 
+  # Some versions of GCC pessimistically split unaligned load and store
+  # instructions when using the default tuning. This is a bad choice on
+  # new Intel and AMD processors so we disable it.
+  # See https://stackoverflow.com/questions/52626726/why-doesnt-gcc-resolve-mm256-loadu-pd-as-single-vmovupd#tab-top
+  check_cxx_compiler_flag("-mno-avx256-split-unaligned-load -mno-avx256-split-unaligned-store" COMPILER_SUPPORTS_NO_AVX256_SPLIT)
+  if(COMPILER_SUPPORTS_NO_AVX256_SPLIT)
+    set(CPU_NO_AVX256_SPLIT_FLAGS "-mno-avx256-split-unaligned-load -mno-avx256-split-unaligned-store")
+  endif()
+
+  # The x86 baseline (see cmake/MiscCheck.cmake) is at least x86-64-v3, so the
+  # DEFAULT slice already has AVX2, FMA and F16C. There is no separate AVX2
+  # slice: it would compile the same code twice and dispatch between two
+  # identical implementations.
   list(APPEND CPU_CAPABILITY_NAMES "DEFAULT")
-  list(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG}")
+  list(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG} ${CPU_NO_AVX256_SPLIT_FLAGS}")
 
   if(CXX_AVX512_FOUND AND NOT "$ENV{USE_CPU_VECTORIZATION}" STREQUAL "0")
     add_compile_definitions("HAVE_AVX512_CPU_DEFINITION")
@@ -382,68 +287,11 @@ if(INTERN_BUILD_ATEN_OPS)
       string(APPEND CMAKE_HIP_FLAGS " -DHAVE_AVX512_CPU_DEFINITION")
     endif()
     list(APPEND CPU_CAPABILITY_NAMES "AVX512")
-    if(MSVC)
-      list(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG}/arch:AVX512")
-    else(MSVC)
-      list(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG} -mavx512f -mavx512bw -mavx512vl -mavx512dq -mfma")
-    endif(MSVC)
-  endif(CXX_AVX512_FOUND)
-
-  if(CXX_AVX2_FOUND AND NOT "$ENV{USE_CPU_VECTORIZATION}" STREQUAL "0")
-    add_compile_definitions("HAVE_AVX2_CPU_DEFINITION")
-    if(USE_ROCM)
-      string(APPEND CMAKE_HIP_FLAGS " -DHAVE_AVX2_CPU_DEFINITION")
-    endif()
-
-    # Some versions of GCC pessimistically split unaligned load and store
-    # instructions when using the default tuning. This is a bad choice on
-    # new Intel and AMD processors so we disable it when compiling with AVX2.
-    # See https://stackoverflow.com/questions/52626726/why-doesnt-gcc-resolve-mm256-loadu-pd-as-single-vmovupd#tab-top
-    check_cxx_compiler_flag("-mno-avx256-split-unaligned-load -mno-avx256-split-unaligned-store" COMPILER_SUPPORTS_NO_AVX256_SPLIT)
-    if(COMPILER_SUPPORTS_NO_AVX256_SPLIT)
-      set(CPU_NO_AVX256_SPLIT_FLAGS "-mno-avx256-split-unaligned-load -mno-avx256-split-unaligned-store")
-    endif(COMPILER_SUPPORTS_NO_AVX256_SPLIT)
-
-    list(APPEND CPU_CAPABILITY_NAMES "AVX2")
-    if(DEFINED ENV{ATEN_AVX512_256})
-      if($ENV{ATEN_AVX512_256} MATCHES "TRUE")
-        if(CXX_AVX512_FOUND)
-          message("-- ATen AVX2 kernels will use 32 ymm registers")
-          if(MSVC)
-            list(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG}/arch:AVX512")
-          else(MSVC)
-            list(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG} -march=native ${CPU_NO_AVX256_SPLIT_FLAGS}")
-          endif(MSVC)
-        endif(CXX_AVX512_FOUND)
-      endif()
-    else()
-      if(MSVC)
-        list(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG}/arch:AVX2")
-      else(MSVC)
-        list(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG} -mavx2 -mfma -mf16c ${CPU_NO_AVX256_SPLIT_FLAGS}")
-      endif(MSVC)
-    endif()
-  endif(CXX_AVX2_FOUND)
-
-  if(CXX_VSX_FOUND AND NOT "$ENV{USE_CPU_VECTORIZATION}" STREQUAL "0")
-    add_compile_definitions("HAVE_VSX_CPU_DEFINITION")
-    LIST(APPEND CPU_CAPABILITY_NAMES "VSX")
-    LIST(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG}  ${CXX_VSX_FLAGS}")
+    # gcc does not imply -mf16c from -mavx512f; without it C10_X86_F16 is off
+    # here and the half conversions fall back to software.
+    list(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG} -mavx512f -mavx512bw -mavx512vl -mavx512dq -mfma -mf16c")
   endif()
 
-  if(CXX_ZVECTOR_FOUND AND NOT "$ENV{USE_CPU_VECTORIZATION}" STREQUAL "0")
-    add_compile_definitions("HAVE_ZVECTOR_CPU_DEFINITION")
-    LIST(APPEND CPU_CAPABILITY_NAMES "ZVECTOR")
-    LIST(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG}  ${CXX_ZVECTOR_FLAGS}")
-  endif()
-
-  if(CXX_SVE256_FOUND AND NOT "$ENV{USE_CPU_VECTORIZATION}" STREQUAL "0")
-    add_compile_definitions("HAVE_SVE_CPU_DEFINITION")
-    list(APPEND CPU_CAPABILITY_NAMES "SVE256")
-    list(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG} -march=armv8-a+sve+bf16 -D__ARM_FEATURE_BF16 -msve-vector-bits=256")
-    list(APPEND CPU_CAPABILITY_NAMES "SVE128")
-    list(APPEND CPU_CAPABILITY_FLAGS "${OPT_FLAG} -march=armv8-a+sve+bf16 -D__ARM_FEATURE_BF16 -msve-vector-bits=128")
-  endif()
 
   list(LENGTH CPU_CAPABILITY_NAMES NUM_CPU_CAPABILITY_NAMES)
   math(EXPR NUM_CPU_CAPABILITY_NAMES "${NUM_CPU_CAPABILITY_NAMES}-1")
@@ -462,27 +310,16 @@ if(INTERN_BUILD_ATEN_OPS)
       configure_file("${PROJECT_SOURCE_DIR}/cmake/IncludeSource.cpp.in" ${NEW_IMPL})
       set(cpu_kernel_cpp ${NEW_IMPL} ${cpu_kernel_cpp} PARENT_SCOPE) # Create list of copies
       list(GET CPU_CAPABILITY_FLAGS ${i} FLAGS)
-      if(MSVC)
-        set(EXTRA_FLAGS "/DCPU_CAPABILITY=${CPU_CAPABILITY} /DCPU_CAPABILITY_${CPU_CAPABILITY}")
-      else(MSVC)
-        set(EXTRA_FLAGS "-DCPU_CAPABILITY=${CPU_CAPABILITY} -DCPU_CAPABILITY_${CPU_CAPABILITY}")
-      endif(MSVC)
+      set(EXTRA_FLAGS "-DCPU_CAPABILITY=${CPU_CAPABILITY} -DCPU_CAPABILITY_${CPU_CAPABILITY}")
 
       # Only parallelize the SortingKernel for now to avoid side effects
-      if(${NAME} STREQUAL "native/cpu/SortingKernel.cpp" AND NOT MSVC AND USE_OMP)
+      if(${NAME} STREQUAL "native/cpu/SortingKernel.cpp" AND USE_OMP)
         string(APPEND EXTRA_FLAGS " -D_GLIBCXX_PARALLEL")
       endif()
 
-      # Disable certain warnings for GCC-9.X
-      if(CMAKE_COMPILER_IS_GNUCXX)
-        if(("${NAME}" STREQUAL "native/cpu/GridSamplerKernel.cpp") AND ("${CPU_CAPABILITY}" STREQUAL "DEFAULT"))
-          # See https://github.com/pytorch/pytorch/issues/38855
-          set(EXTRA_FLAGS "${EXTRA_FLAGS} -Wno-uninitialized")
-        endif()
-        if("${NAME}" STREQUAL "native/quantized/cpu/kernels/QuantizedOpKernels.cpp")
-          # See https://github.com/pytorch/pytorch/issues/38854
-          set(EXTRA_FLAGS "${EXTRA_FLAGS} -Wno-deprecated-copy")
-        endif()
+      if(CMAKE_COMPILER_IS_GNUCXX AND ("${NAME}" STREQUAL "native/cpu/GridSamplerKernel.cpp") AND ("${CPU_CAPABILITY}" STREQUAL "DEFAULT"))
+        # See https://github.com/pytorch/pytorch/issues/38855
+        set(EXTRA_FLAGS "${EXTRA_FLAGS} -Wno-uninitialized")
       endif()
       set_source_files_properties(${NEW_IMPL} PROPERTIES COMPILE_FLAGS "${FLAGS} ${EXTRA_FLAGS}")
     endfunction()

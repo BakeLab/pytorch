@@ -1,23 +1,19 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/ceil_div.h>
+#include <ATen/cuda/detail/IndexUtils.cuh>
+#include <ATen/cuda/detail/TensorInfo.cuh>
 #include <ATen/Context.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/Dispatch.h>
 #include <ATen/MemoryOverlap.h>
 #include <ATen/native/Resize.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/diag.h>
 #include <ATen/ops/diag_native.h>
 #include <ATen/ops/trace_native.h>
 #include <ATen/ops/tril_native.h>
 #include <ATen/ops/triu_native.h>
-#endif
 
-#include <ATen/cuda/CUDAApplyUtils.cuh>
 
 #define BOOL_SWITCH(COND, CONST_NAME, ...)      \
   [&] {                                         \
@@ -125,12 +121,11 @@ __global__ void triu_tril_kernel(
 #endif // !defined(USE_ROCM)
 }
 
-// Helper extracted from the AT_DISPATCH lambda below. The USE_ROCM
-// preprocessor branches must live outside the AT_DISPATCH macro expansion;
-// MSVC's traditional preprocessor does not accept #if/#else/#endif inside a
-// macro argument and the Windows build would otherwise fail.
+// The USE_ROCM branches below cannot sit inside the AT_DISPATCH lambda:
+// a preprocessor directive within a macro argument list is undefined
+// behaviour, so the kernel launch is extracted into this helper.
 template <bool upper, typename scalar_t>
-void launch_triu_tril_kernel(const Tensor& result, const Tensor& self, int64_t k) {
+static void launch_triu_tril_kernel(const Tensor& result, const Tensor& self, int64_t k) {
 #if !defined(USE_ROCM)
   constexpr int elements_per_thread = sizeof(scalar_t) < 8 ? 8 / sizeof(scalar_t) : 1;
 #else
@@ -180,7 +175,7 @@ void launch_triu_tril_kernel(const Tensor& result, const Tensor& self, int64_t k
 }
 
 template <bool upper>
-void triu_tril_cuda_template(const Tensor& result, const Tensor& self, int64_t k, const char* name) {
+static void triu_tril_cuda_template(const Tensor& result, const Tensor& self, int64_t k) {
   AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND4(
       at::ScalarType::ComplexHalf,
       at::ScalarType::Half,
@@ -193,13 +188,13 @@ void triu_tril_cuda_template(const Tensor& result, const Tensor& self, int64_t k
 
 TORCH_IMPL_FUNC(tril_cuda)(const Tensor& self, int64_t k, const Tensor &result) {
   if (self.numel() != 0) {
-    triu_tril_cuda_template<false>(result, self, k, "tril");
+    triu_tril_cuda_template<false>(result, self, k);
   }
 }
 
 TORCH_IMPL_FUNC(triu_cuda)(const Tensor& self, int64_t k, const Tensor &result) {
   if (self.numel() != 0) {
-    triu_tril_cuda_template<true>(result, self, k, "triu");
+    triu_tril_cuda_template<true>(result, self, k);
   }
 }
 

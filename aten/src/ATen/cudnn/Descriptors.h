@@ -12,15 +12,9 @@
 #include <ATen/cuda/ATenCUDAGeneral.h>
 #include <cuda.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/empty.h>
-#endif
 
-#if defined(CUDNN_VERSION) && CUDNN_VERSION >= 8907
 #define USE_CUDNN_RNN_V8_API
-#endif
 
 namespace at::native {
 
@@ -298,29 +292,23 @@ struct TORCH_CUDA_CPP_API RNNDescriptor : public Descriptor<
             /*recProjSize=*/proj_size,
             /*outProjSize=*/0));
     }
-    cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
-    if (prop->major >= 7) {
-      if (input_type == CUDNN_DATA_HALF) {
-        cudnnSetRNNMatrixMathType(mut_desc(), CUDNN_TENSOR_OP_MATH);
-      }
-      else if (input_type == CUDNN_DATA_FLOAT && !allow_tf32) {
-        cudnnSetRNNMatrixMathType(mut_desc(), CUDNN_FMA_MATH);
-      }
-      else {
-        // Technically, as the default it's not necessary to explicitly
-        // set this.
-        cudnnSetRNNMatrixMathType(mut_desc(), CUDNN_DEFAULT_MATH);
-      }
+    if (input_type == CUDNN_DATA_HALF) {
+      cudnnSetRNNMatrixMathType(mut_desc(), CUDNN_TENSOR_OP_MATH);
+    }
+    else if (input_type == CUDNN_DATA_FLOAT && !allow_tf32) {
+      cudnnSetRNNMatrixMathType(mut_desc(), CUDNN_FMA_MATH);
+    }
+    else {
+      // Technically, as the default it's not necessary to explicitly
+      // set this.
+      cudnnSetRNNMatrixMathType(mut_desc(), CUDNN_DEFAULT_MATH);
     }
 #else
-    cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
     auto math_type = CUDNN_DEFAULT_MATH;
-    if (prop->major >= 7) {
-      if (input_type == CUDNN_DATA_HALF) {
-        math_type = CUDNN_TENSOR_OP_MATH;
-      } else if (!allow_tf32) {
-        math_type = CUDNN_FMA_MATH;
-      }
+    if (input_type == CUDNN_DATA_HALF) {
+      math_type = CUDNN_TENSOR_OP_MATH;
+    } else if (!allow_tf32) {
+      math_type = CUDNN_FMA_MATH;
     }
     AT_CUDNN_CHECK(cudnnSetRNNDescriptor_v8(
           mut_desc(),
@@ -362,17 +350,12 @@ struct TORCH_CUDA_CPP_API CTCLossDescriptor
       cudnnLossNormalizationMode_t normMode,
       cudnnNanPropagation_t gradMode,
       int maxLabelLength) {
-#if defined(CUDNN_VERSION) && CUDNN_VERSION >= 90000
     auto gradModev9 = CUDNN_CTC_ZERO_OOB_GRADIENTS;
     if (gradMode == cudnnNanPropagation_t::CUDNN_PROPAGATE_NAN) {
       gradModev9 = CUDNN_CTC_SKIP_OOB_GRADIENTS;
     }
     AT_CUDNN_CHECK(
         cudnnSetCTCLossDescriptor_v9(mut_desc(), datatype, normMode, gradModev9, maxLabelLength));
-#else
-    AT_CUDNN_CHECK(
-        cudnnSetCTCLossDescriptor_v8(mut_desc(), datatype, normMode, gradMode, maxLabelLength));
-#endif
   }
 
 };

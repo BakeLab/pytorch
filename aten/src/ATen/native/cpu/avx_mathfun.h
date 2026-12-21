@@ -30,15 +30,13 @@
   (this is the zlib license)
 */
 
-#include <ATen/native/cpu/Intrinsics.h>
+#include <ATen/cpu/vec/intrinsics.h>
 
 /* The original source of this file has been modified. */
-#if defined(CPU_CAPABILITY_AVX2)
+#if defined(__AVX2__)
 
 #if defined(__GNUC__)
 # define ALIGN32_BEG __attribute__((aligned(32)))
-#elif defined(_WIN32)
-# define ALIGN32_BEG __declspec(align(32))
 #endif
 
 typedef __m256  v8sf; // vector of 8 float (avx2)
@@ -519,4 +517,4 @@ inline void sincos256_ps(v8sf x, v8sf *s, v8sf *c) {
   *c = _mm256_xor_ps(xmm2, sign_bit_cos);
 }
 
-#endif // CPU_CAPABILITY_AVX2
+#endif // __AVX2__

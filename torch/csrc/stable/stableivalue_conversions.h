@@ -18,7 +18,10 @@
 #include <torch/headeronly/util/Exception.h>
 #include <torch/headeronly/util/shim_utils.h>
 
+#include <bit>
+#include <cstring>
 #include <memory>
+
 #include <optional>
 
 HIDDEN_NAMESPACE_BEGIN(torch, stable, detail)
@@ -72,20 +75,20 @@ struct FromImpl {
       T val,
       [[maybe_unused]] uint64_t extension_build_version,
       [[maybe_unused]] bool is_internal) {
-    // Ensure 2.10+ types don't accidentally use the base case - provide clear
-    // compile-time errors.
+    // Ensure specialized types don't accidentally use the base case - provide
+    // clear compile-time errors.
     static_assert(
         !std::is_same_v<T, torch::stable::Device>,
-        "torch::stable::Device requires TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0");
+        "torch::stable::Device must use its dedicated specialization, not the catch-all");
     static_assert(
         !is_header_only_array_ref_v<T>,
-        "HeaderOnlyArrayRef<T> requires TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0");
+        "HeaderOnlyArrayRef<T> must use its dedicated specialization, not the catch-all");
     static_assert(
         !is_std_vector_v<T>,
-        "std::vector<T> requires TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0");
+        "std::vector<T> must use its dedicated specialization, not the catch-all");
     static_assert(
         !std::is_same_v<T, std::string>,
-        "std::string requires TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0");
+        "std::string must use its dedicated specialization, not the catch-all");
     static_assert(
         sizeof(T) <= sizeof(StableIValue),
         "StableLibrary stack does not support parameter types larger than 64 bits.");
@@ -98,19 +101,20 @@ struct FromImpl {
     // https://gcc.gnu.org/bugzilla/show_bug.cgi?id=107361) We have a
     // static_assert above that T is trivially copyable, which should be
     // enough.
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    std::memcpy(&result, reinterpret_cast<const void*>(&val), sizeof(val));
-#elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    // if value has size less than sizeof(StableIValue), then only lowest bytes
-    // have to be updated
-    std::memcpy(
-        reinterpret_cast<unsigned char*>(&result) + sizeof(StableIValue) -
-            sizeof(val),
-        reinterpret_cast<const void*>(&val),
-        sizeof(val));
-#else
-#error "Unexpected or undefined __BYTE_ORDER__"
-#endif
+    if constexpr (std::endian::native == std::endian::little) {
+      std::memcpy(&result, reinterpret_cast<const void*>(&val), sizeof(val));
+    } else {
+      static_assert(
+          std::endian::native == std::endian::big,
+          "mixed-endian targets are not supported");
+      // if value has size less than sizeof(StableIValue), then only lowest
+      // bytes have to be updated
+      std::memcpy(
+          reinterpret_cast<unsigned char*>(&result) + sizeof(StableIValue) -
+              sizeof(val),
+          reinterpret_cast<const void*>(&val),
+          sizeof(val));
+    }
     return result;
   }
 };
@@ -169,12 +173,10 @@ struct FromImpl<ScalarType> {
         return torch::stable::detail::from(aoti_torch_dtype_uint32());
       case ScalarType::UInt64:
         return torch::stable::detail::from(aoti_torch_dtype_uint64());
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_11_0
       case ScalarType::Float8_e8m0fnu:
         return torch::stable::detail::from(torch_dtype_float8_e8m0fnu());
       case ScalarType::Float4_e2m1fn_x2:
         return torch::stable::detail::from(torch_dtype_float4_e2m1fn_x2());
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_11_0
       default:
         STD_TORCH_CHECK(
             false,
@@ -185,18 +187,6 @@ struct FromImpl<ScalarType> {
   }
 };
 
-// [Note DeviceType version guard]
-// This conversion was introduced in 2.10. However, we do not gate it
-// with TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0 because this
-// conversion is not actually used to pass DeviceType between user
-// extensions and libtorch (i.e. there is no c10::TypeKind::DeviceType).
-// The purpose of gating other conversions is to ensure that user
-// extensions do not try to pass a StableIValue that libtorch is
-// unable to interpret.
-// This conversion is only used
-// (1) In the conversion for torch::stable::Device (already gated)
-// (2) Within the user extension to translate between libtorch/extension's
-//     DeviceType (no gating needed)
 // Specialization for torch::headeronly::DeviceType => StableIValue
 // Note that we call into the shim to translate between the user's
 // DeviceType and libtorch's DeviceType, which can be different!
@@ -306,7 +296,6 @@ struct FromImpl<std::optional<T>> {
     if (!val.has_value()) {
       return torch::stable::detail::from(std::nullopt);
     }
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_13_0
 
     const StableIValue value = detail::FromImpl<T>::call(
         val.value(), extension_build_version, is_internal);
@@ -315,11 +304,6 @@ struct FromImpl<std::optional<T>> {
     TORCH_ERROR_CODE_CHECK(torch_new_stable_ivalue(&ivalue_ptr));
     *ivalue_ptr = value;
     return torch::stable::detail::from(ivalue_ptr);
-#else
-    return torch::stable::detail::from(
-        new StableIValue(detail::FromImpl<T>::call(
-            val.value(), extension_build_version, is_internal)));
-#endif
   }
 };
 
@@ -351,7 +335,6 @@ struct FromImpl<torch::stable::SymInt> {
 };
 #endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_16_0
 
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_13_0
 // Specialization for torch::stable::Generator => StableIValue
 // Returns a new owning reference of the underlying Generator.
 template <>
@@ -366,12 +349,6 @@ struct FromImpl<torch::stable::Generator> {
     return torch::stable::detail::from(new_gen);
   }
 };
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_13_0
-
-// =============================================================================
-// FROM CONVERSIONS requiring TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0
-// =============================================================================
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0
 
 // Specialization for torch::headeronly::Layout => StableIValue
 // Note that we call into the shim to translate between the user's
@@ -517,8 +494,6 @@ struct FromImpl<std::string> {
   }
 };
 
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0
-
 // =============================================================================
 // TO CONVERSIONS (StableIValue -> T)
 // =============================================================================
@@ -530,20 +505,20 @@ struct ToImpl {
       StableIValue val,
       [[maybe_unused]] uint64_t extension_build_version,
       [[maybe_unused]] bool is_internal) {
-    // Ensure 2.10+ types don't accidentally use the base case - provide clear
-    // compile-time errors.
+    // Ensure specialized types don't accidentally use the base case - provide
+    // clear compile-time errors.
     static_assert(
         !std::is_same_v<T, torch::stable::Device>,
-        "torch::stable::Device requires TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0");
+        "torch::stable::Device must use its dedicated specialization, not the catch-all");
     static_assert(
         !is_header_only_array_ref_v<T>,
-        "HeaderOnlyArrayRef<T> requires TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0");
+        "HeaderOnlyArrayRef<T> must use its dedicated specialization, not the catch-all");
     static_assert(
         !is_std_vector_v<T>,
-        "std::vector<T> requires TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0");
+        "std::vector<T> must use its dedicated specialization, not the catch-all");
     static_assert(
         !std::is_same_v<T, std::string>,
-        "std::string requires TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0");
+        "std::string must use its dedicated specialization, not the catch-all");
     static_assert(std::is_trivially_copyable_v<T>);
     // T may not have a default constructor. (For example, it might be
     // c10::Device.) However, std::memcpy implicitly creates a T at the
@@ -555,22 +530,23 @@ struct ToImpl {
     };
     Result result;
     // See NOTE[ -Wclass-memaccess ] above.
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    std::memcpy(reinterpret_cast<void*>(&result.t), &val, sizeof(result));
-#elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    static_assert(
-        sizeof(T) <= sizeof(StableIValue),
-        "StableLibrary stack does not support parameter types larger than 64 bits.");
-    // if value has size less than sizeof(StableIValue), then only lowest bytes
-    // have to be updated
-    std::memcpy(
-        reinterpret_cast<void*>(&result.t),
-        reinterpret_cast<unsigned char*>(&val) + sizeof(StableIValue) -
-            sizeof(result),
-        sizeof(result));
-#else
-#error "Unexpected or undefined __BYTE_ORDER__"
-#endif
+    if constexpr (std::endian::native == std::endian::little) {
+      std::memcpy(reinterpret_cast<void*>(&result.t), &val, sizeof(result));
+    } else {
+      static_assert(
+          std::endian::native == std::endian::big,
+          "mixed-endian targets are not supported");
+      static_assert(
+          sizeof(T) <= sizeof(StableIValue),
+          "StableLibrary stack does not support parameter types larger than 64 bits.");
+      // if value has size less than sizeof(StableIValue), then only lowest
+      // bytes have to be updated
+      std::memcpy(
+          reinterpret_cast<void*>(&result.t),
+          reinterpret_cast<unsigned char*>(&val) + sizeof(StableIValue) -
+              sizeof(result),
+          sizeof(result));
+    }
     return result.t;
   }
 };
@@ -623,12 +599,10 @@ struct ToImpl<ScalarType> {
       return ScalarType::UInt32;
     } else if (shim_scalartype == aoti_torch_dtype_uint64()) {
       return ScalarType::UInt64;
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_11_0
     } else if (shim_scalartype == torch_dtype_float8_e8m0fnu()) {
       return ScalarType::Float8_e8m0fnu;
     } else if (shim_scalartype == torch_dtype_float4_e2m1fn_x2()) {
       return ScalarType::Float4_e2m1fn_x2;
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_11_0
     } else {
       STD_TORCH_CHECK(
           false,
@@ -639,7 +613,6 @@ struct ToImpl<ScalarType> {
   }
 };
 
-// See [Note DeviceType version guard]
 // Specialization for StableIValue => torch::headeronly::DeviceType
 template <>
 struct ToImpl<DeviceType> {
@@ -705,11 +678,7 @@ struct ToImpl<std::optional<T>> {
         detail::ToImpl<T>::call(*sivp, extension_build_version, is_internal);
 
 // free the memory associated with StableIValue* sivp
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_13_0
     TORCH_ERROR_CODE_CHECK(torch_delete_stable_ivalue(sivp));
-#else
-    delete sivp;
-#endif
 
     return std::make_optional(inner_val);
   }
@@ -742,7 +711,6 @@ struct ToImpl<torch::stable::SymInt> {
 };
 #endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_16_0
 
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_13_0
 // Specialization for StableIValue => torch::stable::Generator
 // The resulting stable::Generator steals ownership of the input's
 // underlying AtenGeneratorHandle.
@@ -756,12 +724,6 @@ struct ToImpl<torch::stable::Generator> {
         torch::stable::detail::to<AtenGeneratorHandle>(val));
   }
 };
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_13_0
-
-// =============================================================================
-// TO CONVERSIONS requiring TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0
-// =============================================================================
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0
 
 // Specialization for StableIValue => torch::headeronly::Layout
 template <>
@@ -900,13 +862,6 @@ struct ToImpl<std::string> {
   }
 };
 
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0
-
-// =============================================================================
-// FROM/TO CONVERSIONS requiring TORCH_FEATURE_VERSION >= TORCH_VERSION_2_12_0
-// =============================================================================
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_12_0
-
 // Specialization for torch::headeronly::Tag => StableIValue
 // Uses shim getter functions so the integer representation is resolved at
 // runtime from libtorch, not baked in at extension compile time.
@@ -948,8 +903,6 @@ struct FromImpl<Tag> {
             torch_tag_nondeterministic_bitwise());
       case Tag::nondeterministic_seeded:
         return torch::stable::detail::from(torch_tag_nondeterministic_seeded());
-      case Tag::out_variant:
-        return torch::stable::detail::from(torch_tag_out_variant());
       case Tag::pointwise:
         return torch::stable::detail::from(torch_tag_pointwise());
       case Tag::pt2_compliant_tag:
@@ -1000,8 +953,6 @@ struct ToImpl<Tag> {
       return Tag::nondeterministic_bitwise;
     } else if (shim_tag == torch_tag_nondeterministic_seeded()) {
       return Tag::nondeterministic_seeded;
-    } else if (shim_tag == torch_tag_out_variant()) {
-      return Tag::out_variant;
     } else if (shim_tag == torch_tag_pointwise()) {
       return Tag::pointwise;
     } else if (shim_tag == torch_tag_pt2_compliant_tag()) {
@@ -1019,8 +970,6 @@ struct ToImpl<Tag> {
     }
   }
 };
-
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_12_0
 
 // =============================================================================
 //  end to helpers for converting between StableIValue and T
@@ -1089,41 +1038,3 @@ inline T _to(StableIValue val, uint64_t extension_build_version) {
 }
 
 HIDDEN_NAMESPACE_END(torch, stable, detail)
-
-// [global from/to deprecation note]
-// WARNING! the following APIs will be removed!! We deprecated global from/to
-// (in 2.10) in favor of torch::stable::detail from/to to not pollute the global
-// namespace. We are only including the following wrappers for backwards
-// compatibility.
-
-// WARNING! Will be removed. Only exists for BC. See [global from/to deprecation
-// note]
-template <typename T>
-[[deprecated("Use torch::stable::detail::from instead.")]]
-inline StableIValue from(T val) {
-  return torch::stable::detail::from(val);
-}
-
-// WARNING! Will be removed. Only exists for BC. See [global from/to deprecation
-// note]
-template <typename T>
-[[deprecated("Use torch::stable::detail::from instead.")]]
-inline StableIValue from(const std::optional<T>& val) {
-  return torch::stable::detail::from(val);
-}
-
-// WARNING! Will be removed. Only exists for BC. See [global from/to deprecation
-// note]
-[[deprecated(
-    "Use torch::stable::detail::from instead.")]] [[maybe_unused]] inline StableIValue
-from(const torch::stable::Tensor& val) {
-  return torch::stable::detail::from(val);
-}
-
-// WARNING! Will be removed. Only exists for BC. See [global from/to deprecation
-// note]
-template <typename T>
-[[deprecated("Use torch::stable::detail::to instead.")]]
-inline T to(StableIValue val) {
-  return torch::stable::detail::to<T>(val);
-}

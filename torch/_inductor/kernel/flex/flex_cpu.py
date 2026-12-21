@@ -29,15 +29,11 @@ from .common import (
 
 
 def check_cpu_supported():
-    requires_avx2_on_cpu = (
-        torch.cpu._is_avx2_supported() and os.getenv("ATEN_CPU_CAPABILITY") != "default"
-    )
-    supported = (
-        requires_avx2_on_cpu
+    return (
+        os.getenv("ATEN_CPU_CAPABILITY") != "default"
         and not torch.xpu.is_available()
         and sys.platform != "darwin"
     )
-    return supported
 
 
 def _realize_duplicate_buffer_inputs(inputs):
@@ -97,7 +93,7 @@ def lower_cpu(
 
     if kernel_options["OUTPUT_LOGSUMEXP"]:
         raise NotImplementedError(
-            "torch.compile on CPU only supports inference and `return_lse` is not supported yet."
+            "torch.compile on CPU only supports inference and returning `lse` is not supported yet."
         )
     if not check_cpu_supported():
         raise NotImplementedError(

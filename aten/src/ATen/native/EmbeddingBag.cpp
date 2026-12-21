@@ -5,7 +5,6 @@
 #include <ATen/TensorOperators.h>
 #include <ATen/TensorSubclassLikeUtils.h>
 #include <ATen/TensorUtils.h>
-#include <ATen/cpu/vec/vec.h>
 #include <ATen/native/EmbeddingBag.h>
 
 #include <ATen/native/CPUBlas.h>
@@ -14,24 +13,13 @@
 #include <c10/util/irange.h>
 #include <c10/util/Half.h>
 
-#ifdef USE_FBGEMM
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wextra-semi")
-#include <fbgemm/Fbgemm.h>
 #include <fbgemm/FbgemmConvert.h>
-C10_DIAGNOSTIC_POP()
-#else
-#include <caffe2/perfkernels/embedding_lookup_idx.h>
-#endif
 
 #include <cstring>
 #include <tuple>
 #include <utility>
 #include <vector>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_embedding_bag.h>
 #include <ATen/ops/_embedding_bag_backward_native.h>
 #include <ATen/ops/_embedding_bag_dense_backward.h>
@@ -50,7 +38,6 @@ C10_DIAGNOSTIC_POP()
 #include <ATen/ops/resize_native.h>
 #include <ATen/ops/zero_native.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 namespace at::native {
 
@@ -225,7 +212,6 @@ index_select_add(
       offsets_include_last[offsets.numel()] = select_indices.numel();
       offsets_data = offsets_include_last.data();
     }
-#if defined(USE_FBGEMM)
     constexpr bool isbf16 = !std::is_same_v<data_t, at::Half>;
     using fbgemm_data_t = std::conditional_t<
         std::is_same_v<data_t, at::Half>,
@@ -265,53 +251,6 @@ index_select_add(
                 select_indices_data + offsets_data[start_idx]);
           }
         });
-#else
-    // Initialize the intermediate output buffer to be 0.
-    Tensor output_fp32 = at::zeros({output_size, ddim}, output.options().dtype(at::kFloat));
-    auto* output_data_fp32 = output_fp32.data_ptr<float>();
-    using bVec = vec::Vectorized<BFloat16>;
-    using fVec = vec::Vectorized<float>;
-    at::parallel_for(
-        0, output_size, 1, [&](index_t start_idx, index_t end_idx) {
-          caffe2::EmbeddingLookupIdx(
-              /*block_size=*/ddim,
-              /*output_size=*/end_idx - start_idx,
-              /*index_size=*/offsets_data[end_idx] - offsets_data[start_idx],
-              /*data_size=*/src.size(0),
-              /*input=*/src_data,
-              /*indices=*/select_indices_data + offsets_data[start_idx],
-              /*offsets=*/offsets_data + start_idx,
-              /*weights=*/nullptr,
-              /*scale_bias=*/nullptr,
-              /*normalize_by_lengths=*/false,
-              /*out=*/output_data_fp32 + start_idx * ddim);
-          for (int64_t i = start_idx; i < end_idx; i++) {
-            // Convert FP32 intermediate buffer result back to 16 bit for
-            // output dtype
-            if constexpr (std::is_same_v<data_t, at::Half>) {
-              // FP16
-              for (const auto d : c10::irange(ddim)) {
-                (output_data + i * ddim)[d] =
-                    static_cast<data_t>((output_data_fp32 + ddim * i)[d]);
-              }
-            } else {
-              // BF16
-              int64_t d = 0;
-              for (; d < ddim - (ddim % bVec::size()); d += bVec::size()) {
-                fVec temp_fp32_0 = fVec::loadu(output_data_fp32 + ddim * i + d);
-                fVec temp_fp32_1 =
-                    fVec::loadu(output_data_fp32 + ddim * i + d + fVec::size());
-                convert_float_bfloat16(temp_fp32_0, temp_fp32_1)
-                    .store(output_data + i * ddim + d);
-              }
-              for (; d < ddim; d++) {
-                (output_data + i * ddim)[d] =
-                    static_cast<data_t>((output_data_fp32 + ddim * i)[d]);
-              }
-            }
-          }
-        });
-#endif
   } else {
     TORCH_CHECK(select_indices.numel() == add_indices.numel());
     auto* src_data = src.const_data_ptr<data_t>();
@@ -409,7 +348,6 @@ index_select_add(const Tensor &select_indices,
       offsets_data = offsets_include_last.data();
     }
 
-#ifdef USE_FBGEMM
     auto kernel_fp32_index_t =
       fbgemm_kernel_cache ?
       fbgemm_kernel_cache->getCallback</* has_weight */ false, index_t, float, false>(ddim) :
@@ -421,10 +359,8 @@ index_select_add(const Tensor &select_indices,
         /* is_weight_positional */false,
         /* use_offsets */true
       );
-#endif
     at::parallel_for(
         0, output_size, 1, [&](index_t start_idx, index_t end_idx) {
-#ifdef USE_FBGEMM
           bool success = kernel_fp32_index_t(
             /* output_size */end_idx - start_idx,
             /* index_size */offsets_data[end_idx] - offsets_data[start_idx],
@@ -442,20 +378,6 @@ index_select_add(const Tensor &select_indices,
                 offsets_data + start_idx,
                 select_indices_data + offsets_data[start_idx]);
           }
-#else
-          caffe2::EmbeddingLookupIdx(
-              /*block_size=*/ddim,
-              /*output_size=*/end_idx - start_idx,
-              /*index_size=*/offsets_data[end_idx] - offsets_data[start_idx],
-              /*data_size=*/src.size(0),
-              /*input=*/src_data,
-              /*indices=*/select_indices_data + offsets_data[start_idx],
-              /*offsets=*/offsets_data + start_idx,
-              /*weights=*/nullptr,
-              /*scale_bias=*/nullptr,
-              /*normalize_by_lengths=*/false,
-              /*out=*/output_data + start_idx * ddim);
-#endif
         });
   } else {
     AT_ASSERT(select_indices.numel() == add_indices.numel());
@@ -597,7 +519,6 @@ index_select_scale_add(
     Tensor scale_fp32 = at::empty(scale.sizes(), scale.options().dtype(at::kFloat));
     auto* scale_data_fp32 = scale_fp32.mutable_data_ptr<float>();
 
-#if defined(USE_FBGEMM)
     constexpr bool isbf16 = std::is_same_v<data_t, at::Half> ? false : true;
     using fbgemm_data_t = std::conditional_t<
         std::is_same_v<data_t, at::Half>,
@@ -648,57 +569,6 @@ index_select_scale_add(
                 select_indices_data + offsets_data[start_idx]);
           }
         });
-#else
-    // Initialize the intermediate output buffer to be 0.
-    Tensor output_fp32 =
-        at::zeros({output_size, ddim}, output.options().dtype(at::kFloat));
-    auto* output_data_fp32 = output_fp32.data_ptr<float>();
-    for (const auto i : c10::irange(scale.numel())) {
-      scale_data_fp32[i] = static_cast<float>(scale_data[i]);
-    }
-    using bVec = vec::Vectorized<BFloat16>;
-    using fVec = vec::Vectorized<float>;
-    at::parallel_for(
-        0, output_size, 1, [&](index_t start_idx, index_t end_idx) {
-          caffe2::EmbeddingLookupIdx(
-              /*block_size=*/ddim,
-              /*output_size=*/end_idx - start_idx,
-              /*index_size=*/offsets_data[end_idx] - offsets_data[start_idx],
-              /*data_size=*/src.size(0),
-              /*input=*/src_data,
-              /*indices=*/select_indices_data + offsets_data[start_idx],
-              /*offsets=*/offsets_data + start_idx,
-              /*weights=*/scale_data_fp32 + offsets_data[start_idx],
-              /*scale_bias=*/nullptr,
-              /*normalize_by_lengths=*/false,
-              /*out=*/output_data_fp32 + start_idx * ddim);
-          for (int64_t i = start_idx; i < end_idx; i++) {
-            // Convert FP32 intermediate buffer result back to 16 bit for
-            // output dtype
-            if constexpr (std::is_same_v<data_t, at::Half>) {
-              // FP16
-              for (const auto d : c10::irange(ddim)) {
-                (output_data + i * ddim)[d] =
-                    static_cast<data_t>((output_data_fp32 + ddim * i)[d]);
-              }
-            } else {
-              // BF16
-              int64_t d = 0;
-              for (; d < ddim - (ddim % bVec::size()); d += bVec::size()) {
-                fVec temp_fp32_0 = fVec::loadu(output_data_fp32 + ddim * i + d);
-                fVec temp_fp32_1 =
-                    fVec::loadu(output_data_fp32 + ddim * i + d + fVec::size());
-                convert_float_bfloat16(temp_fp32_0, temp_fp32_1)
-                    .store(output_data + i * ddim + d);
-              }
-              for (; d < ddim; d++) {
-                (output_data + i * ddim)[d] =
-                    static_cast<data_t>((output_data_fp32 + ddim * i)[d]);
-              }
-            }
-          }
-        });
-#endif
   } else {
     AT_ASSERT(select_indices.numel() == add_indices.numel());
     auto* src_data = src.const_data_ptr<data_t>();
@@ -788,7 +658,6 @@ index_select_scale_add(const Tensor &select_indices,
       offsets_data = offsets_include_last.data();
     }
 
-#ifdef USE_FBGEMM
     auto kernel_fp32_index_t =
       fbgemm_kernel_cache ?
       fbgemm_kernel_cache->getCallback</* has_weight */ true, index_t, float, false>(ddim) :
@@ -800,10 +669,8 @@ index_select_scale_add(const Tensor &select_indices,
         /* is_weight_positional */false,
         /* use_offsets */true
       );
-#endif
     at::parallel_for(
         0, output_size, 1, [&](index_t start_idx, index_t end_idx) {
-#ifdef USE_FBGEMM
           bool success = kernel_fp32_index_t(
             /* output_size */end_idx - start_idx,
             /* index_size */offsets_data[end_idx] - offsets_data[start_idx],
@@ -821,20 +688,6 @@ index_select_scale_add(const Tensor &select_indices,
                 offsets_data + start_idx,
                 select_indices_data + offsets_data[start_idx]);
           }
-#else
-          caffe2::EmbeddingLookupIdx(
-              /*block_size=*/ddim,
-              /*output_size=*/end_idx - start_idx,
-              /*index_size=*/offsets_data[end_idx] - offsets_data[start_idx],
-              /*data_size=*/src.size(0),
-              /*input=*/src_data,
-              /*indices=*/select_indices_data + offsets_data[start_idx],
-              /*offsets=*/offsets_data + start_idx,
-              /*weights=*/scale_data + offsets_data[start_idx],
-              /*scale_bias=*/nullptr,
-              /*normalize_by_lengths=*/false,
-              /*out=*/output_data + start_idx * ddim);
-#endif
         });
   } else {
     AT_ASSERT(select_indices.numel() == add_indices.numel());

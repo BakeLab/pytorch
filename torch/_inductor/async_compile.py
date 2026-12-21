@@ -36,7 +36,6 @@ from torch._inductor.codecache import (
     CppCodeCache,
     CppPythonBindingsCodeCache,
     CUDACodeCache,
-    HalideCodeCache,
     LambdaFuture,
     ROCmCodeCache,
     StaticAutotunerFuture,
@@ -63,7 +62,7 @@ from torch._inductor.runtime.runtime_utils import triton_cache_dir
 from torch._inductor.utils import clear_on_fresh_cache
 from torch._inductor.virtualized import V
 from torch._utils_internal import log_triton_builds
-from torch.hub import _Faketqdm, tqdm
+from tqdm import tqdm
 from torch.utils._ordered_set import OrderedSet
 from torch.utils._triton import has_triton_package
 
@@ -71,7 +70,6 @@ from torch.utils._triton import has_triton_package
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from torch._inductor.runtime.hints import HalideMeta
     from torch._inductor.runtime.triton_heuristics import CachingAutotuner
 
 # timing metrics for time spent in the compilation
@@ -179,8 +177,6 @@ def _emit_triton_kernel_compile_metric(
         "triton_kernel_compile_times_us", kernel_name, elapsed_us
     )
 
-
-_IS_WINDOWS = sys.platform == "win32"
 
 log = logging.getLogger(__name__)
 
@@ -806,16 +802,6 @@ class AsyncCompile:
 
         return self.submit(task)
 
-    def halide(self, meta: HalideMeta, source_code: str):
-        kernel_code_log.info("Halide Kernel:\n%r\n%s", meta, source_code)
-        if get_compile_threads() <= 1:
-            return HalideCodeCache.generate_halide(meta, source_code)
-        else:
-            get_result = HalideCodeCache.generate_halide_async(
-                meta, source_code, submit_fn=self.submit
-            )
-            return LambdaFuture(get_result)
-
     def _load_kernel_wrapper(self, kernel_name, main_suffix, wrapper_cls, key, path):
         """Reload a kernel module from PyCodeCache and wrap the entry point."""
         mod = torch._inductor.codecache.PyCodeCache.load_by_key_path(key, path)
@@ -951,42 +937,6 @@ class AsyncCompile:
                 key,
                 path,
             )
-
-    def pallas(self, kernel_name: str, source_code: str):
-        """
-        Compile Pallas (JAX experimental) kernels.
-
-        Args:
-            kernel_name: Name of the kernel to be defined
-            source_code: Source code of the Pallas kernel, as a string
-
-        Note:
-            Pallas kernels are Python code that uses JAX and Pallas APIs.
-            We use the PyCodeCache to write the source code to a file and load it.
-        """
-        from torch._inductor.codegen.pallas import MAIN_SUFFIX, PallasKernelWrapper
-
-        kernel_code_log.info("Pallas Kernel:\n%s", source_code)
-
-        def task():
-            key, path = torch._inductor.codecache.PyCodeCache.write(source_code)
-            mod = torch._inductor.codecache.PyCodeCache.load_by_key_path(key, path)
-
-            # Find our special entry point named function
-            main_func_name = f"{kernel_name}_{MAIN_SUFFIX}"
-            if not hasattr(mod, main_func_name):
-                available = [name for name in dir(mod) if callable(getattr(mod, name))]
-                raise RuntimeError(
-                    f"Could not find Pallas main kernel function '{main_func_name}'. Available callables: {available}"
-                )
-
-            return PallasKernelWrapper(getattr(mod, main_func_name), kernel_path=path)
-
-        if get_compile_threads() <= 1:
-            return task()
-        else:
-            future = self.submit(task)
-            return LambdaFuture(lambda: future.result())
 
     def nv_universal_gemm(
         self, kernel_name: str, source_code: str, precompile_metadata=None
@@ -1188,14 +1138,11 @@ class AsyncCompile:
         # receive the same "no timeout" sentinel.
         wait_timeout = config.compile_worker_wait_timeout or None
         for key, result in kernels.items():
-            if config.verbose_progress and not isinstance(pbar, _Faketqdm):
+            if config.verbose_progress:
                 pbar.set_postfix_str(key)
             try:
                 kernel = result.result(timeout=wait_timeout)
             except FuturesTimeoutError as e:
-                # concurrent.futures.TimeoutError became an alias of the
-                # builtin TimeoutError in Python 3.11; on 3.10 it is a
-                # distinct class, so catch it explicitly.
                 raise RuntimeError(
                     f"Inductor compile-worker future for {key!r} did not "
                     f"complete within {wait_timeout}s. Override with "
@@ -1216,11 +1163,7 @@ def maybe_warm_pool() -> None:
     if (
         os.environ.get("TORCH_TNT_IN_USE", "0") == "1"
         or os.environ.get("TORCH_WARM_POOL", "1") != "1"
-        # The subprocess pool is only used for the Triton backend
         or not has_triton_package()
-        # Skip for fbcode. We have internal reports of usages inside multiprocessing
-        # pools that lead a multiplicative number of compile subprocesses.
-        or config.is_fbcode()
     ):
         return
 

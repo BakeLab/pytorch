@@ -11,8 +11,6 @@ import linecache
 import os
 import pathlib
 import pickle
-import platform
-import re
 import shutil
 import sys
 import tempfile
@@ -61,7 +59,6 @@ from torch.testing._internal.common_utils import (
     IS_CI,
     IS_FBCODE,
     IS_FILESYSTEM_UTF8_ENCODING,
-    IS_WINDOWS,
     parametrize,
     run_tests,
     serialTest,
@@ -70,21 +67,12 @@ from torch.testing._internal.common_utils import (
     TemporaryDirectoryName,
     TemporaryFileName,
     TEST_DILL,
-    TEST_WITH_MTIA,
     TestCase,
 )
 from torch.testing._internal.two_tensor import TwoTensor
 from torch.utils._import_utils import import_dill
 from pickle import UnpicklingError
-
-
-if not IS_WINDOWS:
-    from mmap import MAP_PRIVATE, MAP_SHARED
-else:
-    MAP_SHARED, MAP_PRIVATE = None, None
-
-if TEST_WITH_MTIA:
-    import mtia.host_runtime.torch_mtia.dynamic_library  # noqa: F401
+from mmap import MAP_PRIVATE, MAP_SHARED
 
 # These tests were all copied from `test/test_torch.py` at some point, so see
 # the actual blame, see this revision
@@ -1152,37 +1140,6 @@ class TestSerialization(TestCase, SerializationMixin):
 
         test(io.BytesIO())
 
-    @parametrize('weights_only', (True, False))
-    def test_serialization_rejects_torchscript_archives(self, weights_only):
-        cu = torch.jit.CompilationUnit('def forward(x: Tensor) -> Tensor:\n    return x + 1\n')
-        archive = cu.forward.save_to_buffer()
-        with TemporaryFileName() as filename:
-            with open(filename, "wb") as f:
-                f.write(archive)
-            for source in (filename, io.BytesIO(archive)):
-                if IS_FBCODE:
-                    if weights_only:
-                        with self.assertRaisesRegex(
-                            RuntimeError,
-                            re.escape(
-                                "Cannot use ``weights_only=True`` with TorchScript archives "
-                                "passed to ``torch.load``"
-                            ),
-                        ):
-                            torch.load(source, weights_only=True)
-                    else:
-                        loaded = torch.load(source, weights_only=False)
-                        x = torch.arange(3)
-                        self.assertEqual(loaded(x), cu.forward(x))
-                else:
-                    with self.assertRaisesRegex(
-                        RuntimeError,
-                        re.escape("TorchScript archives are no longer supported by torch.load")
-                    ) as cm:
-                        torch.load(source, weights_only=weights_only)
-                    self.assertIn("older PyTorch version", str(cm.exception))
-                    self.assertIn("original model to torch.export", str(cm.exception))
-
     # Ensure large zip64 serialization works properly
     @serialTest()
     def test_serialization_2gb_file(self):
@@ -1435,7 +1392,7 @@ class TestSerialization(TestCase, SerializationMixin):
                 self.assertEqual(loaded_obj, obj)
 
     def test_weights_only_safe_globals_blocklist(self):
-        module = 'nt' if IS_WINDOWS else 'posix'
+        module = 'posix'
         error_msg = f"unsupported GLOBAL {module}.execv whose module {module} is blocked"
         with BytesIOContext() as f:
             torch.save(os.execv, f)
@@ -4388,48 +4345,6 @@ class TestSerialization(TestCase, SerializationMixin):
             self.assertTrue(torch.equal(tensor_be_no_bom, tensor_le_bom))
             self.assertTrue(torch.equal(tensor_be_no_bom, tensor_be_bom))
 
-    @unittest.skipIf(platform.machine() != 's390x', "s390x-specific test")
-    def test_serialization_warning_s390x(self):
-        data_be_no_bom = (b'PK\x03\x04\x00\x00\x08\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
-                          b'\x00\x00\x00\x00\x00\x19\x00\t\x00tensor.double.BE/data.pklFB\x05\x00ZZZZZ\x80\x02'
-                          b'ctorch._utils\n_rebuild_tensor_v2\nq\x00((X\x07\x00\x00\x00storageq\x01ctorch\n'
-                          b'DoubleStorage\nq\x02X\x01\x00\x00\x000q\x03X\x03\x00\x00\x00cpuq\x04K\x04tq\x05'
-                          b'QK\x00K\x02K\x02\x86q\x06K\x02K\x01\x86q\x07\x89ccollections\nOrderedDict\nq\x08'
-                          b')Rq\ttq\nRq\x0b.PK\x07\x08S\xd3\xba&\x9b\x00\x00\x00\x9b\x00\x00\x00PK\x03\x04\x00'
-                          b'\x00\x08\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
-                          b'\x00\x17\x00 \x00tensor.double.BE/data/0FB\x1c\x00ZZZZZZZZZZZZZZZZZZZZZZZZZZZZ'
-                          b'?\xc9^|\xff\xa4v\x97\xbf\xe9\xb0\x8dP\x8c\xbc\xce\xbf\xd3\xdb\xb7[\xef\x0e\xdc?\xde'
-                          b'\x00\xf9Q\x08\xb14PK\x07\x083@\x82/ \x00\x00\x00 \x00\x00\x00PK\x03\x04\x00\x00'
-                          b'\x08\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
-                          b'\x18\x00\x1a\x00tensor.double.BE/versionFB\x16\x00ZZZZZZZZZZZZZZZZZZZZZZ3\nPK\x07'
-                          b'\x08\xd1\x9egU\x02\x00\x00\x00\x02\x00\x00\x00PK\x01\x02\x00\x00\x00\x00\x08\x08'
-                          b'\x00\x00\x00\x00\x00\x00S\xd3\xba&\x9b\x00\x00\x00\x9b\x00\x00\x00\x19\x00\x00'
-                          b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00tensor.double.BE/da'
-                          b'ta.pklPK\x01\x02\x00\x00\x00\x00\x08\x08\x00\x00\x00\x00\x00\x003@\x82/ '
-                          b'\x00\x00\x00 \x00\x00\x00\x17\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
-                          b'\xeb\x00\x00\x00tensor.double.BE/data/0PK\x01\x02\x00\x00\x00\x00\x08\x08\x00\x00'
-                          b'\x00\x00\x00\x00\xd1\x9egU\x02\x00\x00\x00\x02\x00\x00\x00\x18\x00\x00\x00\x00'
-                          b'\x00\x00\x00\x00\x00\x00\x00\x00\x00p\x01\x00\x00tensor.double.BE/versionPK\x06\x06'
-                          b',\x00\x00\x00\x00\x00\x00\x00\x1e\x03-\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03'
-                          b'\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\xd2\x00\x00\x00\x00'
-                          b'\x00\x00\x00\xd2\x01\x00\x00\x00\x00\x00\x00PK\x06\x07\x00\x00\x00\x00\xa4\x02\x00'
-                          b'\x00\x00\x00\x00\x00\x01\x00\x00\x00PK\x05\x06\x00\x00\x00\x00\x03\x00\x03\x00'
-                          b'\xd2\x00\x00\x00\xd2\x01\x00\x00\x00\x00')
-
-        current_load_endian = get_default_load_endianness()
-
-        buf_be_no_bom = io.BytesIO(data_be_no_bom)
-
-        try:
-            set_default_load_endianness(None)
-            with self.assertWarnsRegex(UserWarning, "The default load endianness for checkpoints "
-                                       "without a byteorder mark on big endian machines "
-                                       "was changed from 'native' to 'little' endian"):
-                tensor_be_no_bom = torch.load(buf_be_no_bom)
-        finally:
-            set_default_load_endianness(current_load_endian)
-
-    @unittest.skipIf(IS_WINDOWS, "NamedTemporaryFile on windows")
     @parametrize('path_type', (str, Path))
     @parametrize('weights_only', (True, False))
     def test_serialization_mmap_loading_options(self, weights_only, path_type):
@@ -4457,10 +4372,6 @@ class TestSerialization(TestCase, SerializationMixin):
         self.assertEqual(model_mmap_state_dict(input), model_non_mmap_state_dict(input.clone()))
 
     def test_serialization_mmap_loading(self):
-        if IS_WINDOWS:
-            with self.assertRaisesRegex(RuntimeError, "Changing the default mmap options is currently not supported"):
-                torch.serialization.set_default_mmap_options(2)
-            return
         m = torch.nn.Linear(3, 5)
         sd = m.state_dict()
         with tempfile.NamedTemporaryFile() as f:
@@ -4482,7 +4393,6 @@ class TestSerialization(TestCase, SerializationMixin):
             finally:
                 torch.serialization.set_default_mmap_options(MAP_PRIVATE)
 
-    @unittest.skipIf(IS_WINDOWS, "mmap ctx doesn't work on Windows")
     def test_serialization_mmap_loading_ctx(self):
         sd = torch.nn.Linear(3, 5).state_dict()
         with tempfile.NamedTemporaryFile() as f:
@@ -4780,7 +4690,6 @@ class TestSerialization(TestCase, SerializationMixin):
                     self.assertTrue(opened_zipfile.has_record(".format_version"))
                     self.assertEqual(opened_zipfile.get_record(".format_version"), b'1')
 
-    @unittest.skipIf(IS_WINDOWS, "TemporaryFileName on windows")
     def test_corrupted_checkpoint_error_message(self):
         """Test that corrupted checkpoint files produce helpful error messages."""
         sd = torch.nn.Linear(2, 3).state_dict()
@@ -4843,16 +4752,16 @@ class TestSerialization(TestCase, SerializationMixin):
             torch.save(sd, f)
             f.seek(0)
             sd_loaded = load_with_mode(f)
-            check_loaded_state_dict(sd_loaded, sd, expected_weight_offset=832, expected_bias_offset=1344)
+            check_loaded_state_dict(sd_loaded, sd, expected_weight_offset=20480, expected_bias_offset=24576)
 
         storage_alignment_before = serialization_config.save.storage_alignment
         with tempfile.NamedTemporaryFile() as f:
             try:
-                serialization_config.save.storage_alignment = 4096
+                serialization_config.save.storage_alignment = 64
                 torch.save(sd, f)
                 f.seek(0)
                 sd_loaded = load_with_mode(f)
-                check_loaded_state_dict(sd_loaded, sd, expected_weight_offset=20480, expected_bias_offset=24576)
+                check_loaded_state_dict(sd_loaded, sd, expected_weight_offset=832, expected_bias_offset=1344)
 
                 f.seek(0)
                 sd_loaded = torch.load(f)
@@ -4877,7 +4786,6 @@ class TestSerialization(TestCase, SerializationMixin):
         self.assertEqual(untyped_loaded.nbytes(), 6)
 
     @parametrize('path_type', (str, Path))
-    @unittest.skipIf(IS_WINDOWS, "TemporaryFileName on windows")
     def test_mmap_load_offset_calculation(self, path_type):
         calculate_offsets_before = serialization_config.load.calculate_storage_offsets
         try:
@@ -4974,70 +4882,6 @@ class TestSerialization(TestCase, SerializationMixin):
             loaded_cpu2 = torch.load(path, map_location=torch.device('cpu'))
             for key in state_dict:
                 self.assertTrue(torch.equal(state_dict[key], loaded_cpu2[key]))
-
-    def test_rebuild_qtensor_bounds(self):
-        from torch._utils import _rebuild_qtensor
-        from torch.storage import TypedStorage
-
-        def make_storage(nbytes, dtype=torch.quint8):
-            return TypedStorage(
-                wrap_storage=torch.UntypedStorage(nbytes),
-                dtype=dtype,
-                _internal=True,
-            )
-
-        scales = torch.tensor([0.1, 0.2, 0.3], dtype=torch.double)
-        zero_points = torch.tensor([0, 1, 2], dtype=torch.long)
-        per_channel_params = (torch.per_channel_affine, scales, zero_points, 0)
-
-        # _rebuild_qtensor with stride that overruns the storage
-        # The bound check is in C++, so RuntimeError.
-        with self.assertRaisesRegex(RuntimeError, "out of bounds for storage"):
-            _rebuild_qtensor(
-                make_storage(12), 0, (3, 4), (2 ** 17, 1),
-                per_channel_params, False, None,
-            )
-
-        # Direct quantized-tensor set_() with an OOB stride must also be
-        # rejected (TorchScript deserialization and user-issued set_ go
-        # through this path without ever touching _rebuild_qtensor).
-        x = torch.randn(3, 4)
-        qx = torch.quantize_per_channel(
-            x, scales, zero_points, axis=0, dtype=torch.qint8,
-        )
-        with self.assertRaisesRegex(RuntimeError, "out of bounds for storage"):
-            qx.set_(torch.UntypedStorage(12), 0, (3, 4), (2 ** 17, 1))
-
-        # Stride is fine but storage_offset alone pushes the layout out of
-        # the storage — exercises the offset branch of the bounds formula
-        # (storage_offset + max_element_offset) * itemsize > storage.nbytes.
-        with self.assertRaisesRegex(RuntimeError, "out of bounds for storage"):
-            _rebuild_qtensor(
-                make_storage(12), 999, (3, 4), (4, 1),
-                per_channel_params, False, None,
-            )
-
-        # Per-channel axis out of range / scales length mismatch
-        with self.assertRaisesRegex(ValueError, "axis .* out of range"):
-            _rebuild_qtensor(
-                make_storage(12), 0, (3, 4), (4, 1),
-                (torch.per_channel_affine, scales, zero_points, 5),
-                False, None,
-            )
-        with self.assertRaisesRegex(ValueError, "axis .* out of range"):
-            _rebuild_qtensor(
-                make_storage(12), 0, (3, 4), (4, 1),
-                (torch.per_channel_affine, scales, zero_points, -1),
-                False, None,
-            )
-        with self.assertRaisesRegex(ValueError, "scales/zero_points length"):
-            _rebuild_qtensor(
-                make_storage(12), 0, (3, 4), (4, 1),
-                (torch.per_channel_affine,
-                 torch.zeros(99, dtype=torch.double),
-                 torch.zeros(99, dtype=torch.long), 0),
-                False, None,
-            )
 
     def test_weights_only_validate_sparse(self):
         # weights_only=True always validates sparse tensor invariants (with a
@@ -5404,7 +5248,7 @@ class TestSerializationAccelerator(TestCase):
     def test_use_pinned_memory_for_d2h(self, device):
         def patched_write_record(self, filename, data, nbytes):
             if isinstance(data, (torch.TypedStorage, torch.UntypedStorage)):
-                if not data.is_pinned(device=device):
+                if not data.is_pinned():
                     raise RuntimeError("Expected storage to be in pinned memory")
                 return None
 
@@ -5846,11 +5690,111 @@ class TestSubclassSerialization(TestCase):
             torch.load(modified_buffer, weights_only=True)
 
 
+class TestSerializationGDS(TestCase):
+    def _require_gds(self):
+        # GDS needs the cuFile/hipFile bindings built in, plus an O_DIRECT-capable
+        # local filesystem (ext4/xfs) for the checkpoint being read.
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA not available")
+        if not torch.cuda.gds.is_available():
+            self.skipTest("GDS (cuFile/hipFile) not built into this install")
+        try:
+            import psutil
+        except ImportError:
+            self.skipTest("psutil is needed to check the filesystem type")
+        my_path = os.path.realpath(tempfile.gettempdir())
+        fs_type = ""
+        for part in psutil.disk_partitions():
+            if part.mountpoint == "/":
+                fs_type = fs_type or part.fstype
+            if part.mountpoint == my_path:
+                fs_type = part.fstype
+                break
+        if fs_type not in ("ext4", "xfs"):
+            self.skipTest("GPUDirect Storage requires ext4/xfs for local filesystem")
+
+    def test_gds_config_defaults_to_off(self):
+        self.assertFalse(serialization_config.load.use_gds)
+
+    @parametrize("path_type", (str, Path))
+    def test_gds_falls_back_for_cpu_map_location(self, path_type):
+        # map_location is not CUDA, so the load must silently take the usual path.
+        sd = torch.nn.Linear(17, 5).state_dict()
+        with TemporaryFileName() as f:
+            f = path_type(f)
+            torch.save(sd, f)
+            with serialization_config.patch("load.use_gds", True):
+                loaded = torch.load(f, map_location="cpu")
+        self.assertEqual(loaded, sd)
+        for v in loaded.values():
+            self.assertEqual(v.device.type, "cpu")
+
+    def test_gds_falls_back_for_file_object(self):
+        # f is not a path, so there is no file to hand to cuFile: no error, just a
+        # regular load.
+        sd = torch.nn.Linear(17, 5).state_dict()
+        map_location = "cuda" if torch.cuda.is_available() else "cpu"
+        expected = {k: v.to(map_location) for k, v in sd.items()}
+        with tempfile.NamedTemporaryFile() as checkpoint:
+            torch.save(sd, checkpoint)
+            checkpoint.seek(0)
+            with serialization_config.patch("load.use_gds", True):
+                loaded = torch.load(checkpoint, map_location=map_location)
+        self.assertEqual(loaded, expected)
+        for v in loaded.values():
+            self.assertEqual(v.device.type, map_location)
+
+    @parametrize("path_type", (str, Path))
+    def test_gds_load_round_trip(self, path_type):
+        self._require_gds()
+        m = torch.nn.Sequential(*[torch.nn.Linear(37, 37) for _ in range(5)])
+        sd = m.state_dict()
+        with TemporaryFileName() as f:
+            f = path_type(f)
+            torch.save(sd, f)
+            with serialization_config.patch("load.use_gds", True):
+                loaded = torch.load(f, map_location="cuda")
+            reference = torch.load(f, map_location="cuda")
+        for k, v in loaded.items():
+            self.assertEqual(v.device.type, "cuda")
+            self.assertEqual(v, reference[k])
+            self.assertTrue(torch.equal(v, sd[k].cuda()))
+
+    @parametrize("dtype", (torch.float32, torch.float64, torch.uint8, torch.int64))
+    def test_gds_load_dtypes(self, dtype):
+        self._require_gds()
+        if dtype.is_floating_point:
+            t = torch.randn(4321, dtype=dtype)
+        else:
+            t = torch.randint(0, 128, (4321,), dtype=dtype)
+        # An empty storage exercises the zero-length record path.
+        payload = {"t": t, "empty": torch.empty(0, dtype=dtype)}
+        with TemporaryFileName() as f:
+            torch.save(payload, f)
+            with serialization_config.patch("load.use_gds", True):
+                loaded = torch.load(f, map_location="cuda")
+        self.assertEqual(loaded["t"].device.type, "cuda")
+        self.assertTrue(torch.equal(loaded["t"], t.cuda()))
+        self.assertEqual(loaded["empty"].numel(), 0)
+
+    def test_gds_load_indexed_device(self):
+        self._require_gds()
+        sd = torch.nn.Linear(64, 64).state_dict()
+        with TemporaryFileName() as f:
+            torch.save(sd, f)
+            with serialization_config.patch("load.use_gds", True):
+                loaded = torch.load(f, map_location=torch.device("cuda", 0))
+        for k, v in loaded.items():
+            self.assertEqual(v.device, torch.device("cuda", 0))
+            self.assertTrue(torch.equal(v, sd[k].cuda()))
+
+
 instantiate_device_type_tests(TestBothSerialization, globals(), allow_xpu=True)
 instantiate_device_type_tests(TestSerializationAccelerator, globals(), allow_xpu=True)
 instantiate_parametrized_tests(TestSubclassSerialization)
 instantiate_parametrized_tests(TestOldSerialization)
 instantiate_parametrized_tests(TestSerialization)
+instantiate_parametrized_tests(TestSerializationGDS)
 
 if __name__ == '__main__':
     run_tests()

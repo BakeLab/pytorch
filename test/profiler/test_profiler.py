@@ -38,7 +38,6 @@ from torch._C._profiler import _ExperimentalConfig, _ExtraFields_PyCall
 from torch._inductor.utils import is_big_gpu
 from torch._utils import try_import
 from torch.autograd.profiler import KinetoStepTracker, profile as _profile
-from torch.autograd.profiler_legacy import profile as _profile_legacy
 from torch.profiler import (
     _utils,
     CuspyConfig,
@@ -65,7 +64,6 @@ from torch.testing._internal.common_utils import (
     IS_ARM64,
     IS_JETSON,
     IS_LINUX,
-    IS_WINDOWS,
     IS_X86,
     parametrize,
     run_tests,
@@ -119,7 +117,6 @@ except ModuleNotFoundError:
 
 
 @unittest.skipIf(not HAS_PSUTIL, "Requires psutil to run")
-@unittest.skipIf(IS_WINDOWS, "Test is flaky on Windows")
 class TestProfilerCUDA(TestCase):
     hw_classification = HardwareClassification.CUDA
 
@@ -212,9 +209,6 @@ def add_one(in_: torch.Tensor):
     return in_ + 1
 
 sample_arg = torch.zeros(10, device="cuda").requires_grad_(True)
-
-# add this before cuda graphs are created
-torch.profiler._utils._init_for_cuda_graphs()
 
 add_one_graphed = torch.cuda.graphs.make_graphed_callables(add_one, sample_args=(sample_arg,))
 zeros = torch.zeros(10, device="cuda")
@@ -538,36 +532,6 @@ x = torch.randn(64, 64, device="cuda")
             timeout=60,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-
-
-@unittest.skipIf(not torch.profiler.itt.is_available(), "ITT is required")
-class TestProfilerITT(TestCase):
-    hw_classification = HardwareClassification.GENERIC
-
-    def test_custom_module_input_op_ids(self):
-        class MyFunc(torch.autograd.Function):
-            @staticmethod
-            def forward(ctx, x):
-                ctx.save_for_backward(x)
-                return x
-
-            @staticmethod
-            def backward(ctx, gO):
-                (x,) = ctx.saved_tensors
-                return x
-
-        def custom_layer(input_ten):
-            return MyFunc.apply(input_ten)
-
-        # Only testing that emit_itt runs when
-        # record_shapes option is enabled.
-        with torch.autograd.profiler.emit_itt(record_shapes=True) as prof:
-            x = torch.randn(10, 10, requires_grad=True)
-            y = torch.randn(10, 10, requires_grad=True)
-            z = x + y
-            s = custom_layer(z)
-            q = s.sum()
-            q.backward()
 
 
 @instantiate_parametrized_tests
@@ -1098,14 +1062,6 @@ class TestProfiler(TestCase):
             with prof:
                 torch.ones(1)
 
-    @parametrize("api", ("load_nvprof", "parse_nvprof_trace"))
-    def test_nvprof_import_deprecated(self, api):
-        with patch("torch.autograd.profiler._parse_nvprof_trace", return_value=[]):
-            with self.assertWarnsRegex(
-                FutureWarning, rf"{api}.*deprecated.*PyTorch 2\.17"
-            ):
-                events = getattr(torch.autograd.profiler, api)("trace.prof")
-        self.assertEqual(events, [])
 
     def test_enforce_unique_deprecated(self):
         with self.assertWarnsRegex(
@@ -1370,10 +1326,6 @@ torch.ones(10) * 2
         profiler_type = torch._C._autograd._profiler_type
         ActiveProfilerType = torch._C._profiler.ActiveProfilerType
         self.assertEqual(profiler_type(), ActiveProfilerType.NONE)
-
-        # Autograd profiler
-        with _profile_legacy():
-            self.assertEqual(profiler_type(), ActiveProfilerType.LEGACY)
 
         # Kineto profiler
         with profile():
@@ -2425,7 +2377,6 @@ torch.ones(10) * 2
                 y = torch.mm(x, x)
 
     @skipIfTorchDynamo("profiler gets ignored if dynamo activated")
-    @unittest.skipIf(IS_WINDOWS, "can't use os.fork() on Windows")
     # The child deadlocks once the parent has run an XPU profiling session,
     # which earlier tests in this file do on XPU builds.
     @unittest.skipIf(
@@ -2841,9 +2792,6 @@ class TestProfilerDevice(TestCase):
         def create_device_tensor():
             return torch.rand(10, 10).to(device)
 
-        def create_mkldnn_tensor():
-            return torch.rand(10, 10, dtype=torch.float32).to_mkldnn()
-
         stats = run_profiler(create_cpu_tensor)
         check_metrics(
             stats,
@@ -2921,23 +2869,6 @@ class TestProfilerDevice(TestCase):
                 allocs=[
                     "aten::rand",
                     "aten::empty",
-                ],
-            )
-
-        if torch.backends.mkldnn.is_available():
-            create_mkldnn_tensor()
-            stats = run_profiler(create_mkldnn_tensor)
-            check_metrics(
-                stats,
-                "cpu_memory_usage",
-                allocs=[
-                    "test_user_scope_alloc",
-                    "aten::rand",
-                    "aten::empty",
-                    "aten::to_mkldnn",
-                ],
-                deallocs=[
-                    "test_user_scope_dealloc",
                 ],
             )
 

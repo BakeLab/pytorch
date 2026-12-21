@@ -2,7 +2,6 @@
 
 #include <ATen/core/DimVector.h>
 #include <ATen/core/TensorBody.h>
-#include <ATen/core/blob.h>
 #include <ATen/core/custom_class.h>
 #include <ATen/core/ivalue_to.h>
 #include <ATen/core/jit_type_base.h>
@@ -12,6 +11,7 @@
 #include <c10/macros/Export.h>
 #include <c10/util/MaybeOwned.h>
 #include <c10/util/intrusive_ptr.h>
+#include <bit>
 #include <functional>
 #include <limits>
 #include <tuple>
@@ -20,7 +20,6 @@
 #include <unordered_set>
 #include <utility>
 
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-default")
 
 namespace torch {
 class TORCH_API CustomClassHolder : public c10::intrusive_ptr_target {};
@@ -172,7 +171,6 @@ struct Capsule {
   _(Bool)                    \
   _(Tuple)                   \
   _(String)                  \
-  _(Blob)                    \
   _(GenericList)             \
   _(GenericDict)             \
   _(Future)                  \
@@ -184,7 +182,6 @@ struct Capsule {
   _(Uninitialized)           \
   _(Capsule)                 \
   _(RRef)                    \
-  _(Quantizer)               \
   _(Generator)               \
   _(Enum)
 
@@ -466,22 +463,12 @@ struct TORCH_API IValue final {
   }
 
   /// @private [doxygen private]
-  IValue(intrusive_ptr<caffe2::Blob> blob) : tag(Tag::Blob) {
-    // TODO (after Tensor merge) If we pass in a Blob holding a Tensor, extract
-    // and store it as a Tensor instead.
-    payload.u.as_intrusive_ptr = null_to_undefined_tensor(blob.release());
-  }
 
   /// @private [doxygen private]
-  bool isBlob() const {
-    return Tag::Blob == tag;
-  }
 
   /// @private [doxygen private]
-  c10::intrusive_ptr<caffe2::Blob> toBlob() &&;
 
   /// @private [doxygen private]
-  c10::intrusive_ptr<caffe2::Blob> toBlob() const&;
 
   // Capsule. No new callsites of these APIs should
   // be introduced.
@@ -494,10 +481,9 @@ struct TORCH_API IValue final {
   c10::intrusive_ptr<torch::CustomClassHolder> toCapsule() const&;
 
   // Custom C++ classes
-  template <
-      typename T,
-      std::enable_if_t<std::is_base_of_v<torch::CustomClassHolder, T>, int> = 0>
-  IValue(intrusive_ptr<T> custom_class);
+  template <typename T>
+  IValue(intrusive_ptr<T> custom_class)
+    requires(std::is_base_of_v<torch::CustomClassHolder, T>);
   bool isCustomClass() const;
   template <typename T>
   c10::intrusive_ptr<T> toCustomClass() &&;
@@ -576,13 +562,6 @@ struct TORCH_API IValue final {
   c10::intrusive_ptr<c10::RRefInterface> toRRef() &&;
   c10::intrusive_ptr<c10::RRefInterface> toRRef() const&;
 
-  // Quantizer
-  IValue(c10::intrusive_ptr<at::Quantizer> v);
-  bool isQuantizer() const {
-    return Tag::Quantizer == tag;
-  }
-  c10::intrusive_ptr<at::Quantizer> toQuantizer() &&;
-  c10::intrusive_ptr<at::Quantizer> toQuantizer() const&;
 
   // Int
   IValue(int64_t i) : tag(Tag::Int) {
@@ -626,14 +605,12 @@ struct TORCH_API IValue final {
   IValue(const c10::SymBool& i) {
     if (auto mi = i.maybe_as_bool()) {
       tag = Tag::Bool;
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-      payload.u.as_int = *mi;
-#elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-      /* due to byteorder if value assigned as_int, as_bool actually is not set correctly */
-      payload.u.as_bool = *mi;
-#else
-#error Unexpected or undefined __BYTE_ORDER__
-#endif
+      if constexpr (std::endian::native == std::endian::little) {
+        payload.u.as_int = *mi;
+      } else {
+        // Writing as_int on a big-endian host leaves as_bool unset.
+        payload.u.as_bool = *mi;
+      }
     } else {
       tag = Tag::SymBool;
       payload.u.as_intrusive_ptr = i.toSymNodeImpl().release();
@@ -689,14 +666,7 @@ struct TORCH_API IValue final {
 
   // Bool
   IValue(bool b) : tag(Tag::Bool) {
-#if defined(__clang__) && defined(__x86_64__)
-    // Initializing entire payload stops valgrind's from reporting
-    // "jump or move depends on uninitialised value" in IValue copy constructor
-    // See https://github.com/pytorch/pytorch/issues/37117
-    payload.u.as_int = b;
-#else
     payload.u.as_bool = b;
-#endif
   }
   bool isBool() const {
     return Tag::Bool == tag;
@@ -1297,8 +1267,6 @@ struct TORCH_API IValue final {
         return true;
       case Tag::String:
         return true;
-      case Tag::Blob:
-        return true;
       case Tag::GenericList:
         return true;
       case Tag::GenericDict:
@@ -1320,8 +1288,6 @@ struct TORCH_API IValue final {
       case Tag::Capsule:
         return true;
       case Tag::RRef:
-        return true;
-      case Tag::Quantizer:
         return true;
       case Tag::Enum:
         return true;
@@ -1626,6 +1592,5 @@ struct TORCH_API WeakOrStrongTypePtr {
 
 } // namespace c10
 
-C10_DIAGNOSTIC_POP()
 
 #include <ATen/core/ivalue_inl.h> // IWYU pragma: keep

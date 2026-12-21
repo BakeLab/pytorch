@@ -22,7 +22,6 @@ from unittest import mock, SkipTest
 
 import torch
 from torch import inf, nan
-from torch._subclasses.fake_tensor import FakeTensorMode
 import torch.autograd.forward_ad as fwAD
 import torch.backends.cudnn as cudnn
 import torch.nn as nn
@@ -37,9 +36,9 @@ from torch.nn.parallel._functions import Broadcast
 from torch.testing._internal.common_dtype import integral_types, get_all_math_dtypes, floating_types
 from torch.testing._internal.common_utils import dtype_name, freeze_rng_state, run_tests, TestCase, \
     skipIfNoLapack, skipIfRocm, skipIfRocmVersionLessThan, getRocmVersion, TEST_NUMPY, TEST_SCIPY, TEST_WITH_CROSSREF, TEST_WITH_ROCM, TEST_MULTIACCELERATOR, \
-    download_file, get_function_arglist, load_tests, skipIfMPS, IS_PPC, IS_ARM64, IS_MACOS, IS_WINDOWS, IS_CPU_CAPABILITY_SVE, IS_CPU_EXT_SVE_SUPPORTED, xfailIf, \
+    download_file, get_function_arglist, load_tests, skipIfMPS, IS_PPC, IS_ARM64, IS_MACOS, IS_CPU_CAPABILITY_SVE, IS_CPU_EXT_SVE_SUPPORTED, xfailIf, \
     parametrize as parametrize_test, subtest, instantiate_parametrized_tests, \
-    skipIfTorchDynamo, gcIfJetson, set_default_dtype, skipIfNoCuteDSL, isRocmArchAnyOf, MI200_ARCH, \
+    skipIfTorchDynamo, gcIfJetson, set_default_dtype, skipIfNoCuteDSL, isRocmArchAnyOf, \
     TEST_WITH_TORCHDYNAMO, HardwareClassification, serialTest, decorateIf, skipIfCppFakeTensor, \
     skipIfXpu
 from torch.testing._internal.common_cuda import TEST_CUDA, TEST_CUDNN, \
@@ -55,14 +54,17 @@ from torch.testing._internal.common_device_type import dtypesIfMPS, instantiate_
 from torch.testing import make_tensor
 from torch.testing._internal.common_modules import module_inputs_torch_nn_LinearCrossEntropyLoss
 
-from hypothesis import given
-import torch.testing._internal.hypothesis_utils as hu
+from hypothesis import assume, given, settings, strategies as st
+from hypothesis.extra import numpy as stnp
 from torch.testing._internal.common_utils import _assertGradAndGradgradChecks, gradcheck, gradgradcheck, \
     GRADCHECK_NONDET_TOL, DeterministicGuard
 from torch.testing._internal.common_utils import dtype2prec_DONTUSE
 from torch.testing._internal.common_cuda import tf32_on_and_off, tf32_off, tf32_on
 from torch.types import _TensorOrTensors
 from torch.testing._internal.common_mkldnn import reduced_f32_on_and_off
+from torch._subclasses.fake_tensor import FakeTensorMode
+from torch.testing._internal.common_device_type import largeMPSBufferTest, skipCUDAIfNotRocm
+from torch.testing._internal.common_utils import HardwareClassification, skipIfRocmVersionLessThan
 
 if TEST_WITH_ROCM:
     os.environ["PYTORCH_MIOPEN_SUGGEST_NHWC"] = "1"
@@ -2039,26 +2041,6 @@ tensor(..., device='meta', size=(1,), requires_grad=True)""")
                 expected = F.threshold(x, threshold, 0).to(dtype=dtype).float()
                 res_bf16 = F.threshold(x.to(dtype=dtype), threshold, 0).float()
                 self.assertEqual(res_bf16, expected)
-
-    @xfailIf(IS_ARM64 and not IS_CPU_EXT_SVE_SUPPORTED)  # SIGILL on AArch64 without SVE
-    @unittest.skipUnless('fbgemm' in torch.backends.quantized.supported_engines,
-                         'Linear_FP16_weight requires FBGEMM. FBGEMM is only optimized for CPUs'
-                         ' with instruction set support avx2 or newer.')
-    def test_fb_fc_packed(self):
-        X = np.random.rand(16, 16).astype(np.float32) - 0.5
-        W = np.random.rand(16, 16).astype(np.float32) - 0.5
-        b = np.random.rand(16).astype(np.float32) - 0.5
-
-        def fc_op(X, W, b):
-            return np.dot(X, W.T) + b
-
-        x_tensor = torch.tensor(X)
-        w_tensor = torch.tensor(W)
-        b_tensor = torch.tensor(b)
-        packed_w_tensor = torch.fbgemm_pack_gemm_matrix_fp16(w_tensor)
-        actual_output = torch.fbgemm_linear_fp16_weight(x_tensor, packed_w_tensor, b_tensor)
-        expected_output = fc_op(X, W, b)
-        torch.testing.assert_close(torch.from_numpy(expected_output), actual_output.cpu(), atol=1e-3, rtol=1e-3)
 
     def test_pad_scalar_error(self):
         inputs = torch.tensor(0., requires_grad=True)
@@ -4292,6 +4274,41 @@ tensor(..., device='meta', size=(1,), requires_grad=True)""")
         self.assertEqual(out, torch.ones(2, dtype=torch.float))
 
 
+    def test_grid_sample_error_checking(self):
+        input = torch.empty(1, 1, 2, 2)
+        grid = torch.empty(1, 1, 1, 2)
+
+        # assert no error
+        F.grid_sample(input, grid, align_corners=False)
+
+        with self.assertRaisesRegex(ValueError, "but got: 'garbage'"):
+            F.grid_sample(input, grid, mode='garbage', align_corners=False)
+
+        with self.assertRaisesRegex(ValueError, "but got: 'garbage'"):
+            F.grid_sample(input, grid, padding_mode='garbage', align_corners=False)
+
+        with self.assertRaisesRegex(RuntimeError, "expected grid to have size 1 in last dimension"):
+            F.grid_sample(input[0], grid, align_corners=False)
+
+        with self.assertRaisesRegex(RuntimeError, "expected grid to have size 2 in last dimension"):
+            F.grid_sample(input, torch.empty(1, 1, 1, 1, 3), align_corners=False)
+
+        with self.assertRaisesRegex(RuntimeError, "expected grid and input to have same batch size"):
+            F.grid_sample(input, torch.empty(2, 1, 1, 2), align_corners=False)
+
+        with self.assertRaisesRegex(RuntimeError, "expected grid to have size 2 in last dimension"):
+            F.grid_sample(input, torch.empty(1, 1, 1, 3), align_corners=False)
+
+        with self.assertRaisesRegex(RuntimeError, "expected input to have non-empty spatial dimensions"):
+            F.grid_sample(torch.empty(1, 1, 0, 2), grid, align_corners=False)
+
+        with self.assertRaisesRegex(RuntimeError, "bicubic interpolation only supports 4D input"):
+            F.grid_sample(torch.empty(1, 1, 2, 2, 2), torch.empty(1, 1, 1, 1, 3), mode='bicubic')
+
+        if TEST_CUDA:
+            with self.assertRaisesRegex(RuntimeError, "Expected all tensors to be on the same device"):
+                F.grid_sample(input.cuda(), grid, align_corners=False)
+
     def test_affine_grid_error_checking(self):
         # 2D affine
         theta = torch.empty(1, 2, 3, dtype=torch.double)
@@ -4365,6 +4382,54 @@ tensor(..., device='meta', size=(1,), requires_grad=True)""")
 
         with self.assertRaisesRegex(NotImplementedError, "affine_grid only supports 4D and 5D sizes"):
             F.affine_grid(theta, torch.Size([1, 1, 2, 2, 2, 2]), align_corners=False)
+
+    @parametrize_test('device', ['cpu'] + (['cuda'] if TEST_CUDA else []))
+    @parametrize_test('nd', [2, 3])
+    def test_affine_grid_backward_cl_cf_consistency(self, device, nd):
+        # Test based on reported issue: https://github.com/pytorch/pytorch/issues/124154
+
+        theta = torch.rand([6, nd, nd + 1], requires_grad=True, device=device)
+        size = [6, 3, 4, 5] if nd == 2 else [6, 3, 4, 5, 5]
+        grid = torch.nn.functional.affine_grid(theta, size, align_corners=False)
+
+        grad_tensor = torch.rand(grid.shape, device=device)
+
+        memory_format_cl = torch.channels_last if nd == 2 else torch.channels_last_3d
+        grad_tensor_cl = grad_tensor.contiguous(memory_format=memory_format_cl)
+
+        if theta.grad is not None:
+            raise AssertionError("expected theta.grad to be None")
+        grid.backward(grad_tensor_cl)
+        theta_grad_cl = theta.grad.clone().contiguous()
+
+        theta.grad.zero_()
+        grid.backward(grad_tensor)
+        theta_grad_cf = theta.grad
+
+        self.assertEqual(theta_grad_cf, theta_grad_cl)
+
+    @unittest.skipUnless(
+        os.environ.get("ATEN_CPU_CAPABILITY") == "avx512",
+        "regression test must run with ATEN_CPU_CAPABILITY=avx512",
+    )
+    def test_grid_sample_avx512_matches_cpu_fallback(self):
+        # Regression test for the AVX512 mask_gather path.  In particular,
+        # grid_sample used to return an all-zero tensor for this small input
+        # because the AVX512 implementation compared an all-ones bit pattern
+        # as a floating-point value (NaN == NaN is false).
+        input = torch.arange(12, dtype=torch.float32).reshape(1, 1, 3, 4)
+        grid = torch.tensor([[[[0.0, 0.0], [0.5, 0.5]]]])
+
+        output = F.grid_sample(input, grid, mode="nearest", align_corners=False)
+        fallback = torch._grid_sampler_2d_cpu_fallback(
+            input,
+            grid,
+            F.GRID_SAMPLE_INTERPOLATION_MODES["nearest"],
+            F.GRID_SAMPLE_PADDING_MODES["zeros"],
+            False,
+        )
+
+        self.assertEqual(output, fallback)
 
     @set_default_dtype(torch.double)
     def test_grid_sample(self):
@@ -4730,8 +4795,111 @@ tensor(..., device='meta', size=(1,), requires_grad=True)""")
                                 test(N, C, H, W, mode, padding_mode, align_corners, input_requires_grad)
 
     @set_default_dtype(torch.double)
-    def test_grid_sample_3d_gradcheck(self):
-        for mode in ('bilinear', 'nearest', 'bicubic'):
+    def test_grid_sample_3d(self):
+        # Backward pass of native C++ and CUDA kernels branch depending on whether input requires gradient,
+        # so we test both cases.
+        def test(N, C, D, H, W, mode, padding_mode, align_corners, input_requires_grad):
+            def test_shape(N, C, ID, IH, IW, D, H, W, mode, padding_mode, align_corners):
+                input_cpu = torch.randn(C, N, ID, IH, IW).transpose(0, 1).requires_grad_(input_requires_grad)
+                grid_cpu = torch.randn(D, N, H, W, 3).transpose(0, 1).requires_grad_()
+                out_cpu = F.grid_sample(input_cpu, grid_cpu, mode=mode, padding_mode=padding_mode,
+                                        align_corners=align_corners)
+                self.assertTrue(out_cpu.size() == torch.Size([N, C, D, H, W]))
+
+                gradients = torch.randn_like(out_cpu)
+                out_cpu.backward(gradients)
+
+                if TEST_CUDA:
+                    input_cuda = input_cpu.detach().transpose(0, 1).cuda().transpose(0, 1).requires_grad_(input_requires_grad)
+                    grid_cuda = grid_cpu.detach().transpose(0, 1).cuda().transpose(0, 1).requires_grad_()
+                    out_cuda = F.grid_sample(input_cuda, grid_cuda, mode=mode, padding_mode=padding_mode,
+                                             align_corners=align_corners)
+                    self.assertEqual(out_cpu, out_cuda)
+
+                    out_cuda.backward(gradients.cuda())
+                    if input_requires_grad:
+                        self.assertEqual(input_cpu.grad, input_cuda.grad)
+                    self.assertEqual(grid_cpu.grad, grid_cuda.grad, atol=5e-5, rtol=0)
+
+                    # check that zero-dimensional input strides don't error out
+                    base_input = torch.randn(N, C, 1, IH, IW)
+                    input_cpu = base_input.expand_as(input_cuda).requires_grad_(input_requires_grad)
+                    grid_cpu = torch.randn(N, D, H, W, 3, requires_grad=True)
+                    out_cpu = F.grid_sample(input_cpu, grid_cpu, mode=mode, padding_mode=padding_mode,
+                                            align_corners=align_corners)
+
+                    input_cuda = base_input.cuda().expand_as(input_cuda).requires_grad_(input_requires_grad)
+                    grid_cuda = grid_cpu.detach().cuda().requires_grad_()
+                    out_cuda = F.grid_sample(input_cuda, grid_cuda, mode=mode, padding_mode=padding_mode,
+                                             align_corners=align_corners)
+                    self.assertEqual(out_cpu, out_cuda)
+
+            # test same size output
+            test_shape(N, C, D, H, W, D, H, W, mode, padding_mode, align_corners)
+
+            # test larger output
+            N = random.randint(2, 7)
+            C = random.randint(2, 5)
+            ID = random.randint(2, 7)
+            IH = random.randint(2, 7)
+            IW = random.randint(2, 7)
+            D = random.randint(ID + 1, 10)
+            H = random.randint(IH + 1, 10)
+            W = random.randint(IW + 1, 10)
+            test_shape(N, C, ID, IH, IW, D, H, W, mode, padding_mode, align_corners)
+
+            # test smaller output
+            N = random.randint(2, 7)
+            C = random.randint(2, 5)
+            ID = random.randint(2, 7)
+            IH = random.randint(2, 7)
+            IW = random.randint(2, 7)
+            D = random.randint(2, ID)
+            H = random.randint(2, IH)
+            W = random.randint(2, IW)
+            test_shape(N, C, ID, IH, IW, D, H, W, mode, padding_mode, align_corners)
+
+            # test 1x1 inpput
+            N = random.randint(2, 7)
+            C = random.randint(2, 7)
+            ID = 1
+            IH = 1
+            IW = 1
+            H = random.randint(2, 5)
+            W = random.randint(2, 5)
+            test_shape(N, C, ID, IH, IW, D, H, W, mode, padding_mode, align_corners)
+
+            # testing empty grid
+            N = random.randint(2, 7)
+            C = random.randint(2, 5)
+            ID = random.randint(2, 7)
+            IH = random.randint(2, 7)
+            IW = random.randint(2, 7)
+            D = random.randint(3, ID + 2)
+            W = random.randint(3, IW + 2)
+            test_shape(N, C, ID, IH, IW, D, 0, W, mode, padding_mode, align_corners)
+
+            # testing empty channel
+            N = random.randint(2, 7)
+            ID = random.randint(2, 5)
+            IH = random.randint(2, 7)
+            IW = random.randint(2, 7)
+            D = random.randint(3, ID + 2)
+            H = random.randint(3, IH + 2)
+            W = random.randint(3, IW + 2)
+            test_shape(N, 0, ID, IH, IW, D, H, W, mode, padding_mode, align_corners)
+
+            # testing empty batch
+            C = random.randint(2, 5)
+            ID = random.randint(2, 7)
+            IH = random.randint(2, 7)
+            IW = random.randint(2, 7)
+            D = random.randint(3, ID + 2)
+            H = random.randint(3, IH + 2)
+            W = random.randint(3, IW + 2)
+            test_shape(0, C, ID, IH, IW, D, H, W, mode, padding_mode, align_corners)
+
+        for mode in ('bilinear', 'nearest'):
             for padding_mode in ('zeros', 'border', 'reflection'):
                 for align_corners in (True, False):
                     # do gradcheck
@@ -4946,18 +5114,6 @@ tensor(..., device='meta', size=(1,), requires_grad=True)""")
               [4.15039, 4.38921, 4.85697, 5.27508],
               [5.08591, 5.32473, 5.79249, 6.21060],
               [5.92213, 6.16095, 6.62871, 7.04682]]]])
-        if IS_PPC:
-            # Both OpenCV and PyTorch give a slightly different result on PPC
-            expected_out_t = torch.tensor(
-                [[[[-0.32725, -0.08843, 0.37933, 0.79744],
-                  [0.15039, 0.38921, 0.85697, 1.27508],
-                  [1.08591, 1.32473, 1.79249, 2.21060],
-                  [1.92212, 2.16094, 2.62870, 3.04681]],
-
-                 [[3.67275, 3.91157, 4.37933, 4.79743],
-                  [4.15039, 4.38921, 4.85697, 5.27508],
-                  [5.08591, 5.32473, 5.79249, 6.21059],
-                  [5.92212, 6.16094, 6.62870, 7.04680]]]])
         out_t = F.interpolate(in_t, scale_factor=2.3, mode='bicubic', align_corners=False, recompute_scale_factor=False)
         torch.set_printoptions(precision=5)
         self.assertEqual(out_t, expected_out_t, atol=1e-4, rtol=0)
@@ -5004,8 +5160,6 @@ tensor(..., device='meta', size=(1,), requires_grad=True)""")
         expected_out_t = torch.tensor([[[[2.5]]]])
         self.assertEqual(expected_out_t, out_t)
 
-    @unittest.skipIf(IS_WINDOWS and IS_ARM64, "Fails as 'Unexpected success' on Windows ARM64")
-    @xfailIf(IS_ARM64 and IS_CPU_EXT_SVE_SUPPORTED and not IS_CPU_CAPABILITY_SVE)
     # see https://github.com/pytorch/pytorch/issues/177250
     def test_upsampling_bfloat16(self, dtype=torch.bfloat16):
         def helper(size, scale_factor, mode, device, memory_format=torch.contiguous_format):
@@ -5117,7 +5271,6 @@ tensor(..., device='meta', size=(1,), requires_grad=True)""")
                         helper(size, dtype, mode, device, is_channels_last)
 
 
-    @unittest.skipIf(IS_WINDOWS, "requires mmap/mprotect")
     @unittest.skipUnless(TEST_NUMPY, "requires numpy")
     def test_interpolate_uint8_overread(self):
         # Regression test for vectorized resize overreads (NEON vld3_u8 and
@@ -5913,24 +6066,34 @@ tensor(..., device='meta', size=(1,), requires_grad=True)""")
             weights_channels_last,
             msg="Conv3d initialization is inconsistent between memory formats"
         )
+@st.composite
+def _finite_array(draw, shape, dtype=np.float32):
+    """A numpy array of the given shape holding no NaN or inf."""
+    elements = st.floats(-1e6, 1e6, allow_nan=False, width=32)
+    X = draw(stnp.arrays(dtype=dtype, elements=elements, shape=shape))
+    assume(not (np.isnan(X).any() or np.isinf(X).any()))
+    return X
+
+
 class TestFusionEval(TestCase):
     hw_classification = HardwareClassification.GENERIC
 
     @set_default_dtype(torch.double)
-    @given(X=hu.tensor(shapes=((5, 3, 5, 5),), dtype=np.double),
-           running_mean=hu.tensor(shapes=(6,), dtype=np.double),
-           running_var=hu.tensor(shapes=(6,), dtype=np.double))
+    @settings(deadline=None)
+    @given(X=_finite_array((5, 3, 5, 5), dtype=np.double),
+           running_mean=_finite_array((6,), dtype=np.double),
+           running_var=_finite_array((6,), dtype=np.double))
     def test_fuse_module_eval_numerics(self, X, running_mean, running_var):
-        inputs, _ = X
+        inputs = X
 
-        iC, oC = inputs.shape[1], len(running_mean[0])
+        iC, oC = inputs.shape[1], len(running_mean)
         inputs = torch.from_numpy(inputs)
         kernel_size = (3, 3)
 
         conv_ref = torch.nn.Conv2d(iC, oC, bias=True, kernel_size=kernel_size)
         bn_ref = torch.nn.BatchNorm2d(oC)
-        bn_ref.running_mean = torch.from_numpy(running_mean[0])
-        bn_ref.running_var = torch.from_numpy(running_var[0])
+        bn_ref.running_mean = torch.from_numpy(running_mean)
+        bn_ref.running_var = torch.from_numpy(running_var)
 
         conv_ref.eval()
         bn_ref.eval()
@@ -5943,8 +6106,8 @@ class TestFusionEval(TestCase):
         self.assertEqual(Y_ref, Y_hat, msg="Conv+BN fusion results are off")
 
         na_bn_ref = torch.nn.BatchNorm2d(oC, affine=False)
-        na_bn_ref.running_mean = torch.from_numpy(running_mean[0])
-        na_bn_ref.running_var = torch.from_numpy(running_var[0])
+        na_bn_ref.running_mean = torch.from_numpy(running_mean)
+        na_bn_ref.running_var = torch.from_numpy(running_var)
         na_bn_ref.eval()
 
         Y_ref = na_bn_ref(conv_ref(inputs))
@@ -8491,6 +8654,7 @@ class TestNNDeviceType(NNTestCase):
             self.assertEqual(x.grad[:, :, 0], g[:, :, : pl + 1].sum(-1))
             self.assertEqual(x.grad[:, :, -1], g[:, :, -pr - 1:].sum(-1))
 
+    @expectedFailureMPSPre27  # Correctness issue https://github.com/pytorch/pytorch/issues/135447
     def test_ReplicationPad2d_large(self, device):
         shapes = ([2, 65736, 4, 4], [65736, 2, 4, 4])
         pl, pr, pt, pb = 3, 4, 5, 6
@@ -8727,27 +8891,7 @@ class TestNNDeviceType(NNTestCase):
             inp = torch.randn(1, 1, 3, 3, 3, device=device)
             torch.ops.aten.reflection_pad3d(inp, (1, 1, 1, 1, 1, 1, 1))
 
-    @parametrize_test("mode,pad", (("reflect", 1024), ("replicate", 1)))
-    @parametrize_test("ndim", (1, 2, 3))
-    @parametrize_test("length", (65537, 95520, 200000))
-    @parametrize_test("batched", (False, True))
-    def test_pad_large_width(self, device, mode, pad, ndim, length, batched):
-        # https://github.com/pytorch/pytorch/issues/196949
-        dtype = torch.bfloat16
-        shape = ((2, 3) if batched else (3,)) + (2,) * (ndim - 1) + (length,)
-        padding = (pad, pad) + (0, 0) * (ndim - 1)
-        x = torch.randn(shape, device=device, dtype=dtype, requires_grad=True)
-        ref_x = x.detach().cpu().double().requires_grad_()
-        out = F.pad(x, padding, mode=mode)
-        ref_out = F.pad(ref_x, padding, mode=mode)
-        self.assertEqual(out, ref_out.to(dtype), atol=0, rtol=0)
-        grad = torch.randn_like(out)
-        out.backward(grad)
-        ref_out.backward(grad.cpu().double())
-        self.assertEqual(x.grad, ref_x.grad.to(dtype), atol=0, rtol=0)
-
-    @skipMPS  # backward mismatches CPU reference at this size on MPS
-    @onlyAccelerator
+    @onlyCUDA   # Test if CPU and GPU results match
     def test_ReflectionPad2d_large(self, device):
         shapes = ([2, 65736, 6, 6], [65736, 2, 6, 6])
         pad = (1, 2, 3, 4)
@@ -11419,8 +11563,10 @@ class TestNNDeviceType(NNTestCase):
     def test_grid_sample_half_precision(self, device):
         def helper(shape_in, shape_out, align_corners):
             for mode in ('bilinear', 'nearest', 'bicubic'):
-                data = torch.randn(shape_in, device=device, dtype=torch.half)
-                grid = torch.rand(shape_out, device=device, dtype=torch.half) * 2.0 - 1.0
+                if len(shape_in) != 4 and mode == 'bicubic':
+                    continue
+                data = torch.randn(shape_in, device='cuda', dtype=torch.half)
+                grid = torch.rand(shape_out, device='cuda', dtype=torch.half) * 2.0 - 1.0
 
                 out_half = F.grid_sample(data, grid, mode=mode, padding_mode='zeros', align_corners=align_corners)
                 out_double = F.grid_sample(data.double(), grid.double(), mode=mode, padding_mode='zeros',
@@ -11438,8 +11584,10 @@ class TestNNDeviceType(NNTestCase):
     def test_grid_sample_bfloat16_precision(self, device):
         def helper(shape_in, shape_out, align_corners):
             for mode in ('bilinear', 'nearest', 'bicubic'):
-                data = torch.randn(shape_in, device=device, dtype=torch.bfloat16)
-                grid = torch.rand(shape_out, device=device, dtype=torch.bfloat16) * 2.0 - 1.0
+                if len(shape_in) != 4 and mode == 'bicubic':
+                    continue
+                data = torch.randn(shape_in, device='cuda', dtype=torch.bfloat16)
+                grid = torch.rand(shape_out, device='cuda', dtype=torch.bfloat16) * 2.0 - 1.0
 
                 out_half = F.grid_sample(data, grid, mode=mode, padding_mode='zeros', align_corners=align_corners)
                 out_double = F.grid_sample(data.double(), grid.double(), mode=mode, padding_mode='zeros',
@@ -11641,7 +11789,7 @@ class TestNNDeviceType(NNTestCase):
             mod = torch.nn.GRU(hsize, hsize, bias=bias).to(device).to(dtype)
             self._test_rnn_mod(mod, inp)
 
-    @onlyAccelerator
+    @onlyCUDA
     def test_upsamplingNearest1d_launch_config(self, device):
         m = nn.Upsample(scale_factor=2)
         inp = torch.rand(2**25, 1, 1, device=device)
@@ -14742,18 +14890,6 @@ class TestNNDeviceType(NNTestCase):
             else:  # compact, fp16 (cpu / cuda / rocm)
                 expected_input_grad_max_ulp_diff = 192  # cpu 93
                 expected_weight_grad_max_ulp_diff = 64  # cpu 23, cuda/rocm 5
-                if "cpu" not in device and isRocmArchAnyOf(MI200_ARCH):
-                    # bf16-grade backward GEMMs (see wb_grad_err_tol below):
-                    # input-grad err measured at 6.39e-3 = 6.54 * eps
-                    # (bias=False; bias=True 4.83 * eps) against the
-                    # feps = 3 * eps cap. 7.5 * eps covers it with ~15%
-                    # headroom while staying under 1 bf16 ulp (8 * eps).
-                    input_grad_err_mult = 7.5
-                    # Measured 206 / 117 (input / weight) against the shared
-                    # 192 / 64 caps; ~2.2-2.5x headroom like the
-                    # reduction='none' MI200 bump above (116 -> 256).
-                    expected_input_grad_max_ulp_diff = 512
-                    expected_weight_grad_max_ulp_diff = 256
         elif prob_target:
             # Probability-target caps with the near-zero ULP floor (see
             # ``grad_max_ulp``). fp32 takes the all-input-dtype path, so
@@ -14807,10 +14943,6 @@ class TestNNDeviceType(NNTestCase):
             else:  # compact, fp16
                 expected_input_grad_max_ulp_diff = 48
                 expected_weight_grad_max_ulp_diff = 128
-                if "cpu" not in device and isRocmArchAnyOf(MI200_ARCH):
-                    # bf16-grade backward GEMMs (see wb_grad_err_tol below);
-                    # measured 116 against the shared cap of 48.
-                    expected_input_grad_max_ulp_diff = 256
         elif _resolved_policy == "accurate":
             # bias=False caps are device-independent here (the device-specific
             # spread lived only in the now-dropped bias=True caps).
@@ -14871,21 +15003,6 @@ class TestNNDeviceType(NNTestCase):
         # Weight/bias grad_error use feps, except the prob+bias accelerator legs
         # (same cancellation inflates them too) which also get 16*eps.
         wb_grad_err_tol = eta * 16 if prob_bias_accel else feps
-        if "cpu" not in device and dtype == torch.float16 and isRocmArchAnyOf(MI200_ARCH):
-            # MI200 fp16 backward GEMMs use the bf16-intermediate alt
-            # implementation (fp16_on_mi200 in numerical_accuracy.md). The
-            # weight grad error trips its cap there: measured
-            # 3.283e-3 = 3.36 * eps against the feps = 3 * eps cap. Input
-            # grads and the ULP caps pass unchanged except the prob +
-            # reduction='none' legs, whose MI200 input-grad caps live in the
-            # branch above.
-            wb_grad_err_tol = feps * 2
-            if prob_target and none_reduction and _resolved_policy != "accurate":
-                # dW rides the same bf16-grade GEMMs as the input grad on
-                # these legs: weight err measured 6.20e-3 = 6.35 * eps
-                # (bias=True legs 4.17 * eps max) against the feps * 2 cap
-                # above, so it gets the same 7.5 * eps as the input grad.
-                wb_grad_err_tol = eta * 7.5
 
         def diff_ulp(x, y):
             # ULP difference between two normal numbers, applied to

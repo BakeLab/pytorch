@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from functools import lru_cache, partial, wraps
 from itertools import chain
 from typing import Optional, TYPE_CHECKING, TypeVar, Union
-from typing_extensions import ParamSpec
+from typing import ParamSpec
 
 
 if TYPE_CHECKING:
@@ -397,7 +397,6 @@ def _core_aten_decompositions_post_autograd() -> dict[
             aten.floor_divide,
             aten.frac,
             aten.frac_,
-            aten._fused_moving_avg_obs_fq_helper,
             aten.gelu_,
             aten.gelu_backward,
             aten.glu,

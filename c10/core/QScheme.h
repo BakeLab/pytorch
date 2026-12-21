@@ -5,15 +5,13 @@
 #include <cstdint>
 #include <string>
 
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-enum")
 
 namespace c10 {
 
 /**
  * QScheme is an enum that specifies the type of quantization. This has a one
- * to one correspondence with Quantizer
- * Please refer to ATen/quantized/Quantizer.h to see the Quantizers classes.
- * Keep this file in sync with torch/nn/_qscheme.py
+ * to one correspondence with the Quantizer classes, which this fork removed;
+ * the enum survives as the vocabulary torch.qscheme still exposes.
  */
 enum class QScheme : uint8_t {
   PER_TENSOR_AFFINE = 0,
@@ -51,5 +49,3 @@ inline std::string toString(QScheme qscheme) {
 }
 
 } // namespace c10
-
-C10_DIAGNOSTIC_POP()

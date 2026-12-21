@@ -18,9 +18,9 @@
 #include <ATen/native/cpu/zmath.h>
 #include <ATen/OpMathType.h>
 
-#include <c10/util/MathConstants.h>
+#include <torch/headeronly/util/MathConstants.h>
 #include <c10/core/Scalar.h>
-#include <c10/util/TypeSafeSignMath.h>
+#include <torch/headeronly/util/TypeSafeSignMath.h>
 #include <c10/util/irange.h>
 
 #if AT_MKL_ENABLED()
@@ -55,7 +55,7 @@ static void sigmoid_kernel(TensorIteratorBase& iter) {
       cpu_kernel_vec(
           iter,
           [=](scalar_t a) -> scalar_t {
-            return (static_cast<scalar_t>(1) / (static_cast<scalar_t>(1) + std::exp((-a))));
+            return (static_cast<scalar_t>(1) / (static_cast<scalar_t>(1) + ::exp((-a))));
           },
           [=](Vectorized<scalar_t> a) {
             a = (Vectorized<scalar_t>(static_cast<scalar_t>(1)) + a.neg().exp()).reciprocal();
@@ -192,17 +192,10 @@ static void logit_kernel(TensorIteratorBase& iter, const Scalar& eps_scalar) {
       });
 }
 
-#if !defined(C10_MOBILE)
 #define _AT_DISPATCH_ABS_TYPES(TYPE, NAME, ...)                                                 \
         AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND6(                                                 \
             kHalf, kBFloat16, kFloat8_e5m2, kFloat8_e4m3fn, kFloat8_e5m2fnuz, kFloat8_e4m3fnuz, \
             TYPE, NAME, __VA_ARGS__)
-#else
-#define _AT_DISPATCH_ABS_TYPES(TYPE, NAME, ...)          \
-        AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND2(          \
-            kHalf, kBFloat16,                            \
-            TYPE, NAME, __VA_ARGS__)
-#endif
 
 static void abs_kernel(TensorIteratorBase& iter) {
   auto dtype = iter.dtype();
@@ -364,7 +357,7 @@ static void sinc_kernel(TensorIteratorBase& iter) {
           } else {
             using opmath_t = at::opmath_type<scalar_t>;
             opmath_t product = c10::pi<opmath_t> * opmath_t{a};
-            return static_cast<scalar_t>(std::sin(product) / product);
+            return static_cast<scalar_t>(::sin(product) / product);
           }
         });
   });
@@ -374,7 +367,7 @@ static void sinh_kernel(TensorIteratorBase& iter) {
   AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND2(kBFloat16, kHalf, iter.dtype(), "sinh_cpu", [&]() {
     cpu_kernel_vec(
         iter,
-        [=](scalar_t a) -> scalar_t { return std::sinh(a); },
+        [=](scalar_t a) -> scalar_t { return ::sinh(a); },
         [=](Vectorized<scalar_t> self_vec){return self_vec.sinh();});
   });
 }
@@ -383,7 +376,7 @@ static void cosh_kernel(TensorIteratorBase& iter) {
   AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND2(kBFloat16, kHalf, iter.dtype(), "cosh_cpu", [&]() {
     cpu_kernel_vec(
         iter,
-        [=](scalar_t a) -> scalar_t { return std::cosh(a); },
+        [=](scalar_t a) -> scalar_t { return ::cosh(a); },
         [=](Vectorized<scalar_t> self_vec){return self_vec.cosh();});
   });
 }
@@ -408,7 +401,7 @@ static void acosh_kernel(TensorIteratorBase& iter) {
     AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND2(kBFloat16, kHalf, iter.dtype(), "acosh_cpu", [&]() {
       cpu_kernel(
         iter,
-        [=](scalar_t a) -> scalar_t { return std::acosh(a); });
+        [=](scalar_t a) -> scalar_t { return ::acosh(a); });
     });
 #endif
 }
@@ -433,7 +426,7 @@ static void asinh_kernel(TensorIteratorBase& iter) {
     AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND2(kBFloat16, kHalf, iter.dtype(), "asinh_cpu", [&]() {
       cpu_kernel(
         iter,
-        [=](scalar_t a) -> scalar_t { return std::asinh(a); });
+        [=](scalar_t a) -> scalar_t { return ::asinh(a); });
     });
 #endif
 }
@@ -442,7 +435,7 @@ static void atanh_kernel(TensorIteratorBase& iter) {
     AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND2(kBFloat16, kHalf, iter.dtype(), "atanh_cpu", [&]() {
       cpu_kernel_vec(
         iter,
-        [=](scalar_t a) -> scalar_t { return std::atanh(a); },
+        [=](scalar_t a) -> scalar_t { return ::atanh(a); },
         [=](Vectorized<scalar_t> self_vec){return self_vec.atanh();});
     });
 }
@@ -524,7 +517,7 @@ inline Vectorized<scalar_t> _nan_to_num_replace(
 template <typename scalar_t>
 inline Vectorized<c10::complex<scalar_t>> _nan_to_num_replace(
     Vectorized<c10::complex<scalar_t>> a, scalar_t nan, scalar_t posinf, scalar_t neginf) {
-#if !defined(_MSC_VER) && (defined(CPU_CAPABILITY_AVX2) || defined(CPU_CAPABILITY_AVX512))
+#if (defined(__AVX2__) || defined(__AVX512F__))
   return {_nan_to_num_replace(Vectorized<scalar_t>(a), nan, posinf, neginf)};
 #else
   __at_align__ c10::complex<scalar_t> buffer[a.size()];
@@ -581,20 +574,58 @@ void rsqrt_kernel(TensorIteratorBase& iter) {
   });
 }
 
+// -x * log(x) is already NaN for a NaN x, so keying the first blend on x < 0
+// (not x > 0) leaves those lanes alone and saves a third blend. This flips
+// a NaN input's sign bit, unlike the scalar tail; entr(nan)'s sign is unpinned.
+template <typename scalar_t>
+inline Vectorized<scalar_t> entr_vec(const Vectorized<scalar_t>& x) {
+  using vec_t = Vectorized<scalar_t>;
+  const vec_t zero(0);
+  vec_t r = -x * x.log();
+  r = vec_t::blendv(r, vec_t(-INFINITY), x < zero);
+  return vec_t::blendv(r, zero, x == zero);
+}
+
 static void entr_kernel(TensorIteratorBase& iter) {
-  AT_DISPATCH_FLOATING_TYPES_AND2(
-      kBFloat16, kHalf, iter.common_dtype(), "entr_cpu", [&] {
-        cpu_kernel(iter, [](scalar_t x) -> scalar_t {
-          if (at::_isnan(x)) {
-            return x;
-          } else if (x > 0) {
-            return -x * std::log(x);
-          } else if (x == 0) {
-            return static_cast<scalar_t>(0);
-          }
-          return static_cast<scalar_t>(-INFINITY);
-        });
-      });
+  const auto dtype = iter.common_dtype();
+  if (at::isReducedFloatingType(dtype)) {
+    AT_DISPATCH_REDUCED_FLOATING_TYPES(dtype, "entr_cpu", [&] {
+      cpu_kernel_vec(
+          iter,
+          [](scalar_t x) -> scalar_t {
+            float x0 = float(x);
+            if (at::_isnan(x0)) {
+              return x;
+            } else if (x0 > 0) {
+              return -x0 * std::log(x0);
+            } else if (x0 == 0) {
+              return static_cast<scalar_t>(0);
+            }
+            return static_cast<scalar_t>(-INFINITY);
+          },
+          [](Vectorized<scalar_t> x) {
+            // Unpack once so the whole body runs in float, avoiding per-op round-trips.
+            auto [x0, x1] = convert_to_float<scalar_t>(x);
+            return convert_from_float<scalar_t>(entr_vec(x0), entr_vec(x1));
+          });
+    });
+  } else {
+    AT_DISPATCH_FLOATING_TYPES(dtype, "entr_cpu", [&] {
+      cpu_kernel_vec(
+          iter,
+          [](scalar_t x) -> scalar_t {
+            if (at::_isnan(x)) {
+              return x;
+            } else if (x > 0) {
+              return -x * std::log(x);
+            } else if (x == 0) {
+              return static_cast<scalar_t>(0);
+            }
+            return static_cast<scalar_t>(-INFINITY);
+          },
+          [](Vectorized<scalar_t> x) { return entr_vec(x); });
+    });
+  }
 }
 
 static void frexp_kernel(TensorIteratorBase& iter) {

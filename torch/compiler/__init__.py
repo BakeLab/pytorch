@@ -4,7 +4,7 @@ import io
 import threading
 from collections.abc import Callable
 from typing import Any, TYPE_CHECKING, TypeVar
-from typing_extensions import ParamSpec
+from typing import ParamSpec
 
 import torch
 from torch._higher_order_ops.invoke_subgraph import (
@@ -648,10 +648,7 @@ def is_compiling() -> bool:
         >>>
         >>>     # ...rest of the function...
     """
-    if torch.jit.is_scripting():
-        return False
-    else:
-        return _SESSIONS_ACTIVE != 0 and _IS_KEY_IN_TLS(_IS_COMPILING)
+    return _SESSIONS_ACTIVE != 0 and _IS_KEY_IN_TLS(_IS_COMPILING)
 
 
 def _is_non_strict_tracing() -> bool:

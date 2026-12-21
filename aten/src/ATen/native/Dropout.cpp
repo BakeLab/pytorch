@@ -1,12 +1,7 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/TensorOperators.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/alpha_dropout_native.h>
 #include <ATen/ops/dropout_native.h>
 #include <ATen/ops/empty_like.h>
@@ -17,7 +12,6 @@
 #include <ATen/ops/native_dropout_native.h>
 #include <ATen/ops/ones_like.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 namespace at::native {
 
@@ -53,7 +47,7 @@ bool is_fused_kernel_acceptable(const Tensor& input, double p) {
   // mask handles them; the fused kernels are float-only (MPS is already
   // excluded above via `is_floating_point`).
   return (input.is_cuda() || mps_fused_kernel_acceptable || input.is_xpu() ||
-          input.is_lazy() || input.is_privateuseone()) &&
+          input.is_privateuseone()) &&
       p > 0 && p < 1 && input.sym_numel() > 0 && !input.is_complex();
 }
 

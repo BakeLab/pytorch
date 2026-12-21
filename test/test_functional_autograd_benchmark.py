@@ -10,7 +10,6 @@ import torch
 from torch.testing._internal.common_device_type import instantiate_device_type_tests
 from torch.testing._internal.common_utils import (
     HardwareClassification,
-    IS_WINDOWS,
     run_tests,
     slowTest,
     TemporaryFileName,
@@ -82,10 +81,6 @@ class TestFunctionalAutogradBenchmarkSlow(_FunctionalAutogradBenchmarkHarness, T
     hw_classification = HardwareClassification.CPU
 
     @slowTest
-    @unittest.skipIf(
-        IS_WINDOWS,
-        "NamedTemporaryFile on windows does not have all the features we need.",
-    )
     def test_slow_tasks(self):
         slow_tasks = ["fcn_resnet", "detr"]
         # deepspeech is voluntarily excluded as it takes too long to run without

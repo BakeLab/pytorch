@@ -36,8 +36,7 @@ import types
 import warnings
 import weakref
 from collections.abc import Callable, Iterable, Sequence
-from typing import Any, cast, TYPE_CHECKING
-from typing_extensions import is_typeddict
+from typing import Any, cast, is_typeddict, TYPE_CHECKING
 
 import torch._dynamo.config
 import torch.nn
@@ -246,18 +245,6 @@ if TYPE_CHECKING:
 
 _STANDARD_SETATTRS: tuple[Any, ...] = (object.__setattr__, BaseException.__setattr__)
 _STANDARD_DELATTRS: tuple[Any, ...] = (object.__delattr__, BaseException.__delattr__)
-if sys.version_info < (3, 13):
-    # Types that name tp_setattro in their static struct get their own
-    # __setattr__/__delattr__ wrappers from PyType_Ready before 3.13, even when
-    # the slot is PyObject_GenericSetAttr. BaseException above is the same case.
-    _STANDARD_SETATTRS += (
-        types.SimpleNamespace.__setattr__,
-        types.MethodType.__setattr__,
-    )
-    _STANDARD_DELATTRS += (
-        types.SimpleNamespace.__delattr__,
-        types.MethodType.__delattr__,
-    )
 
 
 def is_standard_setattr(val: object) -> bool:
@@ -583,14 +570,6 @@ class UserDefinedClassVariable(UserDefinedVariable):
             torch.Stream,
             torch.Event,
         }
-        if hasattr(torch, "hpu"):
-            _in_graph_class_list.update(
-                {
-                    torch.hpu.Stream,
-                    torch.hpu.Event,
-                }
-            )
-
         for _, device_interface in get_registered_device_interfaces():
             stream_class = getattr(device_interface, "Stream", None)
             if isinstance(stream_class, type) and issubclass(
@@ -1302,10 +1281,10 @@ class UserDefinedClassVariable(UserDefinedVariable):
         kwargs: dict[str, VariableTracker],
     ) -> VariableTracker:
         """
-        functional: input, target, weight=None, size_average=None, ignore_index=- 100, reduce=None, reduction='mean',
+        functional: input, target, weight=None, ignore_index=-100, reduction='mean',
         label_smoothing=0.0
 
-        non functional ctor: weight=None, size_average=None, ignore_index=- 100, reduce=None, reduction='mean',
+        non functional ctor: weight=None, ignore_index=-100, reduction='mean',
         label_smoothing=0.0
 
         non functional loss call: input, target, optional_output
@@ -1314,26 +1293,20 @@ class UserDefinedClassVariable(UserDefinedVariable):
 
         def normalize_args(
             weight: VariableTracker = ConstantVariable.create(None),
-            size_average: VariableTracker = ConstantVariable.create(None),
             ignore_index: VariableTracker = ConstantVariable.create(-100),
-            reduce: VariableTracker = ConstantVariable.create(None),
             reduction: VariableTracker = ConstantVariable.create("mean"),
             label_smoothing: VariableTracker = ConstantVariable.create(0.0),
         ) -> tuple[VariableTracker, ...]:
             return (
                 weight,
-                size_average,
                 ignore_index,
-                reduce,
                 reduction,
                 label_smoothing,
             )
 
         (
             weight,
-            size_average,
             ignore_index,
-            reduce_arg,
             reduction,
             label_smoothing,
         ) = normalize_args(*args, **kwargs)
@@ -1353,9 +1326,7 @@ class UserDefinedClassVariable(UserDefinedVariable):
                             input,
                             target,
                             weight,
-                            size_average,
                             ignore_index,
-                            reduce_arg,
                             reduction,
                             label_smoothing,
                         ],
@@ -5659,10 +5630,7 @@ class UserDefinedListVariable(UserDefinedObjectVariable, ListVariable):
     }
 
     def __init__(
-        self,
-        value: object,
-        items: list[VariableTracker] | None = None,
-        **kwargs: Any,
+        self, value: object, items: list[VariableTracker] | None = None, **kwargs: Any
     ) -> None:
         super().__init__(value, items=items if items is not None else [], **kwargs)
         self._base_methods = list_methods
@@ -6137,8 +6105,6 @@ class SimpleNamespaceVariable(UserDefinedObjectVariable):
         kwargs: dict[str, VariableTracker],
     ) -> VariableTracker | None:
         # __replace__ landed in 3.13 (gh-108751).
-        if sys.version_info < (3, 13):
-            return None
         replace = types.SimpleNamespace.__replace__  # type: ignore[missing-attribute]
         if self._maybe_get_baseclass_method("__replace__") is not replace:
             return None
@@ -6173,11 +6139,7 @@ class SimpleNamespaceVariable(UserDefinedObjectVariable):
         kwargs: dict[str, Any],
     ) -> VariableTracker:
         # namespace_init grew its optional positional argument in 3.13 (gh-108191).
-        if sys.version_info >= (3, 13):
-            # PyArg_UnpackTuple, whose message matches _PyArg_CheckPositional's.
-            check_positional(tx, type(self.value).__name__, len(args), 0, 1)
-        elif args:
-            raise_type_error(tx, "no positional arguments expected")
+        check_positional(tx, type(self.value).__name__, len(args), 0, 1)
         for attr, value in self._merge_args(tx, args, kwargs).items():
             tx.output.side_effects.store_instance_dict_attr(self, attr, value)
         return variables.ConstantVariable.create(None)

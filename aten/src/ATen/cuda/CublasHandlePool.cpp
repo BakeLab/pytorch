@@ -1,4 +1,7 @@
 #include <ATen/cuda/CUDAContext.h>
+#include <ATen/cuda/CUDABlasHandle.h>
+#include <ATen/cuda/CUDABlasWorkspace.h>
+#include <ATen/cuda/CUDABlasLtHandle.h>
 #include <ATen/cuda/nvrtc_stub/ATenNVRTC.h>
 #include <ATen/cuda/detail/DeviceThreadHandles.h>
 
@@ -169,19 +172,27 @@ static hipblasStatus_t rocBLASStatusToHIPStatus(rocblas_status error) {
     case rocblas_status_size_unchanged:
     case rocblas_status_size_increased:
     case rocblas_status_success:
+    case rocblas_status_continue:
+    case rocblas_status_perf_degraded:
         return HIPBLAS_STATUS_SUCCESS;
     case rocblas_status_invalid_handle:
         return HIPBLAS_STATUS_NOT_INITIALIZED;
     case rocblas_status_not_implemented:
+    case rocblas_status_excluded_from_build:
         return HIPBLAS_STATUS_NOT_SUPPORTED;
     case rocblas_status_invalid_pointer:
     case rocblas_status_invalid_size:
     case rocblas_status_invalid_value:
+    case rocblas_status_size_query_mismatch:
         return HIPBLAS_STATUS_INVALID_VALUE;
     case rocblas_status_memory_error:
         return HIPBLAS_STATUS_ALLOC_FAILED;
     case rocblas_status_internal_error:
         return HIPBLAS_STATUS_INTERNAL_ERROR;
+    case rocblas_status_check_numerics_fail:
+        return HIPBLAS_STATUS_EXECUTION_FAILED;
+    case rocblas_status_arch_mismatch:
+        return HIPBLAS_STATUS_ARCH_MISMATCH;
     }
     TORCH_CHECK(false, "HIPBLAS_STATUS_INVALID_ENUM");
 }
@@ -416,9 +427,7 @@ size_t parseChosenWorkspaceSize() {
     // for extra convenience
     val = c10::utils::get_env("ROCBLAS_WORKSPACE_CONFIG");
   }
-  /* 32MiB default, 128MiB for gfx942/gfx950/gfx1250 */
-  const bool gfx942_950_1250 = at::detail::getCUDAHooks().isGPUArch({"gfx942", "gfx950", "gfx1250"});
-  const size_t default_size = gfx942_950_1250 ? 1024 * 128 * 1024 : 1024 * 32 * 1024;
+  const size_t default_size = 1024 * 32 * 1024;
 #else
   /* :4096:2:16:8 default, 32MiB for Hopper and Blackwell */
   cudaDeviceProp* properties = at::cuda::getCurrentDeviceProperties();

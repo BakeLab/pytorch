@@ -1,18 +1,12 @@
-#include <torch/csrc/python_headers.h>
-#ifdef _MSC_VER
-#include <c10/util/win32-headers.h>
-#endif
-#include <structmember.h>
+
+#include <bit>
 
 #include <c10/core/CPUAllocator.h>
 #include <c10/core/impl/FakeTensorModeTLS.h>
 #include <c10/util/overflows.h>
-#include <libshm.h>
-#include <torch/csrc/CudaIPCTypes.h>
 #include <torch/csrc/DynamicTypes.h>
 #include <torch/csrc/THP.h>
 #include <torch/csrc/autograd/utils/wrap_outputs.h>
-#include <torch/csrc/copy_utils.h>
 
 #include <c10/util/ScopeExit.h>
 #include <c10/util/intrusive_ptr.h>
@@ -21,25 +15,19 @@
 #include <torch/csrc/Storage.h>
 #include <torch/csrc/StorageMethods.h>
 
-#include <ATen/ATen.h>
 #include <ATen/MapAllocator.h>
 #include <ATen/StorageUtils.h>
 #include <torch/csrc/utils/pycfunction_helpers.h>
 #include <torch/csrc/utils/python_arg_parser.h>
 #include <torch/csrc/utils/python_numbers.h>
 
-#ifdef USE_CUDA
-#include <ATen/native/cuda/Resize.h>
-#include <cuda_runtime.h>
+#ifdef USE_ROCM
+#include <ATen/native/hip/Resize.h>
 #endif
 
 #include <ATen/native/Resize.h>
 
-#ifdef _MSC_VER
-#define LSEEK _lseeki64
-#else
 #define LSEEK lseek
-#endif
 
 static PyObject* THPStorage_nbytes(PyObject* self, PyObject* /*noargs*/) {
   HANDLE_TH_ERRORS
@@ -152,7 +140,7 @@ static PyObject* THPStorage_resize_(PyObject* self, PyObject* number_arg) {
   int64_t newsize = THPUtils_unpackLong(number_arg);
   c10::DeviceType device_type = storage.device_type();
   if (device_type == at::kCUDA) {
-#ifdef USE_CUDA
+#ifdef USE_ROCM
     ptrdiff_t size_bytes_i = newsize;
     TORCH_CHECK(
         !c10::overflows<size_t>(size_bytes_i, /*strict_unsigned=*/true),
@@ -162,7 +150,7 @@ static PyObject* THPStorage_resize_(PyObject* self, PyObject* number_arg) {
     const auto size_bytes = static_cast<size_t>(size_bytes_i);
     at::native::resize_bytes_cuda(storage.unsafeGetStorageImpl(), size_bytes);
 #else
-    TORCH_CHECK(false, "built without USE_CUDA");
+    TORCH_CHECK(false, "built without USE_ROCM");
 #endif
   } else {
     at::native::resize_bytes_nocuda(storage, newsize);
@@ -193,7 +181,7 @@ static PyObject* THPStorage_resize_with_addr_(PyObject* self, PyObject* args) {
       THPUtils_typename(number_arg));
   c10::DeviceType device_type = storage.device_type();
   if (device_type == at::kCUDA) {
-#ifdef USE_CUDA
+#ifdef USE_ROCM
     int64_t newsize = THPUtils_unpackLong(number_arg);
     PyObject* addr_arg = PyTuple_GET_ITEM(args, 1);
     TORCH_CHECK(
@@ -213,7 +201,7 @@ static PyObject* THPStorage_resize_with_addr_(PyObject* self, PyObject* args) {
     at::native::resize_bytes_cuda_with_addr(
         storage.unsafeGetStorageImpl(), size_bytes, addr);
 #else
-    TORCH_CHECK(false, "built without USE_CUDA");
+    TORCH_CHECK(false, "built without USE_ROCM");
 #endif
   } else {
     TORCH_CHECK(
@@ -645,17 +633,17 @@ static PyObject* THPStorage_byteswap(PyObject* self, PyObject* args) {
   if (elem_size == 2) {
     auto buffer = static_cast<uint16_t*>(storage.mutable_data());
     for (uint64_t i = 0; i < count; i++, buffer++) {
-      *buffer = thp_bswap16(*buffer);
+      *buffer = std::byteswap(*buffer);
     }
   } else if (elem_size == 4) {
     auto buffer = static_cast<uint32_t*>(storage.mutable_data());
     for (uint64_t i = 0; i < count; i++, buffer++) {
-      *buffer = thp_bswap32(*buffer);
+      *buffer = std::byteswap(*buffer);
     }
   } else if (elem_size == 8) {
     auto buffer = static_cast<uint64_t*>(storage.mutable_data());
     for (uint64_t i = 0; i < count; i++, buffer++) {
-      *buffer = thp_bswap64(*buffer);
+      *buffer = std::byteswap(*buffer);
     }
   }
 

@@ -11,9 +11,7 @@ from torch._inductor.utils import run_and_get_cpp_code
 from torch.testing import FileCheck
 from torch.testing._internal.common_utils import (
     HardwareClassification,
-    IS_CI,
     IS_FBCODE,
-    IS_WINDOWS,
     xfailIf,
 )
 from torch.testing._internal.inductor_utils import RUN_CPU
@@ -23,14 +21,6 @@ from torch.testing._internal.inductor_utils import RUN_CPU
 # ATen for every op; see LITE_MODE_TEST_FAILURES below.
 LITE_MODE = os.environ.get("TORCHINDUCTOR_LITE_MODE") == "1"
 
-
-if IS_WINDOWS and IS_CI:
-    sys.stderr.write(
-        "Windows CI does not have necessary dependencies for test_torchinductor yet\n"
-    )
-    if __name__ == "__main__":
-        sys.exit(0)
-    raise unittest.SkipTest("requires sympy/functorch/filelock")
 
 if not RUN_CPU:
     # Every test in this file is a CPU test.

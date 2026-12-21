@@ -3,27 +3,15 @@
 // In that case load library is dynamically loaded when first linalg call is made
 // This helps reduce size of GPU memory context if linear algebra functions are not used
 #include <ATen/Context.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <ATen/cuda/CUDAConfig.h>
+#include <ATen/cuda/CUDAContextLight.h>
+#include <ATen/cuda/CUDASolverDnHandle.h>
 #include <ATen/NativeFunctions.h>
-#include <ATen/Dispatch.h>
 #include <ATen/DynamicLibrary.h>
 #include <ATen/native/BatchLinearAlgebra.h>
 #include <ATen/native/TransposeType.h>
 #include <c10/macros/Export.h>
 #if defined(BUILD_LAZY_CUDA_LINALG)
 #include <ATen/native/cuda/linalg/BatchLinearAlgebraLib.h>
-#if AT_MAGMA_ENABLED()
-#include <ATen/cuda/detail/CUDAHooks.h>
-
-namespace {
-struct MagmaInitializer {
-  MagmaInitializer() {
-    ::at::cuda::detail::set_magma_init_fn([]{ });
-  };
-} initializer;
-}  // namespace (anonymous)
-#endif
 #endif
 namespace at::native {
 #if defined(BUILD_LAZY_CUDA_LINALG)

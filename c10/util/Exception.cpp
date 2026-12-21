@@ -3,7 +3,6 @@
 #include <c10/util/Type.h>
 
 #include <atomic>
-#include <iostream>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -12,13 +11,6 @@
 // if glog is initialized or not. It does have an internal function - so we are
 // declaring it here. This is a hack but has been used by a bunch of others too
 // (e.g. Torch, common/init). See also Logging.cpp in this directory.
-#ifdef C10_USE_GLOG
-namespace google {
-namespace glog_internal_namespace_ {
-bool IsGoogleLoggingInitialized();
-} // namespace glog_internal_namespace_
-} // namespace google
-#endif
 
 namespace c10 {
 
@@ -28,7 +20,7 @@ Error::Error(std::string msg, Backtrace backtrace, const void* caller)
 }
 
 // PyTorch-style error message
-// Error::Error(SourceLocation source_location, const std::string& msg)
+// Error::Error(std::source_location source_location, const std::string& msg)
 // NB: This is defined in Logging.cpp for access to GetFetchStackTrace
 
 // Caffe2-style error message
@@ -118,7 +110,7 @@ void torchCheckFail(
     uint32_t line,
     const std::string& msg) {
   // @allow-raw-throw: this is the throw TORCH_CHECK routes to
-  throw ::c10::Error({func, file, line}, msg);
+  throw ::c10::Error(func, file, line, msg);
 }
 
 void torchCheckFail(
@@ -127,7 +119,7 @@ void torchCheckFail(
     uint32_t line,
     const char* msg) {
   // @allow-raw-throw: this is the throw TORCH_CHECK routes to
-  throw ::c10::Error({func, file, line}, msg);
+  throw ::c10::Error(func, file, line, msg);
 }
 
 void torchInternalAssertFail(
@@ -218,37 +210,59 @@ void warn(const Warning& warning) {
 
 Warning::Warning(
     warning_variant_t type,
-    const SourceLocation& source_location,
+    std::source_location source_location,
     std::string msg,
     const bool verbatim)
-    : type_(type),
-      source_location_(source_location),
-      msg_(std::move(msg)),
-      verbatim_(verbatim) {}
+    : Warning(
+          type,
+          source_location.function_name(),
+          source_location.file_name(),
+          source_location.line(),
+          std::move(msg),
+          verbatim) {}
 
 Warning::Warning(
     warning_variant_t type,
-    SourceLocation source_location,
+    std::source_location source_location,
     detail::CompileTimeEmptyString /*msg*/,
     const bool verbatim)
     : Warning(type, source_location, "", verbatim) {}
 
 Warning::Warning(
     warning_variant_t type,
-    SourceLocation source_location,
+    std::source_location source_location,
     const char* msg,
     const bool verbatim)
+    : Warning(type, source_location, std::string(msg), verbatim) {}
+
+Warning::Warning(
+    warning_variant_t type,
+    const char* function,
+    const char* file,
+    uint32_t line,
+    std::string msg,
+    const bool verbatim)
     : type_(type),
-      source_location_(source_location),
-      msg_(std::string(msg)),
+      function_(function),
+      file_(file),
+      line_(line),
+      msg_(std::move(msg)),
       verbatim_(verbatim) {}
 
 Warning::warning_variant_t Warning::type() const {
   return type_;
 }
 
-const SourceLocation& Warning::source_location() const {
-  return source_location_;
+const char* Warning::function() const {
+  return function_;
+}
+
+const char* Warning::file() const {
+  return file_;
+}
+
+uint32_t Warning::line() const {
+  return line_;
 }
 
 const std::string& Warning::msg() const {
@@ -260,22 +274,9 @@ bool Warning::verbatim() const {
 }
 
 void WarningHandler::process(const Warning& warning) {
-#ifdef C10_USE_GLOG
-  // During static initialization (before InitGoogleLogging), glog's global
-  // flags may not be constructed yet. Accessing them causes SIOF crashes
-  // (T253115013, D96553733). Fall back to stderr in that case.
-  if (!::google::glog_internal_namespace_::IsGoogleLoggingInitialized()) {
-    std::cerr << warning.source_location().file << ':'
-              << warning.source_location().line
-              << ": Warning: " << warning.msg() << " (function "
-              << warning.source_location().function << ')' << std::endl;
-    return;
-  }
-#endif
-  LOG_AT_FILE_LINE(
-      WARNING, warning.source_location().file, warning.source_location().line)
-      << "Warning: " << warning.msg() << " (function "
-      << warning.source_location().function << ')';
+  LOG_AT_FILE_LINE(WARNING, warning.file(), warning.line())
+      << "Warning: " << warning.msg() << " (function " << warning.function()
+      << ')';
 }
 
 std::string GetExceptionString(const std::exception& e) {

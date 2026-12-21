@@ -1,7 +1,6 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/native/cuda/TensorTopK.h>
 
-#include <ATen/core/Tensor.h>
 #include <ATen/TensorMeta.h>
 #include <ATen/TensorUtils.h>
 #include <ATen/WrapDimUtils.h>
@@ -9,15 +8,9 @@
 
 #include <limits>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#include <ATen/CUDAFunctions.h>
-#else
 #include <ATen/ops/empty_like.h>
 #include <ATen/ops/sort_cuda_dispatch.h>
 #include <ATen/ops/topk_native.h>
-#endif
 
 namespace at::native {
 

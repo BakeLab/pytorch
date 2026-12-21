@@ -1,4 +1,3 @@
-#include <dlfcn.h>
 #include <ATen/ceil_div.h>
 #include <c10/cuda/CUDAGuard.h>
 
@@ -44,34 +43,9 @@ namespace c10d::nvshmem_extension {
 #define THREADS_PER_BLOCK 512
 #define WARP_SIZE 32
 
-extern "C" void nvshmem_init() __attribute__((weak));
-
 // Check if NVSHMEM is available
 bool is_nvshmem_available() {
-  // Runtime check
-  static std::mutex mutex;
-  static int is_available = -2;
-  std::lock_guard<std::mutex> lock(mutex);
-
-  // Checked if the symbol is statically linked
-  if(is_available == -2 && nvshmem_init) {
-    is_available = 1;
-  }
-
-  if (is_available == -2) {
-    void* handle{};
-    // Open the shared library, RTLD_LAZY defers symbol resolution until needed
-    handle = dlopen("libnvshmem_host.so.3", RTLD_LAZY);
-    if (!handle) {
-      std::cerr << dlerror() << '\n';
-      is_available = 0;
-    } else {
-      is_available = 1;
-      // Close the shared library
-      dlclose(handle);
-    }
-  }
-  return is_available == 1;
+  return true;
 }
 
 ShmemOps shmem_ops() {
@@ -370,7 +344,7 @@ static int get_a2a_nblocks(size_t size, int world_size, bool intra_node) {
   // Allow kernel to target even number of blocks per peer
   num_blocks = at::round_up(num_blocks, world_size);
   const int max_blocks = intra_node ? 64 : 16;
-  return std::min(num_blocks, max_blocks);
+  return ::min(num_blocks, max_blocks);
 }
 
 void all_to_all_vdev(
@@ -842,7 +816,7 @@ void all_to_all_vdev_2d(
   // CTA Tuning
   // Naive for now, use 1 block per expert.
   // Total number of blocks is limited to 64 (intra-node) or 8 (inter-node).
-  int num_blocks = std::min(world_size * ne, world_size > 8 ? 8 : 64);
+  int num_blocks = ::min(world_size * ne, world_size > 8 ? 8 : 64);
 
   // Stride at dim 0
   size_t stride_bytes = input.stride(0) * input.element_size();
@@ -982,7 +956,7 @@ void all_to_all_vdev_2d_offset(
   // CTA Tuning
   // Naive for now, use 1 block per expert.
   // Total number of blocks is limited to 64 (intra-node) or 8 (inter-node).
-  int num_blocks = std::min(world_size * ne, world_size > 8 ? 8 : 64);
+  int num_blocks = ::min(world_size * ne, world_size > 8 ? 8 : 64);
 
   // Stride at dim 0
   size_t stride_bytes = input.stride(0) * input.element_size();
@@ -1036,7 +1010,7 @@ __global__ void tile_reduce_kernel(
   // Divide rows among CUDA blocks
   auto rows_per_block = at::ceil_div(rows, (int64_t)gridDim.x);
   auto block_start_row = rows_per_block * bid;
-  auto block_shape = nvshmemx::make_shape(std::min(rows_per_block, rows - block_start_row), cols);
+  auto block_shape = nvshmemx::make_shape(::min(rows_per_block, rows - block_start_row), cols);
   auto block_layout = nvshmemx::make_layout(block_shape, strides);
 
   // Start pointer of each block's sub-tile
@@ -1090,7 +1064,7 @@ void tile_reduce(
   int nblocks = at::ceil_div(
       in_tile.numel() * in_tile.element_size(),
       (int64_t)THREADS_PER_BLOCK * 16);
-  nblocks = std::min(nblocks, 24);
+  nblocks = ::min(nblocks, 24);
 
   // Need one team per block
   auto& team_manager = TeamManager::get(device);
@@ -1176,7 +1150,7 @@ void multi_root_tile_reduce(
   int nblocks = at::ceil_div(
       out_tile.numel() * out_tile.element_size(),
       (int64_t)THREADS_PER_BLOCK * 16);
-  nblocks = std::min(nblocks, 24);
+  nblocks = ::min(nblocks, 24);
 
   // Need one team per block
   auto& team_manager = TeamManager::get(device);

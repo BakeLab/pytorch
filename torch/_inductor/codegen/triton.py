@@ -16,8 +16,7 @@ import textwrap
 from abc import abstractmethod
 from collections.abc import Callable, Iterable, Sequence
 from functools import lru_cache
-from typing import Any, cast, TYPE_CHECKING, TypeVar
-from typing_extensions import override
+from typing import Any, cast, TYPE_CHECKING, TypeVar, override
 
 import sympy
 from sympy.printing.precedence import PRECEDENCE
@@ -987,11 +986,8 @@ class TritonPrinter(PythonPrinter):  # noqa: docstring_linter
             # Use base class method to handle double precision floats
             # in order to avoid literal truncation
             float_literal = super()._print_Float(expr)
-            if config.is_fbcode() and torch.version.hip:
-                ret = f"{float_literal}"
-            else:
-                float_type = self._get_scalar_float_type()
-                ret = f"tl.full([], {float_literal}, {float_type})"
+            float_type = self._get_scalar_float_type()
+            ret = f"tl.full([], {float_literal}, {float_type})"
         return ret
 
     def _print_ToFloat(self, expr: sympy.Expr) -> str:
@@ -4928,7 +4924,7 @@ class TritonKernel(SIMDKernel[TritonCSEVariable]):
                     # a rewind as `outer_step - inner_step * inner_num_iter`;
                     # if a pointer's outer entry is absent, no rewind is
                     # emitted and its SSA value (in scf.for-based backends
-                    # such as Triton-MTIA) retains the accumulated inner
+                    # such as some out-of-tree backends) retains the accumulated inner
                     # advances across outer iterations, silently loading
                     # out-of-bounds. The emit site below drops pure no-op
                     # advances so this does not add codegen noise for
@@ -8157,8 +8153,6 @@ class TritonKernel(SIMDKernel[TritonCSEVariable]):
 
         if torch.version.hip is not None:
             inductor_meta["is_hip"] = True
-        if config.is_fbcode():
-            inductor_meta["is_fbcode"] = True
         if config.profile_bandwidth:
             inductor_meta["profile_bandwidth"] = config.profile_bandwidth
             inductor_meta["profile_bandwidth_regex"] = config.profile_bandwidth_regex
@@ -8242,11 +8236,54 @@ class TritonKernel(SIMDKernel[TritonCSEVariable]):
             flops = self.estimate_flops()
             if flops is not None:
                 out["kernel_flop"] = flops
-        host_tma_descriptor_args = self._active_host_tma_descriptor_args()
-        if host_tma_descriptor_args:
-            out["host_tma_descriptor_args"] = self.resolved_host_tma_descriptor_args(
-                host_tma_descriptor_args
+        if self.host_tma_descriptor_args:
+            _, _, signature, _ = self.args.python_argdefs()
+            sig_arg_names = OrderedSet(
+                arg.name for arg in signature if hasattr(arg, "name")
             )
+            fixed_blocks: dict[str, int] = {}
+            if self.persistent_reduction:
+                for rt in self.range_trees:
+                    if rt.is_reduction:
+                        block_name = f"{rt.prefix.upper()}BLOCK"
+                        if block_name not in sig_arg_names:
+                            try:
+                                val = self._get_persistent_reduction_block(rt.numel)
+                                if self.is_native_matmul:
+                                    val = max(val, 16)
+                                fixed_blocks[block_name] = val
+                            except TypeError, ValueError:
+                                pass
+
+            def _resolve_block_dim(s):
+                s_str = str(s)
+                if s_str in sig_arg_names:
+                    return s_str
+                if s_str in fixed_blocks:
+                    return fixed_blocks[s_str]
+                try:
+                    return int(s)
+                except TypeError, ValueError:
+                    return s_str
+
+            def _resolve_tensor_dim(s):
+                try:
+                    return int(s)
+                except TypeError, ValueError:
+                    return str(s)
+
+            resolved = {}
+            for inner, opts in self.host_tma_descriptor_args.items():
+                if isinstance(opts, dict):
+                    resolved[inner] = opts
+                    continue
+                dims = [_resolve_block_dim(s) for s in opts.block_shape]
+                resolved[inner] = {
+                    "block_shape": dims,
+                    "shape": [_resolve_tensor_dim(s) for s in opts.shape],
+                    "strides": [_resolve_tensor_dim(s) for s in opts.strides],
+                }
+            out["host_tma_descriptor_args"] = resolved
         return out
 
     def body_fixed_blocks(self, sig_arg_names: OrderedSet[str]) -> dict[str, int]:

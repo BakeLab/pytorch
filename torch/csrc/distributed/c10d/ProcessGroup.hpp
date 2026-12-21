@@ -4,6 +4,7 @@
 #include <torch/csrc/distributed/c10d/Hooks.hpp>
 #include <torch/csrc/distributed/c10d/Work.hpp>
 #include <atomic>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <unordered_map>
@@ -13,7 +14,7 @@
 #include <ATen/ATen.h>
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <c10/macros/Macros.h>
-#include <c10/util/Deprecated.h>
+#include <torch/headeronly/util/Deprecated.h>
 
 // *************************************************************************
 // PROCESS GROUP collective communication API IS BEING CHANGED BETWEEN
@@ -96,8 +97,6 @@ class TORCH_API ProcessGroup : public torch::CustomClassHolder {
     UNDEFINED = 0,
     GLOO = 1,
     NCCL = 2,
-    UCC = 3,
-    MPI = 4,
     XCCL = 5,
     CUSTOM = 6,
   };
@@ -110,10 +109,6 @@ class TORCH_API ProcessGroup : public torch::CustomClassHolder {
         return "nccl";
       case BackendType::XCCL:
         return "xccl";
-      case BackendType::UCC:
-        return "ucc";
-      case BackendType::MPI:
-        return "mpi";
       case BackendType::UNDEFINED:
         return "undefined";
       case BackendType::CUSTOM:
@@ -132,10 +127,6 @@ class TORCH_API ProcessGroup : public torch::CustomClassHolder {
       return BackendType::NCCL;
     } else if (backend == "xccl") {
       return BackendType::XCCL;
-    } else if (backend == "ucc") {
-      return BackendType::UCC;
-    } else if (backend == "mpi") {
-      return BackendType::MPI;
     } else {
       return BackendType::CUSTOM;
     }
@@ -963,8 +954,7 @@ class TORCH_API ProcessGroup : public torch::CustomClassHolder {
   }
 
   bool hasBackendForDeviceType(c10::DeviceType deviceType) {
-    return deviceTypeToBackendType_.find(deviceType) !=
-        deviceTypeToBackendType_.end();
+    return deviceTypeToBackendType_.contains(deviceType);
   }
 
   void setBackend(

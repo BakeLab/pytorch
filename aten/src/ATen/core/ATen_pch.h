@@ -8,7 +8,7 @@
 // This list of headers was generated using a script that finds
 // high-impact headers and then manually tweaked to remove OS specific
 // or duplicate headers (e.g. <cassert> and <assert.h>) and to remove
-// "impl" headers (e.g BFloat16-inl.h or complex_math.h).
+// "impl" headers (e.g complex_math.h in c10).
 
 // To generate the initial list:
 // 1. Build pytorch from scratch with all build caching disabled
@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <atomic>
 #include <chrono>
 #include <complex>
@@ -95,24 +96,24 @@
 #include <c10/macros/Macros.h>
 
 #include <c10/util/ArrayRef.h>
-#include <c10/util/BFloat16.h>
+#include <torch/headeronly/util/BFloat16.h>
 #include <c10/util/ConstexprCrc.h>
-#include <c10/util/Deprecated.h>
+#include <torch/headeronly/util/Deprecated.h>
 #include <c10/util/DimVector.h>
 #include <c10/util/Exception.h>
 #include <c10/util/ExclusivelyOwned.h>
 #include <c10/util/Flags.h>
-#include <c10/util/Float8_e4m3fn.h>
-#include <c10/util/Float8_e5m2.h>
-#include <c10/util/Float8_e4m3fnuz.h>
-#include <c10/util/Float8_e5m2fnuz.h>
+#include <torch/headeronly/util/Float8_e4m3fn.h>
+#include <torch/headeronly/util/Float8_e5m2.h>
+#include <torch/headeronly/util/Float8_e4m3fnuz.h>
+#include <torch/headeronly/util/Float8_e5m2fnuz.h>
 #include <c10/util/FunctionRef.h>
 #include <c10/util/Half.h>
 #include <c10/util/IdWrapper.h>
 #include <c10/util/Logging.h>
 #include <c10/util/MaybeOwned.h>
-#include <c10/util/Metaprogramming.h>
-#include <c10/util/Optional.h>
+#include <torch/headeronly/util/Metaprogramming.h>
+#include <optional>
 #include <c10/util/Registry.h>
 #include <c10/util/SmallVector.h>
 #include <c10/util/StringUtil.h>
@@ -120,36 +121,25 @@
 #include <c10/util/Type.h>
 #include <c10/util/TypeCast.h>
 #include <c10/util/TypeIndex.h>
-#include <c10/util/TypeList.h>
-#include <c10/util/TypeSafeSignMath.h>
-#include <c10/util/TypeTraits.h>
+#include <torch/headeronly/util/TypeList.h>
+#include <torch/headeronly/util/TypeSafeSignMath.h>
+#include <torch/headeronly/util/TypeTraits.h>
 #include <c10/util/UniqueVoidPtr.h>
 #include <c10/util/accumulate.h>
-#include <c10/util/bit_cast.h>
-#include <c10/util/bits.h>
+#include <torch/headeronly/util/bits.h>
 #include <c10/util/complex.h>
-#include <c10/util/floating_point_utils.h>
+#include <torch/headeronly/util/floating_point_utils.h>
 #include <c10/util/intrusive_ptr.h>
 #include <c10/util/irange.h>
-#include <c10/util/llvmMathExtras.h>
 #include <c10/util/python_stub.h>
-#include <c10/util/qint32.h>
-#include <c10/util/qint8.h>
-#include <c10/util/quint2x4.h>
-#include <c10/util/quint4x2.h>
-#include <c10/util/quint8.h>
 #include <c10/util/safe_numerics.h>
-#include <c10/util/string_utils.h>
 #include <c10/util/string_view.h>
 #include <c10/util/typeid.h>
 
 #include <ATen/StorageUtils.h>
 #include <ATen/core/ATen_fwd.h>
-#include <ATen/core/DeprecatedTypeProperties.h>
-#include <ATen/core/DeprecatedTypePropertiesRegistry.h>
 #include <ATen/core/DimVector.h>
 #include <ATen/core/Generator.h>
-#include <ATen/core/QuantizerBase.h>
 #include <ATen/core/TensorAccessor.h>
 #include <ATen/core/TensorBase.h>
 #include <ATen/core/symbol.h>

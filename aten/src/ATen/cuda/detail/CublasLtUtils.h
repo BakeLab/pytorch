@@ -4,6 +4,8 @@
 #include <ATen/cuda/CUDABlas.h>
 #include <ATen/detail/CUDAHooksInterface.h>
 #include <ATen/cuda/CUDAContextLight.h>
+#include <ATen/cuda/CUDABlasWorkspace.h>
+#include <ATen/cuda/CUDABlasLtHandle.h>
 #include <ATen/cuda/Exceptions.h>
 #include <c10/core/ScalarType.h>
 #include <c10/util/complex.h>
@@ -82,7 +84,7 @@ class CuBlasLtMatrixLayout : public CuBlasLtDescriptor<
   }
 };
 
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 13030
+#if !defined(USE_ROCM)
 class CuBlasLtGroupedMatrixLayout : public CuBlasLtDescriptor<
                                         cublasLtMatrixLayoutOpaque_t,
                                         &cublasLtMatrixLayoutDestroy> {
@@ -121,7 +123,7 @@ class CuBlasLtGroupedMatrixLayout : public CuBlasLtDescriptor<
         descriptor(), attr, &value, sizeof(T)));
   }
 };
-#endif // !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 13030
+#endif // !defined(USE_ROCM)
 
 class CuBlasLtMatmulPreference : public CuBlasLtDescriptor<
                                      cublasLtMatmulPreferenceOpaque_t,
@@ -206,43 +208,21 @@ inline int cublasLtMatmulScaleMode(
             "or above");
 #endif
       }
-#if CUDA_VERSION >= 12080 || (defined(USE_ROCM) && ROCM_VERSION >= 70000)
       // gfx1250 SWIZZLE_128 and gfx950 NO_SWIZZLE enter here.
       return CUBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
-#else
-      TORCH_CHECK(
-          false,
-          "scaled_gemm with `torch.float8_e8m0fnu` scales of 1x32 blocks "
-          "is only supported for CUDA 12.8 and above");
-#endif
     case at::blas::ScalingType::BlockWise1x16:
       TORCH_CHECK(scale_dtype == kFloat8_e4m3fn);
-#if CUDA_VERSION >= 12080 || (defined(USE_ROCM) && ROCM_VERSION >= 100000)
+#if !defined(USE_ROCM) || ROCM_VERSION >= 100000
       return CUBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE4M3;
-#elif defined(USE_ROCM)
+#else
       TORCH_CHECK(
           false,
           "scaled_gemm with float8_e4m3fn scales of 1x16 blocks "
           "requires ROCm 10.0 or above");
-#else
-      TORCH_CHECK(
-          false,
-          "scaled_gemm with `torch.float8_e4m3fn` scales of 1x16 blocks "
-          "is only supported for CUDA 12.8 and above");
 #endif
     case at::blas::ScalingType::RowWise:
       TORCH_CHECK(scale_dtype == kFloat);
-#if CUDA_VERSION >= 12090 || (defined(USE_ROCM) && defined(HIPBLASLT_OUTER_VEC))
       return CUBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F;
-#elif defined(USE_ROCM) && defined(HIPBLASLT_VEC_EXT)
-      // Old hipBLASLt rowwise mode is activated through SCALE_POINTER_VEC_EXT.
-      return 0;
-#else
-      TORCH_CHECK(
-          false,
-          "scaled_gemm with rowwise scaling is only supported for CUDA 12.9 "
-          "and above");
-#endif
     case at::blas::ScalingType::BlockWise1x128:
       if (swizzle_type == at::blas::SwizzleType::SWIZZLE_MN_K4) {
 #if !defined(USE_ROCM) && CUBLAS_VERSION >= 130801
@@ -260,33 +240,27 @@ inline int cublasLtMatmulScaleMode(
       TORCH_CHECK(
           !use_fast_accum,
           "scaled_gemm doesn't support fast accum with 1x128 blockwise scaling");
-#if CUDA_VERSION >= 12090
-      return CUBLASLT_MATMUL_MATRIX_SCALE_VEC128_32F;
+#if defined(USE_ROCM)
+      return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_32F;
 #else
-      TORCH_CHECK(
-          false,
-          "scaled_gemm with 1x128 blockwise scaling is only supported for "
-          "CUDA 12.9 and above");
+      return CUBLASLT_MATMUL_MATRIX_SCALE_VEC128_32F;
 #endif
     case at::blas::ScalingType::BlockWise128x128:
       TORCH_CHECK(scale_dtype == kFloat);
       TORCH_CHECK(
           !use_fast_accum,
           "scaled_gemm doesn't support fast accum with 128x128 blockwise scaling");
-#if CUDA_VERSION >= 12090
-      return CUBLASLT_MATMUL_MATRIX_SCALE_BLK128x128_32F;
+#if defined(USE_ROCM)
+      return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK128x128_32F;
 #else
-      TORCH_CHECK(
-          false,
-          "scaled_gemm with 128x128 blockwise scaling is only supported for "
-          "CUDA 12.9 and above");
+      return CUBLASLT_MATMUL_MATRIX_SCALE_BLK128x128_32F;
 #endif
     case at::blas::ScalingType::TensorWise:
       TORCH_CHECK(scale_dtype == kFloat);
-#if CUDA_VERSION >= 12080
-      return CUBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
+#if defined(USE_ROCM)
+      return HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
 #else
-      return 0;
+      return CUBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
 #endif
     default:
       TORCH_CHECK(false);
@@ -361,7 +335,7 @@ CublasLtTypeInfo<T, C_Dtype> getCublasLtTypeInfo() {
     if (fp32_precision == at::Float32Precision::TF32) {
       info.compute_type = CUBLAS_COMPUTE_32F_FAST_TF32;
     }
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 12090
+#if !defined(USE_ROCM)
     if (fp32_precision == at::Float32Precision::BF16X9 &&
         !at::NoTF32Guard::should_disable_fp32_reduced_precision()) {
       info.compute_type = CUBLAS_COMPUTE_32F_EMULATED_16BFX9;
@@ -378,8 +352,7 @@ CublasLtTypeInfo<T, C_Dtype> getCublasLtTypeInfo() {
     info.scale_type = CUDA_C_32F;
   } else if constexpr (std::is_same_v<T, at::Half>) {
 #ifndef USE_ROCM
-    auto* prop = at::cuda::getCurrentDeviceProperties();
-    if (prop->major >= 7 && at::globalContext().allowFP16AccumulationCuBLAS()) {
+    if (at::globalContext().allowFP16AccumulationCuBLAS()) {
       info.compute_type = CUBLAS_COMPUTE_16F;
       info.scale_type = CUDA_R_16F;
     }

@@ -12,7 +12,6 @@
 #include <ATen/cpu/vec/vec512/vec512_float8.h>
 #include <ATen/cpu/vec/vec512/vec512_double.h>
 #include <ATen/cpu/vec/vec512/vec512_int.h>
-#include <ATen/cpu/vec/vec512/vec512_qint.h>
 #include <ATen/cpu/vec/vec512/vec512_complex_float.h>
 #include <ATen/cpu/vec/vec512/vec512_complex_double.h>
 #include <ATen/cpu/vec/vec512/vec512_convert.h>
@@ -30,7 +29,7 @@ namespace vec {
 // See Note [CPU_CAPABILITY namespace]
 inline namespace CPU_CAPABILITY {
 
-#if defined(CPU_CAPABILITY_AVX512)
+#if defined(__AVX512F__)
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ CAST (AVX512)
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -57,49 +56,50 @@ inline Vectorized<double> cast<double, int64_t>(
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ GATHER ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-#ifndef _MSC_VER
-// MSVC is not working well on complex function overload.
 template <int64_t scale = 1>
-std::enable_if_t<
-    scale == 1 || scale == 2 || scale == 4 || scale == 8,
-    Vectorized<
-        double>> inline gather(const double* base_addr, const Vectorized<int64_t>& vindex) {
+  requires gather_scale<scale>
+inline Vectorized<double> gather(
+    const double* base_addr,
+    const Vectorized<int64_t>& vindex) {
   return _mm512_i64gather_pd(vindex, base_addr, scale);
 }
 
 template <int64_t scale = 1>
-std::enable_if_t<
-    scale == 1 || scale == 2 || scale == 4 || scale == 8,
-    Vectorized<
-        float>> inline gather(const float* base_addr, const Vectorized<int32_t>& vindex) {
+  requires gather_scale<scale>
+inline Vectorized<float> gather(
+    const float* base_addr,
+    const Vectorized<int32_t>& vindex) {
   return _mm512_i32gather_ps(vindex, base_addr, scale);
 }
-#endif
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ MASK GATHER ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-#ifndef _MSC_VER
-// MSVC is not working well on complex function overload.
 template <int64_t scale = 1>
-std::
-    enable_if_t<scale == 1 || scale == 2 || scale == 4 || scale == 8, Vectorized<double>> inline mask_gather(
+  requires gather_scale<scale>
+inline Vectorized<double> mask_gather(
         const Vectorized<double>& src,
         const double* base_addr,
         const Vectorized<int64_t>& vindex,
-        const Vectorized<double>& mask) {
-  auto mask_ = _mm512_movepi64_mask(_mm512_castpd_si512(mask.values));
+        Vectorized<double>& mask) {
+  // `mask` contains an integer bit mask cast to the scalar type.  Comparing
+  // the floating-point representation is incorrect because an all-ones bit
+  // pattern is a NaN for both float and double, and NaN != NaN.
+  auto mask_i = _mm512_castpd_si512(mask.values);
+  auto all_ones = _mm512_set1_epi64(0xFFFFFFFFFFFFFFFF);
+  auto mask_ = _mm512_cmp_epi64_mask(mask_i, all_ones, _MM_CMPINT_EQ);
   return _mm512_mask_i64gather_pd(src, mask_, vindex, base_addr, scale);
 }
 
 template <int64_t scale = 1>
-std::
-    enable_if_t<scale == 1 || scale == 2 || scale == 4 || scale == 8, Vectorized<float>> inline mask_gather(
+  requires gather_scale<scale>
+inline Vectorized<float> mask_gather(
         const Vectorized<float>& src,
         const float* base_addr,
         const Vectorized<int32_t>& vindex,
-        const Vectorized<float>& mask) {
-  auto mask_ = _mm512_movepi32_mask(_mm512_castps_si512(mask.values));
+        Vectorized<float>& mask) {
+  auto mask_i = _mm512_castps_si512(mask.values);
+  auto all_ones = _mm512_set1_epi32(0xFFFFFFFF);
+  auto mask_ = _mm512_cmp_epi32_mask(mask_i, all_ones, _MM_CMPINT_EQ);
   return _mm512_mask_i32gather_ps(src, mask_, vindex, base_addr, scale);
 }
-#endif
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ CONVERT ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 template <>
@@ -371,7 +371,7 @@ inline Vectorized<bool> operator&&(
   return ret;
 }
 
-#endif // defined(CPU_CAPABILITY_AVX512)
+#endif // defined(__AVX512F__)
 
 } // namespace CPU_CAPABILITY
 } // namespace vec

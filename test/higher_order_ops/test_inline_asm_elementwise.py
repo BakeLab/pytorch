@@ -25,11 +25,8 @@ from torch.testing._internal.common_device_type import (
 )
 from torch.testing._internal.common_utils import (
     instantiate_parametrized_tests,
-    MI200_ARCH,
-    MI300_ARCH,
     MI450_ARCH,
     NAVI3_5_ARCH,
-    NAVI3_ARCH,
     NAVI4_ARCH,
     NAVI_ARCH,
     parametrize,
@@ -42,8 +39,8 @@ from torch.testing._internal.common_utils import (
 from torch.utils._triton import has_triton
 
 
-# Upstream Triton enables LLVM real-true16 for Navi3, Navi3.5, Navi4 and gfx1250.
-TRUE16_ARCH = (*NAVI3_ARCH, *NAVI3_5_ARCH, *NAVI4_ARCH, *MI450_ARCH)
+# Upstream Triton enables LLVM real-true16 for Navi3.5, Navi4 and gfx1250.
+TRUE16_ARCH = (*NAVI3_5_ARCH, *NAVI4_ARCH, *MI450_ARCH)
 
 
 @dataclass
@@ -332,7 +329,6 @@ TEST_CASE_NAMES = [tc.name for tc in TEST_CASES]
 
 
 @unittest.skipIf(not TEST_CUDA, "CUDA not available")
-@unittest.skipIf(not SM70OrLater, "Requires SM70+")
 @instantiate_parametrized_tests
 class TestInlineAsmElementwise(TestCase):
     """Parametrized tests for inline_asm_elementwise."""
@@ -355,8 +351,6 @@ class TestInlineAsmElementwise(TestCase):
             and tc.name == "add_bf16_native"
             and evaluate_gfx_arch_within(
                 [
-                    *MI200_ARCH,
-                    *MI300_ARCH,
                     *NAVI_ARCH,
                 ]
             )
@@ -409,8 +403,6 @@ class TestInlineAsmElementwise(TestCase):
             and tc.name == "add_bf16_native"
             and evaluate_gfx_arch_within(
                 [
-                    *MI200_ARCH,
-                    *MI300_ARCH,
                     *NAVI_ARCH,
                 ]
             )
@@ -631,7 +623,6 @@ class TestInlineAsmElementwiseMultipleOutputs(TestCase):
 
 
 @unittest.skipIf(not TEST_CUDA, "CUDA not available")
-@unittest.skipIf(not SM70OrLater, "Requires SM70+")
 class TestInlineAsmElementwiseEdgeCases(TestCase):
     """Tests for edge cases."""
 
@@ -776,7 +767,6 @@ class TestInlineAsmElementwiseEdgeCases(TestCase):
 
 
 @unittest.skipIf(not TEST_CUDA, "CUDA not available")
-@unittest.skipIf(not SM70OrLater, "Requires SM70+")
 @xfailIfNoAcceleratorTriton
 class TestInlineAsmPackPadding(TestCase):
     """Test that pack padding works when block size < pack."""

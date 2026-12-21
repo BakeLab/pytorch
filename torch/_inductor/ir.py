@@ -33,7 +33,7 @@ from typing import (
     TypeVar,
     Union,
 )
-from typing_extensions import override, ParamSpec, TypedDict, TypeIs
+from typing import override, ParamSpec, TypedDict, TypeIs
 from unittest.mock import patch
 
 import sympy
@@ -179,7 +179,7 @@ _OpOverloads: TypeAlias = torch._ops.OpOverload | torch._ops.HigherOrderOperator
 
 class ArgProperty(TypedDict, total=False):
     name: str
-    type: torch.JitType
+    type: torch._C.Type
     default_value: object
 
 
@@ -3190,11 +3190,6 @@ class WelfordReduction(MultiOutputReduction):
             raise AssertionError(
                 'Expected reduction_type in ("welford_reduce", "welford_combine")'
             )
-        if config.mtia.disable_welford_reduction:
-            raise AssertionError(
-                "welford reduction usage is explicitly disabled, please check you config"
-            )
-
         reduction_numel = V.graph.sizevars.simplify(sympy_product(reduction_ranges))
 
         def const(val: int) -> TensorBox:
@@ -4499,7 +4494,7 @@ class View(GenericView):
     ) -> Callable[[Sequence[_T]], Sequence[_V]]:
         try:
             reindex = cls._dynamic_reshape_indexer(old_size, new_size, dense_dim)
-        except (AssertionError, GuardOnDataDependentSymNode, IndexError):
+        except AssertionError, GuardOnDataDependentSymNode, IndexError:
             # optimistic algorithm failed, lets do a fallback
             flat = [sympy_product(old_size)]
             reindex1 = cls._dynamic_reshape_indexer(old_size, flat)
@@ -7987,7 +7982,7 @@ class ExternKernel(InputsKernel):
         real_non_tensor_args: list[
             FakeScriptObject
             | torch._C.Generator
-            | torch._C.ScriptObject
+            | torch.ScriptObject
             | torch.Tensor
             | IntLikeType
         ] = []
@@ -8055,7 +8050,7 @@ class ExternKernel(InputsKernel):
         # strides of inputs and we need to determine accurately what the
         # output stride will be.
         example_args: list[
-            torch.Tensor | torch._C.ScriptObject | FakeScriptObject | torch.Generator
+            torch.Tensor | torch.ScriptObject | FakeScriptObject | torch.Generator
         ] = []
 
         # We need to retain the constant values of fake tensors that we originally
@@ -8521,7 +8516,7 @@ class ExternKernel(InputsKernel):
         def is_mkldnn_tensor(x: IRNode) -> bool:
             try:
                 name = x.get_name()
-            except (AttributeError, NotImplementedError):
+            except AttributeError, NotImplementedError:
                 return False
 
             return name in V.graph.constants and V.graph.constants[name].is_mkldnn
@@ -8712,20 +8707,8 @@ class ExternKernel(InputsKernel):
             and torch.Tag.inplace_view in self.op_overload.tags
         )
 
-    def should_assert_dtype(self, op_name: str) -> bool:
-        # FakeTensor does not support quantized meta tensors today, so
-        # quantize_per_tensor's fake dtype intentionally remains non-quantized.
-        return (
-            not self.is_inplace_view()
-            and not op_name.startswith("torch.ops.aten.quantize_per_tensor.")
-            and (
-                self.op_overload
-                not in (
-                    torch.ops.aten.quantize_per_tensor.default,
-                    torch.ops.aten.quantize_per_tensor.tensor_qparams,
-                )
-            )
-        )
+    def should_assert_dtype(self) -> bool:
+        return not self.is_inplace_view()
 
     def get_assert_name(self) -> str:
         name = self.get_name()
@@ -8744,7 +8727,7 @@ class ExternKernel(InputsKernel):
             return
         op_name = self.get_op_name()
         name = self.get_assert_name()
-        dtype = self.get_dtype() if self.should_assert_dtype(op_name) else None
+        dtype = self.get_dtype() if self.should_assert_dtype() else None
         wrapper.write_assert_size_stride(
             name, self.get_size(), self.get_stride(), op_name, dtype
         )
@@ -10328,7 +10311,7 @@ class FallbackKernel(ExternKernelAlloc):
         if isinstance(example_output, torch.Tensor):
             return example_output.device
         if isinstance(
-            example_output, (torch._C.ScriptObject, FakeScriptObject)
+            example_output, (torch.ScriptObject, FakeScriptObject)
         ) or is_custom_class_obj(example_output):
             return torch.device("cpu")
         if isinstance(example_output, dict):
@@ -10418,7 +10401,7 @@ class FallbackKernel(ExternKernelAlloc):
 
         # serialize_outputs
         def handle_single_output(
-            return_type: torch.TensorType | torch.ListType | torch.JitType,
+            return_type: torch.TensorType | torch.ListType | torch._C.Type,
             output: IRNode | Sequence[IRNode],
         ) -> export_schema.Argument:
             if isinstance(return_type, (torch.TensorType, torch.NoneType)):
@@ -10700,7 +10683,7 @@ class FallbackKernel(ExternKernelAlloc):
         if not V.graph.cpp_wrapper or not isinstance(kernel, torch._ops.OpOverload):
             return False
 
-        def is_number(t: torch.JitType) -> bool:
+        def is_number(t: torch._C.Type) -> bool:
             if isinstance(t, torch.OptionalType):
                 return is_number(t.getElementType())
             return isinstance(t, torch.NumberType)
@@ -10710,7 +10693,7 @@ class FallbackKernel(ExternKernelAlloc):
                 return False
             try:
                 dtype = v.get_dtype()
-            except (AttributeError, NotImplementedError):
+            except AttributeError, NotImplementedError:
                 return False
             return (
                 dtype is not None
@@ -10771,14 +10754,14 @@ class FallbackKernel(ExternKernelAlloc):
             # those for scalar-promotion inference rather than failing the compile.
             try:
                 dt = v.get_dtype()
-            except (AttributeError, NotImplementedError):
+            except AttributeError, NotImplementedError:
                 dt = None
             if dt is not None:
                 tensor_dtypes.append(dt)
             if device is None:
                 try:
                     device = v.get_device()
-                except (AttributeError, NotImplementedError):
+                except AttributeError, NotImplementedError:
                     device = None
         if device is None:
             device = torch.device("cpu")
@@ -10883,11 +10866,7 @@ class FallbackKernel(ExternKernelAlloc):
         args, kwargs, materialized = cls._materialize_scalar_tensor_args(
             kernel, args, kwargs
         )
-        fake_incorrect_kernels = (aten._fused_moving_avg_obs_fq_helper_functional,)
-        if kernel not in fake_incorrect_kernels:
-            context = cast(AbstractContextManager[None], V.graph.fake_mode)
-        else:
-            context = nullcontext()
+        context = cast(AbstractContextManager[None], V.graph.fake_mode)
 
         with context, cls._allow_non_fake_constant_args(materialized):
             result = cls.process_kernel(kernel, *args, **kwargs)
@@ -11044,7 +11023,7 @@ class FallbackKernel(ExternKernelAlloc):
             elif isinstance(output, torch.SymInt):
                 return output.node.expr
             elif isinstance(
-                output, (torch._C.ScriptObject, FakeScriptObject)
+                output, (torch.ScriptObject, FakeScriptObject)
             ) or is_custom_class_obj(output):
                 return OpaqueMultiOutput(
                     NoneLayout(device=device),

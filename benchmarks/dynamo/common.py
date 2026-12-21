@@ -15,7 +15,6 @@ import itertools
 import json
 import logging
 import os
-import platform
 import random
 import shutil
 import signal
@@ -1873,10 +1872,6 @@ class BenchmarkRunner:
 
     @property
     def skip_models_for_cpu(self):
-        return set()
-
-    @property
-    def skip_models_for_cpu_aarch64(self):
         return set()
 
     @property
@@ -4338,7 +4333,7 @@ def run(runner, args, original_dir=None):
             # path indexes randoms by flat element offset, whereas eager ROCm
             # rng indexes by (thread_id, intra_thread_iter), so the two produce
             # different dropout masks for the same seed and trip DistillGPT2's
-            # tight accuracy tolerance (observed on ROCm/gfx942). Setting
+            # tight accuracy tolerance (observed on ROCm). Setting
             # fallback_random=False re-enables inductor's replace_random passes,
             # which align the masks with eager on that backend. Leave CUDA on
             # the default fallback path; the Triton RNG path is not
@@ -4400,12 +4395,6 @@ def run(runner, args, original_dir=None):
         elif device_type == privateuse1_backend:
             synchronize = torch.get_device_module(device_type).synchronize
 
-    if args.nnc:
-        torch._C._jit_override_can_fuse_on_cpu(True)
-        torch._C._jit_override_can_fuse_on_gpu(True)
-        torch._C._jit_set_texpr_fuser_enabled(True)
-        torch._C._jit_set_nvfuser_enabled(False)
-
     if args.threads:
         torch.set_num_threads(args.threads)
 
@@ -4430,10 +4419,7 @@ def run(runner, args, original_dir=None):
         runner.skip_models.update(runner.slow_models)
 
     if args.devices == ["cpu"]:
-        arch = platform.machine()
         runner.skip_models.update(runner.skip_models_for_cpu)
-        if arch == "aarch64":
-            runner.skip_models.update(runner.skip_models_for_cpu_aarch64)
     elif args.devices == ["cuda"]:
         runner.skip_models.update(runner.skip_models_for_cuda)
     elif args.devices == ["xpu"]:

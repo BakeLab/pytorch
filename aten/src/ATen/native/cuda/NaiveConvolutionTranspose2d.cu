@@ -14,15 +14,10 @@
 #include <ATen/native/ConvUtils.h>
 #include <utility>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/empty.h>
 #include <ATen/ops/sum.h>
 #include <ATen/ops/ones.h>
 #include <ATen/ops/slow_conv_transpose2d_native.h>
-#endif
 
 namespace at::native {
 namespace {
@@ -705,7 +700,7 @@ TORCH_IMPL_FUNC(slow_conv_transpose2d_structured_cuda)
       dilation);
 }
 
-std::tuple<Tensor&, Tensor&, Tensor&> slow_conv_transpose2d_backward_out_cuda(const Tensor& grad_output,
+static std::tuple<Tensor&, Tensor&, Tensor&> slow_conv_transpose2d_backward_out_cuda(const Tensor& grad_output,
     const Tensor& input,
     const Tensor& weight,
     IntArrayRef kernel_size,
@@ -756,7 +751,7 @@ std::tuple<Tensor&, Tensor&, Tensor&> slow_conv_transpose2d_backward_out_cuda(co
       grad_input, grad_weight, grad_bias);
 }
 
-std::tuple<Tensor, Tensor, Tensor> slow_conv_transpose2d_backward_cuda(
+static std::tuple<Tensor, Tensor, Tensor> slow_conv_transpose2d_backward_cuda(
     const Tensor& grad_output,
     const Tensor& input,
     const Tensor& weight,

@@ -1,3 +1,5 @@
+#include <ranges>
+#include <utility>
 #include <ATen/ATen.h>
 #include <ATen/xpu/Sleep.h>
 #include <ATen/xpu/XPUContext.h>
@@ -220,8 +222,8 @@ static PyObject* THXPModule_memoryStats(PyObject* self, PyObject* arg) {
     const std::array<const char*, static_cast<size_t>(StatType::NUM_TYPES)>
         statTypeNames = {"all", "small_pool", "large_pool"};
     py::dict dict;
-    for (const auto i : c10::irange(statTypeNames.size())) {
-      dict[statTypeNames[i]] = statToDict(statArray[i]);
+    for (auto&& [name, stat] : std::views::zip(statTypeNames, statArray)) {
+      dict[name] = statToDict(stat);
     }
     return dict;
   };
@@ -333,8 +335,7 @@ static void registerXpuDeviceProperties(PyObject* module) {
         break;
       default:
         stream << "unknown device type:"
-               << static_cast<typename std::underlying_type_t<device_type>>(
-                      prop.device_type);
+               << std::to_underlying(prop.device_type);
         break;
     }
     return std::move(stream).str();

@@ -13,9 +13,7 @@
 #include <torch/csrc/PyInterpreter.h>
 #include <torch/csrc/Size.h>
 #include <torch/csrc/THP.h>
-#include <torch/csrc/autograd/autograd.h>
 #include <torch/csrc/autograd/edge.h>
-#include <torch/csrc/autograd/function.h>
 #include <torch/csrc/autograd/python_cpp_function.h>
 #include <torch/csrc/autograd/python_hook.h>
 #include <torch/csrc/autograd/python_torch_functions.h>
@@ -24,29 +22,27 @@
 #include <torch/csrc/autograd/utils/wrap_outputs.h>
 #include <torch/csrc/autograd/variable.h>
 #include <torch/csrc/distributed/Placement.h>
-#include <torch/csrc/jit/frontend/tracer.h>
 #include <torch/csrc/jit/python/pybind_utils.h>
 #include <torch/csrc/tensor/python_tensor.h>
 #include <torch/csrc/utils/pybind.h>
 #include <torch/csrc/utils/pycfunction_helpers.h>
 #include <torch/csrc/utils/pyobject_preservation.h>
 #include <torch/csrc/utils/python_arg_parser.h>
-#include <torch/csrc/utils/python_dispatch.h>
 #include <torch/csrc/utils/python_strings.h>
 #include <torch/csrc/utils/tensor_new.h>
 #include <torch/csrc/utils/tensor_numpy.h>
 
 #include <torch/csrc/utils/torch_dispatch_mode.h>
 
-#include <ATen/ATen.h>
 
-#include <structmember.h>
 #include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <sstream>
 #include <utility>
 #include <vector>
+
+#include <ranges>
 
 using namespace at;
 using namespace torch;
@@ -377,28 +373,6 @@ static bool check_has_torch_dispatch(PyObject* obj) {
 }
 
 // NOLINTNEXTLINE(*-c-arrays,cppcoreguidelines-avoid-non-const-global-variables)
-static PyObject* device_to_py_class_[static_cast<size_t>(
-    c10::DeviceType::COMPILE_TIME_MAX_DEVICE_TYPES)];
-
-void registerPythonTensorClass(
-    const std::string& device,
-    PyObject* python_tensor_class) {
-  c10::Device dev(device);
-
-  TORCH_CHECK(
-      dev.type() == kXLA, "Only the python class for XLA can be overridden");
-  if (device_to_py_class_[static_cast<size_t>(dev.type())] != nullptr) {
-    TORCH_WARN(
-        "Overriding a previously registered python class for ", dev.str());
-  }
-
-  device_to_py_class_[static_cast<size_t>(dev.type())] = python_tensor_class;
-}
-
-static PyObject* getPythonTensorClass(c10::Device d) {
-  return device_to_py_class_[static_cast<size_t>(d.type())];
-}
-
 void activateGPUTrace() {
   c10::impl::GPUTrace::set_trace(getPyInterpreter());
 }
@@ -428,10 +402,6 @@ static PyObject* THPVariable_WrapWithType(
     PyTypeObject* type = reinterpret_cast<PyTypeObject*>(THPVariableClass);
     if (desired_type) {
       type = *desired_type;
-    } else if (var.device().type() == c10::kXLA) [[unlikely]] {
-      if (auto clazz = getPythonTensorClass(var.device())) {
-        type = reinterpret_cast<PyTypeObject*>(clazz);
-      }
     }
 
     PyObject* wrapper = type->tp_alloc(type, 0);
@@ -698,7 +668,6 @@ static Tensor make_tensor_for_subclass_helper(
     const std::optional<c10::SymInt>& storage_size,
     std::optional<DispatchKeySet> extra_dispatch_keys) {
   AutoDispatchBelowADInplaceOrView guard{}; // TODO: Remove.
-  tracer::impl::NoTracerDispatchMode tracer_guard{};
 
   c10::SymInt size_bytes;
   auto dtype_itemsize = static_cast<int64_t>(options.dtype().itemsize());
@@ -955,14 +924,7 @@ static bool arg_type_tensor_or_tensor_list_like(py::handle arg) {
   return true;
 }
 
-#if IS_PYTHON_3_11_PLUS
-#define MAYBE_FOR_EACH_PYTHON_3_10_MINUS_DTENSOR_INTERNED_STRING(_)
-#else
-#define MAYBE_FOR_EACH_PYTHON_3_10_MINUS_DTENSOR_INTERNED_STRING(_) _(__name__)
-#endif
-
 #define FOR_EACH_DTENSOR_INTERNED_STRING(_)                   \
-  MAYBE_FOR_EACH_PYTHON_3_10_MINUS_DTENSOR_INTERNED_STRING(_) \
   _(_comparison_key)                                          \
   _(_custom_op_handlers)                                      \
   _(_local_tensor)                                            \
@@ -1195,7 +1157,7 @@ struct hash<NativeOpSchema> {
 
 // Helper to check if dtensor debug logging is enabled and log cache hits.
 // We cache the logger and debug-enabled check to avoid repeated Python calls.
-// Pattern follows torch/csrc/jit/passes/onnx/onnx_log.cpp
+// Pattern follows the JIT logging helpers.
 namespace {
 thread_local py::object dtensor_dispatch_logger;
 thread_local py::object logging_DEBUG;
@@ -1288,7 +1250,7 @@ static c10::
 thread_local std::optional<NativeShardingPropagatorCache>
     native_sharding_propagator_cache_DO_NOT_USE;
 
-NativeShardingPropagatorCache&
+static NativeShardingPropagatorCache&
 get_thread_local_native_sharding_propagator_cache() {
   if (!native_sharding_propagator_cache_DO_NOT_USE.has_value()) {
     native_sharding_propagator_cache_DO_NOT_USE.emplace();
@@ -1330,7 +1292,7 @@ get_thread_local_native_sharding_propagator_cache() {
 
 // We need to clean up all thread_locals if our module is getting
 // unloaded.
-void cleanup_thread_local_native_sharding_propagator_caches() {
+static void cleanup_thread_local_native_sharding_propagator_caches() {
   std::lock_guard<std::mutex> lock(
       native_sharding_propagator_cache_cleanup_mutex);
   for (auto& [_, popt_cache] : all_thread_caches) {
@@ -1377,8 +1339,8 @@ static bool is_random_op(const c10::OperatorHandle& op) {
         op_name.overload_name == "low_dtype" ||
         op_name.overload_name == "low_dtype_out";
   }
-  const auto it = std::find(
-      random_names.begin(), random_names.end(), name_without_namespace);
+  const auto it = std::ranges::find(
+      random_names, name_without_namespace);
   if (it == random_names.end()) {
     return false;
   }
@@ -1642,9 +1604,8 @@ py::object dispatchDTensorOp(
       !operator_name.name.empty() && operator_name.name.back() == '_';
   const auto& schema_arguments = op.schema().arguments();
   const bool is_out_variant_op = !is_inplace_op &&
-      std::any_of(
-          schema_arguments.begin(),
-          schema_arguments.end(),
+      std::ranges::any_of(
+          schema_arguments,
           [](const c10::Argument& argument) { return argument.is_out(); });
 
   // Fast path for default or view ops.
@@ -1821,7 +1782,7 @@ struct NativeRuntimeSchemaInfo {
   size_t static_argnum;
 };
 
-NativeRuntimeSchemaInfo unpack_runtime_schema_info(
+static NativeRuntimeSchemaInfo unpack_runtime_schema_info(
     py::handle runtime_schema_info,
     size_t num_args) {
   NativeRuntimeSchemaInfo result;
@@ -1998,22 +1959,16 @@ static PyObject* DTensor_compute_global_tensor_info_impl(
       tensor_shape[shard_dim] *= mesh_dim_size;
       // recover tensor stride by modifying the strides that are
       // larger than the current stride on the shard_dim.
-      for (const auto i : c10::irange(tensor_strides.size())) {
+      for (auto&& [i, tensor_stride] : std::views::enumerate(tensor_strides)) {
         if (static_cast<int64_t>(i) != shard_dim &&
-            tensor_strides[i] >= tensor_strides[shard_dim]) {
-          tensor_strides[i] *= mesh_dim_size;
+            tensor_stride >= tensor_strides[shard_dim]) {
+          tensor_stride *= mesh_dim_size;
         }
       }
     } else if (!cpp_placement.is_replicate() && !cpp_placement.is_partial()) {
-#if IS_PYTHON_3_11_PLUS
       const auto placement_type_name =
           py::str(py::reinterpret_steal<py::object>(
               PyType_GetName(Py_TYPE(placement.ptr()))));
-#else
-      const auto placement_type_name =
-          py::str(py::handle((PyObject*)Py_TYPE(placement.ptr()))
-                      .attr(dtensor_interned_strings.__name__));
-#endif
       return PyErr_Format(
           PyExc_RuntimeError,
           "placement type %s not supported!",
@@ -2533,9 +2488,8 @@ create_native_op_schema(
       if (tensor_flavor == TensorFlavor::NON_TENSOR) {
         const auto& kwarg_name =
             op.schema().arguments()[underlying_index].name();
-        if (std::find(
-                static_kwarg_names.begin(),
-                static_kwarg_names.end(),
+        if (std::ranges::find(
+                static_kwarg_names,
                 kwarg_name) == static_kwarg_names.end()) {
           continue;
         }
@@ -3114,36 +3068,6 @@ static PyObject* THPVariable_is_cuda(THPVariable* self, void* unused) {
   END_HANDLE_TH_ERRORS
 }
 
-static PyObject* THPVariable_is_mtia(THPVariable* self, void* unused) {
-  HANDLE_TH_ERRORS
-  if (has_torch_function((PyObject*)self)) {
-    return handle_torch_function_getter(self, "is_mtia");
-  }
-  auto& self_ = THPVariable_Unpack(self);
-  return torch::autograd::utils::wrap(self_.is_mtia());
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPVariable_is_xla(THPVariable* self, void* unused) {
-  HANDLE_TH_ERRORS
-  if (has_torch_function((PyObject*)self)) {
-    return handle_torch_function_getter(self, "is_xla");
-  }
-  auto& self_ = THPVariable_Unpack(self);
-  return torch::autograd::utils::wrap(self_.is_xla());
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPVariable_is_ipu(THPVariable* self, void* unused) {
-  HANDLE_TH_ERRORS
-  if (has_torch_function((PyObject*)self)) {
-    return handle_torch_function_getter(self, "is_ipu");
-  }
-  auto& self_ = THPVariable_Unpack(self);
-  return torch::autograd::utils::wrap(self_.is_ipu());
-  END_HANDLE_TH_ERRORS
-}
-
 static PyObject* THPVariable_is_xpu(THPVariable* self, void* unused) {
   HANDLE_TH_ERRORS
   if (has_torch_function((PyObject*)self)) {
@@ -3201,26 +3125,6 @@ static PyObject* THPVariable_is_mps(THPVariable* self, void* unused) {
   }
   auto& self_ = THPVariable_Unpack(self);
   return torch::autograd::utils::wrap(self_.is_mps());
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPVariable_is_maia(THPVariable* self, void* unused) {
-  HANDLE_TH_ERRORS
-  if (has_torch_function((PyObject*)self)) {
-    return handle_torch_function_getter(self, "is_maia");
-  }
-  auto& self_ = THPVariable_Unpack(self);
-  return torch::autograd::utils::wrap(self_.is_maia());
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPVariable_is_vulkan(THPVariable* self, void* unused) {
-  HANDLE_TH_ERRORS
-  if (has_torch_function((PyObject*)self)) {
-    return handle_torch_function_getter(self, "is_vulkan");
-  }
-  auto& self_ = THPVariable_Unpack(self);
-  return torch::autograd::utils::wrap(self_.is_vulkan());
   END_HANDLE_TH_ERRORS
 }
 
@@ -3495,11 +3399,8 @@ static struct PyGetSetDef THPVariable_properties[] = {
     {"name", (getter)THPVariable_get_name, nullptr, nullptr, nullptr},
     {"shape", (getter)THPVariable_get_shape, nullptr, nullptr, nullptr},
     {"is_cuda", (getter)THPVariable_is_cuda, nullptr, nullptr, nullptr},
-    {"is_mtia", (getter)THPVariable_is_mtia, nullptr, nullptr, nullptr},
     {"is_cpu", (getter)THPVariable_is_cpu, nullptr, nullptr, nullptr},
-    {"is_xla", (getter)THPVariable_is_xla, nullptr, nullptr, nullptr},
     {"is_xpu", (getter)THPVariable_is_xpu, nullptr, nullptr, nullptr},
-    {"is_ipu", (getter)THPVariable_is_ipu, nullptr, nullptr, nullptr},
     {"is_sparse", (getter)THPVariable_is_sparse, nullptr, nullptr, nullptr},
     {"is_sparse_csr",
      (getter)THPVariable_is_sparse_csr,
@@ -3508,8 +3409,6 @@ static struct PyGetSetDef THPVariable_properties[] = {
      nullptr},
     {"is_mkldnn", (getter)THPVariable_is_mkldnn, nullptr, nullptr, nullptr},
     {"is_mps", (getter)THPVariable_is_mps, nullptr, nullptr, nullptr},
-    {"is_maia", (getter)THPVariable_is_maia, nullptr, nullptr, nullptr},
-    {"is_vulkan", (getter)THPVariable_is_vulkan, nullptr, nullptr, nullptr},
     {"is_complex", (getter)THPVariable_is_complex, nullptr, nullptr, nullptr},
     {"is_quantized",
      (getter)THPVariable_is_quantized,
@@ -3727,7 +3626,6 @@ PyObject* THPVariable_pynew(
   TORCH_CHECK(
       type != &THPVariableType,
       "Cannot directly construct TensorBase; subclass it and then construct that");
-  jit::tracer::warn("torch.Tensor", jit::tracer::WARN_CONSTRUCTOR);
   // WARNING: tensor is NOT guaranteed to be a fresh tensor; e.g., if it was
   // given a raw pointer that will refcount bump
   // NB: base_tensor_ctor can call into dispatched ATen functions (e.g.,

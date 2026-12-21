@@ -1,6 +1,7 @@
+from __future__ import annotations
+
 import os
-import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import torch
 from torch.types import Storage
@@ -11,6 +12,7 @@ __all__: list[str] = [
     "gds_register_buffer",
     "gds_deregister_buffer",
     "GdsFile",
+    "GdsIO",
 ]
 
 
@@ -41,10 +43,6 @@ if not is_available():
         raise AssertionError(
             "_gds_register_handle exists but _gds_register_buffer does not"
         )
-    if hasattr(torch._C, "_gds_deregister_handle"):
-        raise AssertionError(
-            "_gds_deregister_handle exists but _gds_register_buffer does not"
-        )
     if hasattr(torch._C, "_gds_load_storage"):
         raise AssertionError(
             "_gds_load_storage exists but _gds_register_buffer does not"
@@ -61,11 +59,11 @@ if not is_available():
         raise AssertionError(
             "_gds_save_storage_async exists but _gds_register_buffer does not"
         )
+    torch._C.__dict__["_gds_submit"] = _dummy_fn("_gds_submit")
     # Define functions
     torch._C.__dict__["_gds_register_buffer"] = _dummy_fn("_gds_register_buffer")
     torch._C.__dict__["_gds_deregister_buffer"] = _dummy_fn("_gds_deregister_buffer")
     torch._C.__dict__["_gds_register_handle"] = _dummy_fn("_gds_register_handle")
-    torch._C.__dict__["_gds_deregister_handle"] = _dummy_fn("_gds_deregister_handle")
     torch._C.__dict__["_gds_load_storage"] = _dummy_fn("_gds_load_storage")
     torch._C.__dict__["_gds_save_storage"] = _dummy_fn("_gds_save_storage")
     torch._C.__dict__["_gds_load_storage_async"] = _dummy_fn("_gds_load_storage_async")
@@ -114,6 +112,29 @@ def gds_deregister_buffer(s: Storage) -> None:
     torch._C._gds_deregister_buffer(s)
 
 
+
+class GdsIO:
+    """Pending cuFile/hipFile I/O returned by :class:`GdsFile`.
+
+    Call :meth:`wait` before accessing a read destination or modifying a write
+    source. The operation retains its storages and file descriptor. Dropping
+    it without waiting is safe but blocks; use wait() to observe I/O errors.
+    Do not resize or explicitly deregister buffers while I/O is pending.
+    """
+
+    def __init__(self, request: torch._C._GdsIO, stream: torch.cuda.Stream):
+        self._request = request
+        self._stream = stream
+
+    def wait(self) -> None:
+        """Wait for completion and raise on I/O errors, including short reads."""
+        self._request.wait()
+
+    def __del__(self) -> None:
+        # Destroy the native request before releasing the stream reference.
+        del self._request
+
+
 class GdsFile:
     r"""Wrapper around a file registered with the GPUDirect Storage (GDS) driver.
 
@@ -152,8 +173,6 @@ class GdsFile:
     """
 
     def __init__(self, filename: str, flags: int):
-        if sys.platform == "win32":
-            raise RuntimeError("GdsFile is not supported on this platform.")
         self.filename = filename
         self.flags = flags
         self.fd = os.open(filename, flags | os.O_DIRECT)  # type: ignore[attr-defined]
@@ -161,15 +180,25 @@ class GdsFile:
         # handle) since default streams share a handle across devices. The
         # handle must stay registered until these have run.
         self._async_io_events: dict[tuple[int, int], torch.cuda.Event] = {}
-        self.handle: int | None = None
+        self.handle: torch._C._GdsHandle | None = None
         self.register_handle()
 
     def __del__(self) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Deregisters the handle if needed and closes the file descriptor.
+
+        Calling this more than once is a no-op.
+        """
+        if self.fd < 0:
+            return
         try:
             if self.handle is not None:
                 self.deregister_handle()
         finally:
             os.close(self.fd)
+            self.fd = -1
 
     def register_handle(self) -> None:
         """Registers file descriptor to the GDS driver.
@@ -192,7 +221,8 @@ class GdsFile:
         for event in list(self._async_io_events.values()):
             event.synchronize()
         self._async_io_events.clear()
-        torch._C._gds_deregister_handle(self.handle)
+        if hasattr(torch._C, "_gds_deregister_handle"):
+            torch._C._gds_deregister_handle(self.handle)
         self.handle = None
 
     def _record_async_io(self, storage: Storage) -> None:
@@ -396,3 +426,49 @@ class GdsFile:
             return torch._C._gds_save_storage_async(self.handle, storage, offset)
         finally:
             self._record_async_io(storage)
+
+    def _submit(
+        self,
+        storages: Sequence[Storage],
+        offsets: Sequence[int],
+        *,
+        write: bool,
+        batch: bool,
+        stream: torch.cuda.Stream | None = None,
+    ) -> GdsIO:
+        if self.handle is None:
+            raise RuntimeError("Cannot submit I/O on an unregistered GdsFile")
+        storages, offsets = list(storages), list(offsets)
+        if not storages or len(storages) != len(offsets):
+            raise ValueError("Expected equally sized, nonempty storages and offsets")
+        device = storages[0].device
+        if device.type != "cuda":
+            raise ValueError("GDS requires CUDA/HIP storage")
+        if stream is None:
+            stream = torch.cuda.current_stream(device)
+        if stream.device != device:
+            raise ValueError("GDS stream and storage must be on the same device")
+        with torch.cuda.stream(stream):
+            request = torch._C._gds_submit(self.handle, storages, offsets, write, batch)
+        return GdsIO(request, stream)
+
+    def load_storages(
+        self, storages: Sequence[Storage], offsets: Sequence[int],
+    ) -> GdsIO:
+        """Submit up to 128 reads using the native batch API.
+
+        All storages must be on one device and destination ranges must not
+        overlap. Submission synchronizes the current stream on that device;
+        batch I/O itself is not stream ordered. Call wait() before using results.
+        """
+        return self._submit(storages, offsets, write=False, batch=True)
+
+    def save_storages(
+        self, storages: Sequence[Storage], offsets: Sequence[int],
+    ) -> GdsIO:
+        """Submit up to 128 writes; file ranges must not overlap.
+
+        Synchronizes producer work on the current stream before submitting.
+        Call wait() before modifying sources or relying on the file contents.
+        """
+        return self._submit(storages, offsets, write=True, batch=True)

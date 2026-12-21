@@ -82,7 +82,8 @@ from torch.testing._internal.common_utils import (
     skipIfHpu,
     skipIfNoLapack,
     skipIfWindows,
-    xfailIfS390X,
+    skipIfXpu,
+    TEST_WITH_ROCM,
 )
 from torch.testing._internal.logging_utils import LoggingTestCase, make_logging_test
 from torch.testing._internal.two_tensor import TwoTensor
@@ -144,7 +145,7 @@ def _do_paste_mask(masks, boxes, img_h: int, img_w: int, skip_empty: bool = True
 
     device = masks.device
 
-    if skip_empty and not torch.jit.is_scripting():
+    if skip_empty:
         x0_int, y0_int = torch.clamp(boxes.min(dim=0).values.floor()[:2] - 1, min=0).to(
             dtype=torch.int32
         )
@@ -171,12 +172,11 @@ def _do_paste_mask(masks, boxes, img_h: int, img_w: int, skip_empty: bool = True
     gy = img_y[:, :, None].expand(N, img_y.size(1), img_x.size(1))
     grid = torch.stack([gx, gy], dim=3)
 
-    if not torch.jit.is_scripting():
-        if not masks.dtype.is_floating_point:
-            masks = masks.float()
+    if not masks.dtype.is_floating_point:
+        masks = masks.float()
     img_masks = F.grid_sample(masks, grid.to(masks.dtype), align_corners=False)
 
-    if skip_empty and not torch.jit.is_scripting():
+    if skip_empty:
         return img_masks[:, 0], (slice(y0_int, y1_int), slice(x0_int, x1_int))
     else:
         return img_masks[:, 0], ()
@@ -197,16 +197,6 @@ def cat(tensors, dim=0):
 
 def shapes_to_tensor(x, device=None):
     # from detectron2 wrappers.py
-    if torch.jit.is_scripting():
-        return torch.as_tensor(x, device=device)
-    if torch.jit.is_tracing():
-        if not all(isinstance(t, torch.Tensor) for t in x):
-            raise AssertionError("Shape should be tensor during tracing!")
-        # as_tensor should not be used in tracing because it records a constant
-        ret = torch.stack(x)
-        if ret.device != device:  # avoid recording a hard-coded device if not necessary
-            ret = ret.to(device=device)
-        return ret
     return torch.as_tensor(x, device=device)
 
 
@@ -779,15 +769,11 @@ class BatchNormAct2d(torch.nn.BatchNorm2d):
         )
         self.act = act_layer(inplace=inplace)
 
-    @torch.jit.ignore
     def _forward_python(self, x):
         return super().forward(x)
 
     def forward(self, x):
-        if torch.jit.is_scripting():
-            x = self._forward_jit(x)
-        else:
-            x = self._forward_python(x)
+        x = self._forward_python(x)
         x = self.act(x)
         return x
 
@@ -4661,28 +4647,6 @@ class ReproTests(torch._dynamo.test_case.TestCase):
         res = opt_fn(x)
         self.assertEqual(ref, res)
 
-    def test_graph_break_on_jit_isinstance(self):
-        @torch.compile(backend="eager")
-        def fn(x):
-            if torch.jit.isinstance(x, typing.List[str]):  # noqa: UP006
-                return x * 2
-            return x
-
-        opt_fn = torch.compile(fn, backend="eager")
-        x = torch.rand(4)
-        self.assertTrue(same(fn(x), opt_fn(x)))
-
-    def test_graph_break_on_jit_isinstance_pep585(self):
-        @torch.compile(backend="eager")
-        def fn(x):
-            if torch.jit.isinstance(x, list[str]):
-                return x * 2
-            return x
-
-        opt_fn = torch.compile(fn, backend="eager")
-        x = torch.rand(4)
-        self.assertTrue(same(fn(x), opt_fn(x)))
-
     def test_add_sub_alpha_out(self):
         test_cases = (
             (torch.randn(2, 3, 4), 1, 2, torch.zeros(2, 3, 4)),
@@ -6249,25 +6213,6 @@ def forward(self, L_x_ : torch.Tensor, s77 : torch.SymInt, s27 : torch.SymInt):
             torch.compile(fn, backend="eager")()
 
         torch.compile(fn2, backend="eager")()
-
-    def test_jit_script_defaults(self):
-        @torch.jit._script.script
-        def fast_cos(x, c: float = 2.0):
-            return torch.cos(x) * c
-
-        class Mod(torch.nn.Module):
-            def __init__(self) -> None:
-                super().__init__()
-                self.fast_cos = fast_cos
-
-            def forward(self, x):
-                return self.fast_cos(x)
-
-        mod = Mod()
-        opt_mod = torch.compile(mod, backend="eager", fullgraph=True)
-        x = torch.randn(4)
-
-        self.assertEqual(mod(x), opt_mod(x))
 
     def test_enum(self):
         class ExplicitEnum(str, Enum):
@@ -8066,7 +8011,6 @@ def forward(self, L_x_ : torch.Tensor, s77 : torch.SymInt, s27 : torch.SymInt):
             msg,
         )
 
-    @xfailIfS390X
     @unittest.skipIf(
         sys.version_info < (3, 12) or sys.version_info >= (3, 14),
         "only 3.12, 3.13 affected by c recursion limit",
@@ -8305,83 +8249,6 @@ def forward(self, L_x_ : torch.Tensor, s77 : torch.SymInt, s27 : torch.SymInt):
         self.assertEqual(model(*inputs), compiled_model(*inputs))
 
     # https://github.com/pytorch/pytorch/issues/152307
-    def test_fp8_qdq_repeated_modules_no_recompile(self):
-        class FP8QDQLinear(torch.nn.Module):
-            def __init__(self, in_features, out_features):
-                super().__init__()
-                weight = torch.randn(out_features, in_features).abs().add(0.01)
-                scale = weight.amax() / torch.finfo(torch.float8_e4m3fn).max
-                self.register_buffer(
-                    "qweight",
-                    torch.clamp(
-                        weight / scale,
-                        torch.finfo(torch.float8_e4m3fn).min,
-                        torch.finfo(torch.float8_e4m3fn).max,
-                    ).to(torch.float8_e4m3fn),
-                )
-                self.register_buffer("weight_scale", scale)
-                self.register_buffer("bias", torch.randn(out_features))
-                self.scale = 1 / torch.finfo(torch.float8_e4m3fn).max
-
-            def forward(self, x):
-                from torch.ao.quantization.fx._decomposed import (
-                    dequantize_per_tensor,
-                    quantize_per_tensor,
-                )
-
-                weight = dequantize_per_tensor(
-                    self.qweight,
-                    self.weight_scale,
-                    0,
-                    torch.finfo(torch.float8_e4m3fn).min,
-                    torch.finfo(torch.float8_e4m3fn).max,
-                    self.qweight.dtype,
-                    out_dtype=torch.float,
-                )
-                qx = quantize_per_tensor(
-                    x,
-                    self.scale,
-                    0,
-                    torch.finfo(torch.float8_e4m3fn).min,
-                    torch.finfo(torch.float8_e4m3fn).max,
-                    torch.float8_e4m3fn,
-                )
-                dx = dequantize_per_tensor(
-                    qx,
-                    self.scale,
-                    0,
-                    torch.finfo(torch.float8_e4m3fn).min,
-                    torch.finfo(torch.float8_e4m3fn).max,
-                    qx.dtype,
-                    out_dtype=torch.float,
-                )
-                return torch.nn.functional.linear(dx, weight, self.bias)
-
-        class Block(torch.nn.Module):
-            def __init__(self, in_features, out_features):
-                super().__init__()
-                self.linear = FP8QDQLinear(in_features, out_features)
-
-            def forward(self, input):
-                return torch.relu(self.linear(input))
-
-        model = torch.nn.Sequential(
-            Block(13, 512),
-            Block(512, 256),
-            Block(256, 128),
-        ).eval()
-        x = torch.randn(8, 13)
-
-        with torch.no_grad(), torch._dynamo.config.patch(error_on_recompile=True):
-            expected = model(x)
-            opt_model = torch.compile(model, backend="eager")
-            result = opt_model(x)
-            result_second_call = opt_model(x)
-
-        self.assertEqual(result, expected)
-        self.assertEqual(result_second_call, expected)
-
-    # https://github.com/pytorch/pytorch/issues/144080
     def test_pad_sequence_mixed_dtype_padding_value(self):
         class RNNPadSequence(torch.nn.Module):
             def forward(self, sequences, padding_value):
@@ -10757,7 +10624,7 @@ class ReproTestsDevice(torch._dynamo.test_case.TestCase):
             self.assertEqual(grad, ref_grad)
 
     @unittest.skipIf(
-        not PLATFORM_SUPPORTS_FLASH_ATTENTION,
+        TEST_WITH_ROCM or not PLATFORM_SUPPORTS_FLASH_ATTENTION,
         "flash attention not supported",
     )
     def test_flex_attention_guard_on_constant_func_defaults(self, device):

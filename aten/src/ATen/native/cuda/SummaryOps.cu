@@ -9,16 +9,11 @@
 #include <ATen/cuda/Atomic.cuh>
 #include <ATen/cuda/CUDAApplyUtils.cuh>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/aminmax.h>
 #include <ATen/ops/bincount_native.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/histc_native.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 namespace at {
 namespace cuda {
@@ -342,11 +337,7 @@ Tensor _histc_cuda_template(
 // by std::isnan and std::isinf, as described here:
 // https://stackoverflow.com/questions/61646166/how-to-resolve-fpclassify-ambiguous-call-to-overloaded-function
 // This macro provides a workaround for this problem.
-#if defined(USE_ROCM) && defined(_MSC_VER)
-#define STL_CAST_BUG(value) static_cast<double>(value)
-#else
 #define STL_CAST_BUG(value) value
-#endif
 
 #if !defined(USE_ROCM)
   TORCH_CHECK(

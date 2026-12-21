@@ -28,7 +28,6 @@ struct SchemaParser {
             std::string_view(str),
             std::nullopt,
             0,
-            nullptr,
             Source::DONT_COPY)),
         type_parser(L, /*parse_complete_tensor_types*/ false, allow_typevars) {}
 
@@ -275,12 +274,12 @@ struct SchemaParser {
         else
           n = L.expect(TK_NUMBER).text();
 
-        if (kind == TypeKind::ComplexType || n.find('j') != std::string::npos) {
+        if (kind == TypeKind::ComplexType || n.contains('j')) {
           auto imag = std::stod(n.substr(0, n.size() - 1));
           return c10::complex<double>(0, imag);
         } else if (
-            kind == TypeKind::FloatType || n.find('.') != std::string::npos ||
-            n.find('e') != std::string::npos) {
+            kind == TypeKind::FloatType || n.contains('.') ||
+            n.contains('e')) {
           return std::stod(n);
         } else {
           int64_t v = std::stoll(n);
@@ -339,7 +338,7 @@ struct SchemaParser {
     switch (kind) {
       case TypeKind::TensorType:
       case TypeKind::GeneratorType:
-      case TypeKind::QuantizerType: {
+      {
         return parseTensorDefault(range);
       }
       case TypeKind::StringType:
@@ -385,7 +384,7 @@ struct SchemaParser {
       int begin,
       int sep,
       int end,
-      c10::function_ref<void()> callback) {
+      std::function_ref<void()> callback) {
     auto r = L.cur().range;
     if (begin != TK_NOTHING)
       L.expect(begin);

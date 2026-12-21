@@ -1410,7 +1410,7 @@ class TestMPS(TestCaseMPS):
         self.assertEqual(torch.sinh(a).imag, zero)
         self.assertEqual(torch.cosh(a).imag, zero)
 
-    @xfailIf(MACOS_VERSION > 15.0)
+    @unittest.expectedFailure
     def test_conv_raises_error(self, device='mps', dtype=torch.float):
         conv = nn.Conv2d(1, 65537, 3, padding=1).to('mps')
 
@@ -4931,7 +4931,7 @@ class TestMPS(TestCaseMPS):
         )
 
     # Regression test for uint32 element-offset wrap in MPS scatter/gather kernels
-    # (aten/src/ATen/mps/IndexKernels.h): a strided view whose storage-relative
+    # (aten/src/ATen/native/mps/kernels/Indexing.h): a strided view whose storage-relative
     # element offset crossed 2^32 routed writes/reads to (offset mod 2^32).
     # uint8 chosen for memory economy; the bug is in element-offset arithmetic
     # and is dtype-independent. Minimum 5-D shape that crosses 2^32 elements:
@@ -8666,13 +8666,13 @@ class TestMPS(TestCaseMPS):
             cpu_idx = torch.tensor(idx_np, device='cpu', dtype=idx_dtype)
             idx = cpu_idx.detach().clone().to('mps')
 
-            scatter_result = torch.scatter(x, dim=dim, index=idx, src=src, reduce=reduce_str)
-            scatter_result_cpu = torch.scatter(cpu_x, dim=dim, index=cpu_idx, src=cpu_src, reduce=reduce_str)
+            scatter_result = torch.scatter_reduce(x, dim, idx, src, reduce_str)
+            scatter_result_cpu = torch.scatter_reduce(cpu_x, dim, cpu_idx, cpu_src, reduce_str)
 
             self.assertEqual(scatter_result, scatter_result_cpu)
 
         # for reduce in ["sum", "prod", "amax", "amin"]:
-        for reduce_type in ["add", "multiply"]:
+        for reduce_type in ["sum", "prod"]:
             helper((2, 3), 0, (5, 3), (5, 3), reduce_str=reduce_type)
             helper((2, 8, 4, 5), 0, (10, 8, 4, 5), (10, 8, 4, 5), reduce_str=reduce_type)
             helper((8, 8, 4, 5), 0, (10, 8, 4, 5), (10, 8, 4, 5), reduce_str=reduce_type)
@@ -11389,7 +11389,7 @@ class TestPad(TestCaseMPS):
         helper((2, 4, 6, 8, 4), (1, 3, 3, 5, 3, 4), nn.ConstantPad3d)
         # input size < pad size
         helper((2, 4, 6), (1, 3, 3, 5, 3, 4), nn.ConstantPad3d)
-        # check the workaround for the right padding bug in Monterey
+        # right-padding-only case
         helper((1, 2, 2, 2, 2), (0, 1), nn.ConstantPad3d)
 
     def test_constant_pad_nd_preserves_memory_format(self):
@@ -14004,11 +14004,8 @@ class TestAdvancedIndexing(TestCaseMPS):
 
     # tests from 'test_indexing.py'
     def test_index_put_accumulate_with_optional_tensors(self, device="mps"):
-        # TODO: replace with a better solution.
-        # Currently, here using torchscript to put None into indices.
-        # on C++ it gives indices as a list of 2 optional tensors: first is null and
-        # the second is a valid tensor.
-        @torch.jit._script.script
+        # On the C++ side this gives indices as a list of two optional tensors:
+        # the first null, the second a valid tensor.
         def func(x, i, v):
             idx = [None, i]
             x.index_put_(idx, v, accumulate=True)
@@ -15098,13 +15095,12 @@ class TestConsistency(TestCaseMPS):
                 self._assert_random_op_match(mps_out, cpu_out)
                 continue
 
-            if op.name in ("linalg.svd", "svd"):
+            if op.name == "linalg.svd":
                 # Singular vectors are only defined up to a per-mode sign (gauge):
                 # MPS's Jacobi solver and CPU LAPACK pick different but equally valid
                 # signs. Compare gauge-invariantly: singular values exactly, the
-                # vector magnitudes, and the reconstruction == A. linalg.svd returns
-                # (U, S, Vh); legacy torch.svd returns (U, S, V) with V (not V^H).
-                U_m, S_m, W_m = mps_out  # W = Vh (linalg) or V (legacy)
+                # vector magnitudes, and the reconstruction == A.
+                U_m, S_m, W_m = mps_out  # W = Vh
                 U_c, S_c, W_c = cpu_out
                 self.assertEqual(S_c, S_m, atol=atol, rtol=rtol)
                 kk = S_m.shape[-1]
@@ -15223,7 +15219,7 @@ class TestConsistency(TestCaseMPS):
 
             if op.name in self.RANDOM_OP_NAMES:
                 self._assert_random_op_match(mps_out, cpu_out)
-            elif op.name in ("linalg.svd", "svd"):
+            elif op.name == "linalg.svd":
                 # Gauge-invariant forward check (see test_output_match): vectors carry
                 # an arbitrary per-mode sign; compare S exactly, |U|/|V[h]|, and recon.
                 U_m, S_m, W_m = mps_out
@@ -15285,7 +15281,7 @@ class TestConsistency(TestCaseMPS):
             # rand_like does not work with certain dtypes, so cast to double and cast back
             cpu_grad_outputs = tuple(torch.rand_like(t, dtype=torch.double).to(dtype=t.dtype) for t in diff_cpu_out)
 
-            if op.name in ("linalg.svd", "svd"):
+            if op.name == "linalg.svd":
                 # Singular vectors carry an arbitrary per-mode sign/phase (gauge) that
                 # MPS's Jacobi solver fixes differently from CPU LAPACK. The gradients
                 # w.r.t. U and Vh are therefore gauge-dependent and not comparable
@@ -16245,7 +16241,6 @@ class TestMetalLibrary(TestCaseMPS):
 
     def test_metal_lambda_expressions(self):
         # Lambda expressions require Metal 3.2 (macOS 15+)
-        # Test that shaders with lambda expressions compile on macOS 15+ but fail on macOS 14
         shader_with_lambda = """
             kernel void lambda_test(device float* x, uint idx [[thread_position_in_grid]]) {
                 auto f = [](float val) { return val * 2.0; };
@@ -16254,6 +16249,7 @@ class TestMetalLibrary(TestCaseMPS):
         """
 
         lib = torch.mps.compile_shader(shader_with_lambda)
+
         x = torch.tensor([1.0, 2.0, 3.0, 4.0], device="mps")
         lib.lambda_test(x)
         expected = torch.tensor([2.0, 4.0, 6.0, 8.0], device="mps")

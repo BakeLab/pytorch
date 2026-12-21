@@ -22,7 +22,7 @@
 #include <ATen/native/nested/NestedTensorTransformerFunctions.h>
 #include <ATen/native/nested/NestedTensorUtils.h>
 
-#if !defined(USE_ROCM) && !defined(_WIN32) && defined(CUDA_VERSION)
+#if !defined(USE_ROCM) && defined(CUDA_VERSION)
 #define build_grouped_gemm
 #endif
 
@@ -721,9 +721,7 @@ void jagged_dense_elementwise_dense_output_(
     return;
   }
 
-  dim3 threads, blocks;
-  StackArray<int64_t> jagged_dims_tensor;
-  std::tie(threads, blocks, jagged_dims_tensor) =
+  auto [threads, blocks, jagged_dims_tensor] =
       check_shape_and_partition_(x_values, x_offsets, y);
 
   // Canonicalize y and output to 3D, collapsing jagged dimensions.
@@ -1439,8 +1437,7 @@ at::Tensor _fbgemm_jagged_to_padded_dense_forward(
            1,
            std::multiplies<size_t>())});
   at::SymDimVector padded_values_shape({at::SymInt(offsets[0].size(0) - 1)});
-  padded_values_shape.insert(
-      padded_values_shape.end(), max_lengths.begin(), max_lengths.end());
+  padded_values_shape.append_range(max_lengths);
 
   // Canonicalize padded_values by unsqueeze the last dim if the inner dense
   // dimension is 1 and folded.

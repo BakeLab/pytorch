@@ -1,5 +1,4 @@
 #include <ATen/core/functional.h>
-#include <torch/csrc/python_headers.h>
 
 #include <ATen/NodeCreationHooks.h>
 #include <ATen/PythonTorchFunctionTLS.h>
@@ -19,7 +18,6 @@
 #include <torch/csrc/autograd/VariableTypeUtils.h>
 #include <torch/csrc/autograd/autograd.h>
 #include <torch/csrc/autograd/autograd_not_implemented_fallback.h>
-#include <torch/csrc/autograd/function.h>
 #include <torch/csrc/autograd/grad_mode.h>
 #include <torch/csrc/autograd/input_metadata.h>
 #include <torch/csrc/autograd/profiler.h>
@@ -39,10 +37,8 @@
 #include <ITraceActivity.h>
 #endif
 #include <torch/csrc/utils/disable_torch_function.h>
-#include <torch/csrc/utils/pybind.h>
 #include <torch/csrc/utils/pycfunction_helpers.h>
 #include <torch/csrc/utils/python_raii.h>
-#include <torch/csrc/utils/python_torch_function_mode.h>
 
 #include <optional>
 #include <set>
@@ -157,50 +153,13 @@ PyObject* THPAutograd_initExtension(PyObject* _unused, PyObject* unused) {
       .def("strides", &at::TensorGeometry::strides)
       .def("storage_offset", &at::TensorGeometry::storage_offset);
 
-  py::class_<LegacyEvent>(m, "ProfilerEvent")
-      .def("kind", &LegacyEvent::kindStr)
-      .def("name", [](const LegacyEvent& e) { return e.name(); })
-      .def("thread_id", &LegacyEvent::threadId)
-      .def("fwd_thread_id", &LegacyEvent::fwdThreadId)
-      .def("device", &LegacyEvent::device)
-      .def("cpu_elapsed_us", &LegacyEvent::cpuElapsedUs)
-      .def("cuda_elapsed_us", &LegacyEvent::cudaElapsedUs)
-      .def("has_cuda", &LegacyEvent::hasCuda)
-      .def("shapes", &LegacyEvent::shapes)
-      .def("cpu_memory_usage", &LegacyEvent::cpuMemoryUsage)
-      .def("cuda_memory_usage", &LegacyEvent::cudaMemoryUsage)
-      .def("handle", &LegacyEvent::handle)
-      .def("node_id", &LegacyEvent::nodeId)
-      .def("is_remote", &LegacyEvent::isRemote)
-      .def("sequence_nr", &LegacyEvent::sequenceNr)
-      .def("stack", &LegacyEvent::stack)
-      .def("scope", &LegacyEvent::scope)
-      .def("correlation_id", &LegacyEvent::correlationId)
-      .def("start_us", &LegacyEvent::cpuUs)
-      .def("flops", &LegacyEvent::flops)
-      .def("is_async", &LegacyEvent::isAsync);
-
   py::enum_<c10::DeviceType>(m, "DeviceType")
       .value("CPU", c10::DeviceType::CPU)
       .value("CUDA", c10::DeviceType::CUDA)
-      .value("MKLDNN", c10::DeviceType::MKLDNN)
-      .value("OPENGL", c10::DeviceType::OPENGL)
-      .value("OPENCL", c10::DeviceType::OPENCL)
-      .value("IDEEP", c10::DeviceType::IDEEP)
       .value("HIP", c10::DeviceType::HIP)
-      .value("FPGA", c10::DeviceType::FPGA)
-      .value("MAIA", c10::DeviceType::MAIA)
-      .value("XLA", c10::DeviceType::XLA)
-      .value("Vulkan", c10::DeviceType::Vulkan)
-      .value("Metal", c10::DeviceType::Metal)
       .value("XPU", c10::DeviceType::XPU)
       .value("MPS", c10::DeviceType::MPS)
-      .value("MTIA", c10::DeviceType::MTIA)
       .value("Meta", c10::DeviceType::Meta)
-      .value("HPU", c10::DeviceType::HPU)
-      .value("VE", c10::DeviceType::VE)
-      .value("Lazy", c10::DeviceType::Lazy)
-      .value("IPU", c10::DeviceType::IPU)
       .value("PrivateUse1", c10::DeviceType::PrivateUse1);
 
   using torch::autograd::CreationMeta;
@@ -545,13 +504,6 @@ PyObject* THPAutograd_initExtension(PyObject* _unused, PyObject* unused) {
         }
       });
 
-  m.def("_enable_profiler_legacy", enableProfilerLegacy);
-  py::class_<ProfilerDisableOptions>(m, "_ProfilerDisableOptions")
-      .def(py::init<bool, bool>());
-  m.def(
-      "_disable_profiler_legacy",
-      disableProfilerLegacy,
-      py::arg("profiler_disable_options") = ProfilerDisableOptions());
   m.def("_profiler_enabled", profilerEnabled);
   m.def("_profiler_type", torch::profiler::impl::profilerType);
   m.def("_enable_record_function", [](bool enable) {
@@ -643,12 +595,6 @@ PyObject* THPAutograd_initExtension(PyObject* _unused, PyObject* unused) {
   m.def(
       "_get_data_attr", [](const at::Tensor& t) { return t.variable_data(); });
 
-  _C_m.def(
-      "_register_py_class_for_device",
-      [](const std::string& device, py::object python_type_class) {
-        auto cls = python_type_class.ptr();
-        registerPythonTensorClass(device, cls);
-      });
   _C_m.def("_set_autograd_fallback_mode", [](const std::string& mode) {
     if (mode == "nothing") {
       torch::autograd::setAutogradFallbackMode(
@@ -868,180 +814,6 @@ static PyObject* is_autocast_available(
   } else {
     Py_RETURN_FALSE;
   }
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* set_autocast_cpu_enabled(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_CHECK_TYPE(
-      PyBool_Check(arg),
-      "enabled must be a bool (got ",
-      Py_TYPE(arg)->tp_name,
-      ")");
-  TORCH_WARN_DEPRECATION(
-      "torch.set_autocast_cpu_enabled(enabled) is deprecated. Please use torch.set_autocast_enabled('cpu', enabled) instead.")
-  at::autocast::set_autocast_enabled(at::kCPU, Py_IsTrue(arg));
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* is_autocast_cpu_enabled(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_WARN_DEPRECATION(
-      "torch.is_autocast_cpu_enabled() is deprecated. Please use torch.is_autocast_enabled('cpu') instead.")
-  if (at::autocast::is_autocast_enabled(at::kCPU)) {
-    Py_RETURN_TRUE;
-  } else {
-    Py_RETURN_FALSE;
-  }
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* set_autocast_ipu_enabled(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_CHECK_TYPE(
-      PyBool_Check(arg),
-      "enabled must be a bool (got ",
-      Py_TYPE(arg)->tp_name,
-      ")");
-  TORCH_WARN_DEPRECATION(
-      "torch.set_autocast_ipu_enabled(enabled) is deprecated. Please use torch.set_autocast_enabled('ipu', enabled) instead.")
-  at::autocast::set_autocast_enabled(at::kIPU, Py_IsTrue(arg));
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* is_autocast_ipu_enabled(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_WARN_DEPRECATION(
-      "torch.is_autocast_ipu_enabled() is deprecated. Please use torch.is_autocast_enabled('ipu') instead.")
-  if (at::autocast::is_autocast_enabled(at::kIPU)) {
-    Py_RETURN_TRUE;
-  } else {
-    Py_RETURN_FALSE;
-  }
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* set_autocast_xla_enabled(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_CHECK_TYPE(
-      PyBool_Check(arg),
-      "enabled must be a bool (got ",
-      Py_TYPE(arg)->tp_name,
-      ")");
-  TORCH_WARN_DEPRECATION(
-      "torch.set_autocast_xla_enabled(enabled) is deprecated. Please use torch.set_autocast_enabled('xla', enabled) instead.")
-  at::autocast::set_autocast_enabled(at::kXLA, Py_IsTrue(arg));
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* is_autocast_xla_enabled(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_WARN_DEPRECATION(
-      "torch.is_autocast_xla_enabled() is deprecated. Please use torch.is_autocast_enabled('xla') instead.")
-  if (at::autocast::is_autocast_enabled(at::kXLA)) {
-    Py_RETURN_TRUE;
-  } else {
-    Py_RETURN_FALSE;
-  }
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* set_autocast_gpu_dtype(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_CHECK_TYPE(
-      THPDtype_Check(arg),
-      "dtype must be a torch.dtype (got ",
-      Py_TYPE(arg)->tp_name,
-      ")");
-  TORCH_WARN_DEPRECATION(
-      "torch.set_autocast_gpu_dtype(dtype) is deprecated. Please use torch.set_autocast_dtype('cuda', dtype) instead.")
-  at::ScalarType targetType = reinterpret_cast<THPDtype*>(arg)->scalar_type;
-  at::autocast::set_autocast_dtype(at::kCUDA, targetType);
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* set_autocast_cpu_dtype(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_CHECK_TYPE(
-      THPDtype_Check(arg),
-      "dtype must be a torch.dtype (got ",
-      Py_TYPE(arg)->tp_name,
-      ")");
-  TORCH_WARN_DEPRECATION(
-      "torch.set_autocast_cpu_dtype(dtype) is deprecated. Please use torch.set_autocast_dtype('cpu', dtype) instead.")
-  at::ScalarType targetType = reinterpret_cast<THPDtype*>(arg)->scalar_type;
-  at::autocast::set_autocast_dtype(at::kCPU, targetType);
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* set_autocast_ipu_dtype(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_CHECK_TYPE(
-      THPDtype_Check(arg),
-      "dtype must be a torch.dtype (got ",
-      Py_TYPE(arg)->tp_name,
-      ")");
-  TORCH_WARN_DEPRECATION(
-      "torch.set_autocast_ipu_dtype(dtype) is deprecated. Please use torch.set_autocast_dtype('ipu', dtype) instead.")
-  at::ScalarType targetType = reinterpret_cast<THPDtype*>(arg)->scalar_type;
-  at::autocast::set_autocast_dtype(at::kIPU, targetType);
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* set_autocast_xla_dtype(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_CHECK_TYPE(
-      THPDtype_Check(arg),
-      "dtype must be a torch.dtype (got ",
-      Py_TYPE(arg)->tp_name,
-      ")");
-  TORCH_WARN_DEPRECATION(
-      "torch.set_autocast_xla_dtype(dtype) is deprecated. Please use torch.set_autocast_dtype('xla', dtype) instead.")
-  at::ScalarType targetType = reinterpret_cast<THPDtype*>(arg)->scalar_type;
-  at::autocast::set_autocast_dtype(at::kXLA, targetType);
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* get_autocast_gpu_dtype(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_WARN_DEPRECATION(
-      "torch.get_autocast_gpu_dtype() is deprecated. Please use torch.get_autocast_dtype('cuda') instead.")
-  at::ScalarType current_dtype = at::autocast::get_autocast_dtype(at::kCUDA);
-  return utils::wrap(current_dtype);
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* get_autocast_cpu_dtype(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_WARN_DEPRECATION(
-      "torch.get_autocast_cpu_dtype() is deprecated. Please use torch.get_autocast_dtype('cpu') instead.")
-  at::ScalarType current_dtype = at::autocast::get_autocast_dtype(at::kCPU);
-  return utils::wrap(current_dtype);
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* get_autocast_ipu_dtype(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_WARN_DEPRECATION(
-      "torch.get_autocast_ipu_dtype() is deprecated. Please use torch.get_autocast_dtype('ipu') instead.")
-  at::ScalarType current_dtype = at::autocast::get_autocast_dtype(at::kIPU);
-  return utils::wrap(current_dtype);
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* get_autocast_xla_dtype(PyObject* _unused, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_WARN_DEPRECATION(
-      "torch.get_autocast_xla_dtype() is deprecated. Please use torch.get_autocast_dtype('xla') instead.")
-  at::ScalarType current_dtype = at::autocast::get_autocast_dtype(at::kXLA);
-  return utils::wrap(current_dtype);
   END_HANDLE_TH_ERRORS
 }
 
@@ -1800,20 +1572,6 @@ static PyMethodDef methods[] = {
      METH_VARARGS | METH_KEYWORDS,
      nullptr},
     {"clear_autocast_cache", clear_autocast_cache, METH_NOARGS, nullptr},
-    {"set_autocast_cpu_enabled", set_autocast_cpu_enabled, METH_O, nullptr},
-    {"is_autocast_cpu_enabled", is_autocast_cpu_enabled, METH_NOARGS, nullptr},
-    {"set_autocast_cpu_dtype", set_autocast_cpu_dtype, METH_O, nullptr},
-    {"get_autocast_cpu_dtype", get_autocast_cpu_dtype, METH_NOARGS, nullptr},
-    {"set_autocast_gpu_dtype", set_autocast_gpu_dtype, METH_O, nullptr},
-    {"get_autocast_gpu_dtype", get_autocast_gpu_dtype, METH_NOARGS, nullptr},
-    {"set_autocast_xla_enabled", set_autocast_xla_enabled, METH_O, nullptr},
-    {"is_autocast_xla_enabled", is_autocast_xla_enabled, METH_NOARGS, nullptr},
-    {"set_autocast_xla_dtype", set_autocast_xla_dtype, METH_O, nullptr},
-    {"get_autocast_xla_dtype", get_autocast_xla_dtype, METH_NOARGS, nullptr},
-    {"set_autocast_ipu_enabled", set_autocast_ipu_enabled, METH_O, nullptr},
-    {"is_autocast_ipu_enabled", is_autocast_ipu_enabled, METH_NOARGS, nullptr},
-    {"set_autocast_ipu_dtype", set_autocast_ipu_dtype, METH_O, nullptr},
-    {"get_autocast_ipu_dtype", get_autocast_ipu_dtype, METH_NOARGS, nullptr},
     {"autocast_increment_nesting",
      autocast_increment_nesting,
      METH_NOARGS,

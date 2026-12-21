@@ -1,5 +1,8 @@
 self-hosted-runner:
   labels:
+    # BakeLab Gitea CUDA sandboxes
+    - bb
+    - cuda
     # GitHub hosted runner that actionlint doesn't recognize because actionlint version (1.6.21) is too old
     - ubuntu-24.04
     # GitHub hosted x86 Linux runners
@@ -22,13 +25,8 @@ self-hosted-runner:
     # Organization-wide AMD-hosted runners
     # MI2xx (gfx90a) runners
     - linux.rocm.gpu
-    - linux.rocm.gpu.mi250
-    - linux.rocm.gpu.mi250.1
-    - linux.rocm.gpu.mi250.4
     - linux.rocm.gpu.2
     - linux.rocm.gpu.4
-    - linux.rocm.gpu.mi210.1
-    - linux.rocm.gpu.mi210.2
     - linux.rocm.mi210.docker-cache
     # MI300 (gfx942) runners
     - linux.rocm.gpu.mi300.1

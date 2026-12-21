@@ -5,7 +5,7 @@
 
 #include <ATen/cpu/vec/intrinsics.h>
 #include <ATen/cpu/vec/vec_base.h>
-#if (defined(CPU_CAPABILITY_AVX512))
+#if (defined(__AVX512F__))
 #define SLEEF_STATIC_LIBS
 #include <sleef.h>
 #endif
@@ -14,7 +14,7 @@ namespace at::vec {
 // See Note [CPU_CAPABILITY namespace]
 inline namespace CPU_CAPABILITY {
 
-#if defined(CPU_CAPABILITY_AVX512) && !defined(_MSC_VER)
+#if defined(__AVX512F__)
 
 static inline void cvtfp8e4m3_fp32(const __m128i& a, __m512& o) {
 #ifdef __AVX10_2__
@@ -43,7 +43,7 @@ static inline void cvtfp8e4m3_fp32(const __m128i& a, __m512& o) {
       _mm512_cmpneq_epi32_mask(mant, _zeros);
   if (denormal_mask) {
     // An alternative solution is as what scalar did in
-    // pytorch/c10/util/Float8_e4m3fn.h To count the num of leading zeros, since
+    // pytorch/torch/headeronly/util/Float8_e4m3fn.h To count the num of leading zeros, since
     // here we know the unsigned denorm value has zero sign and exp which is 5
     // leading zeros, we need to count the leading zero of mant (3bit) which may
     // done through table lookup for example: const uint8_t lz_table[8] = {3, 2,

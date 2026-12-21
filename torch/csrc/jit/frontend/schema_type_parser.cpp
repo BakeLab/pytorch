@@ -28,7 +28,6 @@ using c10::MemoryFormatType;
 using c10::NoneType;
 using c10::NumberType;
 using c10::QSchemeType;
-using c10::QuantizerType;
 using c10::RRefType;
 using c10::ScalarTypeType;
 using c10::StorageType;
@@ -85,9 +84,6 @@ TypePtr SchemaTypeParser::parseBaseType() {
       {"MemoryFormat", c10::TypeFactory::get<MemoryFormatType>()},
       {"Storage", c10::TypeFactory::get<StorageType>()},
       {"QScheme", c10::TypeFactory::get<QSchemeType>()},
-      {"Quantizer", c10::TypeFactory::get<QuantizerType>()},
-      {"ConstQuantizerPtr",
-       c10::TypeFactory::get<IntType>()}, // TODO This type should be removed
                                           // from the schema parser, it should
                                           // use the custom class mechanism
                                           // instead. @jerryzh
@@ -133,7 +129,7 @@ TypePtr SchemaTypeParser::parseBaseType() {
     if (allow_typevars_ && !text.empty() && islower(text[0])) {
       // lower case identifiers that are not otherwise valid types
       // are treated as type variables
-      return c10::TypeFactory::createNamed<VarType>(std::move(text));
+      return c10::TypeFactory::createNamed<VarType>(text);
     }
     if (text == "double") {
       throw(
@@ -237,7 +233,7 @@ std::optional<c10::Device> SchemaTypeParser::tryToParseDeviceType() {
     return c10::Device(at::kCPU);
   }
 
-  if (dev == "cuda" || dev == "hpu") {
+  if (dev == "cuda") {
     c10::DeviceIndex device_idx = -1;
     if (L.cur().kind == ':') {
       L.expect(':');
@@ -252,11 +248,7 @@ std::optional<c10::Device> SchemaTypeParser::tryToParseDeviceType() {
         throw(ErrorReport(L.cur()) << "Device index is too long");
       }
     }
-    if (dev == "cuda") {
-      return c10::Device(at::kCUDA, device_idx);
-    } else {
-      return c10::Device(at::kHPU, device_idx);
-    }
+    return c10::Device(at::kCUDA, device_idx);
   }
 
   throw(ErrorReport(L.cur()) << "cannot parse device type '" << dev << "'\n");
@@ -556,7 +548,7 @@ void SchemaTypeParser::parseList(
     int begin,
     int sep,
     int end,
-    c10::function_ref<void()> callback) {
+    std::function_ref<void()> callback) {
   auto r = L.cur().range;
   if (begin != TK_NOTHING)
     L.expect(begin);

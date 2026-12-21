@@ -36,24 +36,18 @@ from torch.testing._internal.common_utils import (
 
 @contextlib.contextmanager
 def tf32_off():
-    enabled = torch.backends.mkldnn.enabled
     deterministic = torch.backends.mkldnn.deterministic
-    with torch.backends.mkldnn.flags(
-        enabled=enabled, deterministic=deterministic, allow_tf32=False
-    ):
+    with torch.backends.mkldnn.flags(deterministic=deterministic, allow_tf32=False):
         yield
 
 
 @contextlib.contextmanager
 def tf32_on(self, tf32_precision=1e-5):
-    enabled = torch.backends.mkldnn.enabled
     deterministic = torch.backends.mkldnn.deterministic
     old_precision = self.precision
     try:
         self.precision = tf32_precision
-        with torch.backends.mkldnn.flags(
-            enabled=enabled, deterministic=deterministic, allow_tf32=True
-        ):
+        with torch.backends.mkldnn.flags(deterministic=deterministic, allow_tf32=True):
             yield
     finally:
         self.precision = old_precision
@@ -536,26 +530,19 @@ class TestBasicGEMM(TestCase):
         self.assertEqual(out_tensor, ref)
         res3 = out_tensor.clone()
 
-        with self.assertWarnsOnceRegex(
-            UserWarning, f"This overload of {func}_ is deprecated"
-        ):
-            getattr(out_tensor, func + "_")(1, b1, b2)
+        getattr(out_tensor, func + "_")(b1, b2, beta=1)
         self.assertEqual(out_tensor, ref * 2)
         getattr(res3, func + "_")(b1, b2, beta=1)
         self.assertEqual(out_tensor, res3)
 
-        with self.assertWarnsOnceRegex(
-            UserWarning, f"This overload of {func}_ is deprecated"
-        ):
-            getattr(out_tensor, func + "_")(1.0, 0.5, b1, b2)
+        getattr(out_tensor, func + "_")(b1, b2, beta=1.0, alpha=0.5)
         self.assertEqual(out_tensor, ref * 2.5)
         getattr(res3, func + "_")(b1, b2, beta=1.0, alpha=0.5)
         self.assertEqual(out_tensor, res3)
 
-        with self.assertWarnsOnceRegex(
-            UserWarning, f"This overload of {func} is deprecated"
-        ):
-            self.assertEqual(out_tensor, getattr(torch, func)(1, out_tensor, 0, b1, b2))
+        self.assertEqual(
+            out_tensor, getattr(torch, func)(out_tensor, b1, b2, beta=1, alpha=0)
+        )
 
         res4 = getattr(torch, func)(out_tensor, b1, b2, beta=1, alpha=0.5)
         self.assertEqual(res4, ref * 3)

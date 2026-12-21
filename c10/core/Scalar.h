@@ -13,7 +13,7 @@
 #include <c10/core/SymNodeImpl.h>
 #include <c10/macros/Export.h>
 #include <c10/macros/Macros.h>
-#include <c10/util/BFloat16.h>
+#include <torch/headeronly/util/BFloat16.h>
 #include <c10/util/Exception.h>
 #include <c10/util/Half.h>
 #include <c10/util/TypeCast.h>
@@ -56,29 +56,22 @@ class C10_API Scalar {
   AT_FORALL_FLOAT8_TYPES(DEFINE_IMPLICIT_CTOR)
 
   // Helper constructors to allow Scalar creation from long and long long types
-  // As std::is_same_v<long, long long> is false(except Android), one needs to
-  // provide a constructor from either long or long long in addition to one from
-  // int64_t
+  // As std::is_same_v<long, long long> is false, one needs to provide a
+  // constructor from either long or long long in addition to one from int64_t
 #if defined(__APPLE__) || defined(__MACOSX)
   static_assert(
       std::is_same_v<long long, int64_t>,
       "int64_t is the same as long long on MacOS");
   Scalar(long vv) : Scalar(vv, true) {}
 #endif
-#if defined(_MSC_VER)
-  static_assert(
-      std::is_same_v<long long, int64_t>,
-      "int64_t is the same as long long on Windows");
-  Scalar(long vv) : Scalar(vv, true) {}
-#endif
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__NetBSD__) || \
+#if (defined(__linux__)) || defined(__NetBSD__) || \
     defined(__FreeBSD__) || defined(__OpenBSD__)
   static_assert(
       sizeof(void*) != 8 || std::is_same_v<long, int64_t>,
       "int64_t is the same as long on 64 bit Linux and BSDs");
 #if LONG_MAX != INT_MAX
   Scalar(long long vv) : Scalar(vv, true) {}
-#endif /* not 32-bit system */
+#endif
 #endif
 
   Scalar(uint16_t vv) : Scalar(vv, true) {}
@@ -99,17 +92,14 @@ class C10_API Scalar {
   // Value* is both implicitly convertible to SymbolicVariable and bool which
   // causes ambiguity error. Specialized constructor for bool resolves this
   // problem.
-  template <
-      typename T,
-      typename std::enable_if_t<std::is_same_v<T, bool>, bool>* = nullptr>
+  template <typename T>
+    requires std::is_same_v<T, bool>
   Scalar(T vv) : tag(Tag::HAS_b) {
     v.i = c10::convert<int64_t, bool>(vv);
   }
 
-  template <
-      typename T,
-      typename std::enable_if_t<std::is_same_v<T, c10::SymBool>, bool>* =
-          nullptr>
+  template <typename T>
+    requires std::is_same_v<T, c10::SymBool>
   Scalar(T vv) : tag(Tag::HAS_sb) {
     v.i = c10::convert<int64_t, c10::SymBool>(vv);
   }
@@ -249,9 +239,8 @@ class C10_API Scalar {
   Scalar conj() const;
   Scalar log() const;
 
-  template <
-      typename T,
-      typename std::enable_if_t<!c10::is_complex<T>::value, int> = 0>
+  template <typename T>
+    requires (!c10::is_complex<T>::value)
   bool equal(T num) const {
     if (isComplex()) {
       TORCH_INTERNAL_ASSERT(!isSymbolic());
@@ -282,9 +271,8 @@ class C10_API Scalar {
     }
   }
 
-  template <
-      typename T,
-      typename std::enable_if_t<c10::is_complex<T>::value, int> = 0>
+  template <typename T>
+    requires c10::is_complex<T>::value
   bool equal(T num) const {
     if (isComplex()) {
       TORCH_INTERNAL_ASSERT(!isSymbolic());
@@ -425,27 +413,20 @@ class C10_API Scalar {
     v_t() {} // default constructor
   } v;
 
-  template <
-      typename T,
-      typename std::enable_if_t<
-          std::is_integral_v<T> && !std::is_same_v<T, bool>,
-          bool>* = nullptr>
+  template <typename T>
+    requires (std::is_integral_v<T> && !std::is_same_v<T, bool>)
   Scalar(T vv, bool /*unused*/) : tag(Tag::HAS_i) {
     v.i = c10::convert<decltype(v.i), T>(vv);
   }
 
-  template <
-      typename T,
-      typename std::enable_if_t<
-          !std::is_integral_v<T> && !c10::is_complex<T>::value,
-          bool>* = nullptr>
+  template <typename T>
+    requires (!std::is_integral_v<T> && !c10::is_complex<T>::value)
   Scalar(T vv, bool /*unused*/) : tag(Tag::HAS_d) {
     v.d = c10::convert<decltype(v.d), T>(vv);
   }
 
-  template <
-      typename T,
-      typename std::enable_if_t<c10::is_complex<T>::value, bool>* = nullptr>
+  template <typename T>
+    requires c10::is_complex<T>::value
   Scalar(T vv, bool /*unused*/) : tag(Tag::HAS_z) {
     v.z = c10::convert<decltype(v.z), T>(vv);
   }

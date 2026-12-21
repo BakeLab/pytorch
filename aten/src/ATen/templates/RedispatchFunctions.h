@@ -13,14 +13,13 @@
 #include <ATen/Tensor.h>
 #include <c10/core/Storage.h>
 #include <ATen/core/Generator.h>
-#include <c10/util/Deprecated.h>
+#include <torch/headeronly/util/Deprecated.h>
 #include <ATen/DeviceGuard.h>
 #include <c10/core/TensorOptions.h>
 #include <ATen/core/Reduction.h>
 #include <optional>
 #include <ATen/TensorUtils.h>
 #include <ATen/Context.h>
-#include <ATen/TracerMode.h>
 #include <ATen/Operators.h>
 
 namespace at {

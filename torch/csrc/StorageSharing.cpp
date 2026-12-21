@@ -1,14 +1,7 @@
-#include <torch/csrc/python_headers.h>
-#ifdef _MSC_VER
-#include <c10/util/win32-headers.h>
-#endif
-#include <structmember.h>
 
-#include <libshm.h>
 #include <torch/csrc/CudaIPCTypes.h>
 #include <torch/csrc/DynamicTypes.h>
 #include <torch/csrc/THP.h>
-#include <torch/csrc/copy_utils.h>
 
 #include <c10/util/intrusive_ptr.h>
 #include <c10/util/safe_conv.h>
@@ -17,11 +10,9 @@
 #include <torch/csrc/Storage.h>
 #include <torch/csrc/StorageSharing.h>
 
-#ifdef USE_CUDA
-#include <ATen/cuda/CUDAEvent.h>
-#include <c10/cuda/CUDAGuard.h>
-#include <cuda.h>
-#include <cuda_runtime.h>
+#ifdef USE_ROCM
+#include <ATen/hip/HIPEvent.h>
+#include <c10/hip/HIPGuard.h>
 #endif
 
 #include <ATen/MapAllocator.h>
@@ -29,164 +20,7 @@
 #include <torch/csrc/utils/python_numbers.h>
 #include <string>
 
-static PyObject* THPStorage_sharedDecref(PyObject* self, PyObject* /*noargs*/) {
-  HANDLE_TH_ERRORS
-  THPStorage_assertNotNull(self);
-  const auto& storage = THPStorage_Unpack(self);
-  c10::DeviceType device_type = storage.device_type();
-  if (device_type == at::kCPU) {
-    THManagedMapAllocator* ctx =
-        THManagedMapAllocator::fromDataPtr(storage.data_ptr());
-    if (ctx) {
-      ctx->decref();
-    }
-  }
-  return Py_NewRef(self);
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPStorage_sharedIncref(PyObject* self, PyObject* /*noargs*/) {
-  HANDLE_TH_ERRORS
-  THPStorage_assertNotNull(self);
-  const auto& storage = THPStorage_Unpack(self);
-  c10::DeviceType device_type = storage.device_type();
-  if (device_type == at::kCPU) {
-    THManagedMapAllocator* ctx =
-        THManagedMapAllocator::fromDataPtr(storage.data_ptr());
-    if (ctx) {
-      ctx->incref();
-    }
-  }
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPStorage_pyNewFilenameStorage(
-    PyObject* /*_unused*/,
-    PyObject* args) {
-  HANDLE_TH_ERRORS
-  long long size = 0;
-  if (!PyArg_ParseTuple(args, "L", &size)) {
-    return nullptr;
-  }
-  if (size < 0) {
-    return nullptr;
-  }
-
-  int flags = at::ALLOCATOR_MAPPED_SHAREDMEM | at::ALLOCATOR_MAPPED_EXCLUSIVE;
-  std::string handle = at::NewProcessWideShmHandle();
-  return THPStorage_NewWithStorage(
-      THPStorageClass,
-      c10::make_intrusive<at::StorageImpl>(
-          c10::StorageImpl::use_byte_size_t(),
-          size,
-          THManagedMapAllocator::makeDataPtr(
-              "", handle.c_str(), flags, static_cast<size_t>(size)),
-          /*allocator=*/nullptr,
-          /*resizable=*/false));
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPStorage_shareFilename(
-    PyObject* self,
-    PyObject* /*noargs*/) {
-  HANDLE_TH_ERRORS
-  THPStorage_assertNotNull(self);
-  const auto& storage = THPStorage_Unpack(self);
-  TORCH_CHECK(
-      storage.device_type() == at::kCPU,
-      "_share_filename_: only available on CPU");
-  THManagedMapAllocator* ctx =
-      THManagedMapAllocator::fromDataPtr(storage.data_ptr());
-  // Storage is already in shared memory, just return a handle
-  if (ctx) {
-    // done
-  } else {
-    // TODO: retry on collision
-    // TODO: free GIL - but remember to reacquire it when an exception is thrown
-    int flags = at::ALLOCATOR_MAPPED_SHAREDMEM | at::ALLOCATOR_MAPPED_EXCLUSIVE;
-    std::string handle = at::NewProcessWideShmHandle();
-    // Create a new storage in shared memory
-    at::Storage new_storage(c10::make_intrusive<at::StorageImpl>(
-        c10::StorageImpl::use_byte_size_t(),
-        storage.nbytes(),
-        THManagedMapAllocator::makeDataPtr(
-            "", handle.c_str(), flags, storage.nbytes()),
-        /*allocator=*/nullptr,
-        /*resizable=*/false));
-
-    {
-      // Copying into shared memory can be slow, so release the GIL
-      pybind11::gil_scoped_release no_gil;
-      // Copy data from old storage into the new one
-      at::storage_copy(new_storage, storage);
-    }
-
-    // Replace the old data_ptr and allocator with the new ones
-    storage.set_data_ptr(std::move(new_storage.mutable_data_ptr()));
-    storage.unsafeGetStorageImpl()->set_allocator(new_storage.allocator());
-
-    ctx = THManagedMapAllocator::fromDataPtr(storage.data_ptr());
-    AT_ASSERT(ctx);
-  }
-
-  THPObjectPtr manager_handle(PyBytes_FromString(ctx->manager_handle()));
-  if (!manager_handle)
-    return nullptr;
-  THPObjectPtr storage_handle(PyBytes_FromString(ctx->filename()));
-  if (!storage_handle)
-    return nullptr;
-  THPObjectPtr size(THPUtils_packUInt64(storage.nbytes()));
-  if (!size)
-    return nullptr;
-
-  THPObjectPtr tuple(PyTuple_New(3));
-  if (!tuple)
-    return nullptr;
-  PyTuple_SET_ITEM(tuple.get(), 0, manager_handle.release());
-  PyTuple_SET_ITEM(tuple.get(), 1, storage_handle.release());
-  PyTuple_SET_ITEM(tuple.get(), 2, size.release());
-  return tuple.release();
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPStorage_newSharedFilename(
-    PyObject* /*_unused*/,
-    PyObject* args) {
-  HANDLE_TH_ERRORS
-  TORCH_CHECK(PyTuple_GET_SIZE(args) == 3, "tuple of 3 items expected");
-  PyObject* _manager_handle = PyTuple_GET_ITEM(args, 0);
-  PyObject* _object_handle = PyTuple_GET_ITEM(args, 1);
-  PyObject* _size = PyTuple_GET_ITEM(args, 2);
-  if (!PyBytes_Check(_manager_handle) || !PyBytes_Check(_object_handle) ||
-      !THPUtils_checkLong(_size)) {
-    THPUtils_invalidArguments(
-        args,
-        nullptr,
-        "_new_shared in file system mode",
-        1,
-        "a handle (string/bytes) and storage size (int)");
-    return nullptr;
-  }
-  const char* manager_handle = PyBytes_AS_STRING(_manager_handle);
-  const char* object_handle = PyBytes_AS_STRING(_object_handle);
-  uint64_t size = THPUtils_unpackUInt64(_size);
-  int flags = at::ALLOCATOR_MAPPED_SHAREDMEM | at::ALLOCATOR_MAPPED_NOCREATE;
-  return THPStorage_NewWithStorage(
-      THPStorageClass,
-      c10::make_intrusive<at::StorageImpl>(
-          c10::StorageImpl::use_byte_size_t(),
-          size,
-          THManagedMapAllocator::makeDataPtr(
-              manager_handle, object_handle, flags, size),
-          /*allocator=*/nullptr,
-          /*resizable=*/false));
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPStorage_pyNewFdStorage(
-    PyObject* /*_unused*/,
-    PyObject* args) {
+static PyObject* THPStorage_pyNewFdStorage(PyObject* _unused, PyObject* args) {
   HANDLE_TH_ERRORS
   long long size = 0;
   if (!PyArg_ParseTuple(args, "L", &size)) {
@@ -282,7 +116,7 @@ static PyObject* THPStorage_newSharedFd(PyObject* /*_unused*/, PyObject* args) {
 static PyObject* THPStorage_shareCuda(PyObject* self, PyObject* /*noargs*/) {
   HANDLE_TH_ERRORS
   THPStorage_assertNotNull(self);
-#ifdef USE_CUDA
+#ifdef USE_ROCM
   const auto& storage = THPStorage_Unpack(self);
   TORCH_CHECK(
       storage.device_type() == at::kCUDA,
@@ -340,7 +174,7 @@ static PyObject* THPStorage_shareCuda(PyObject* self, PyObject* /*noargs*/) {
     return nullptr;
   }
   PyTuple_SET_ITEM(tuple.get(), 0, device.release());
-  // cudaIpcMemHandle_t(of basePtr)
+  // hipIpcMemHandle_t(of basePtr)
   PyTuple_SET_ITEM(tuple.get(), 1, _handle.release());
   // Size(in bytes) of the real storage, note this is not the size of basePtr
   // memory block.
@@ -366,7 +200,7 @@ static PyObject* THPStorage_releaseIPCCounter(
     PyObject* /*_unused*/,
     PyObject* args) {
   HANDLE_TH_ERRORS
-#ifdef USE_CUDA
+#ifdef USE_ROCM
   TORCH_CHECK(PyTuple_GET_SIZE(args) == 2, "tuple of 2 items expected");
   PyObject* _ref_counter = PyTuple_GET_ITEM(args, 0);
   PyObject* _ref_counter_offset = PyTuple_GET_ITEM(args, 1);
@@ -404,13 +238,13 @@ static PyObject* THPStorage_releaseIPCCounter(
   END_HANDLE_TH_ERRORS
 }
 
-#ifdef USE_CUDA
+#ifdef USE_ROCM
 static std::string THPStorage_bytesAsHandleString(PyObject* handle) {
   HANDLE_TH_ERRORS
   char* buffer = nullptr;
   Py_ssize_t handle_size = 0;
   if (PyBytes_AsStringAndSize(handle, &buffer, &handle_size) == -1) {
-    TORCH_CHECK(handle_size == CUDA_IPC_HANDLE_SIZE, "incorrect handle");
+    TORCH_CHECK(handle_size == HIP_IPC_HANDLE_SIZE, "incorrect handle");
   }
   return std::string(buffer, handle_size);
   END_HANDLE_TH_ERRORS_RET("")
@@ -421,7 +255,7 @@ static PyObject* THPStorage_newSharedCuda(
     PyObject* /*_unused*/,
     PyObject* args) {
   HANDLE_TH_ERRORS
-#ifdef USE_CUDA
+#ifdef USE_ROCM
   TORCH_CHECK(PyTuple_GET_SIZE(args) == 8, "tuple of 8 items expected");
   PyObject* _device = PyTuple_GET_ITEM(args, 0);
   PyObject* _handle = PyTuple_GET_ITEM(args, 1);
@@ -460,7 +294,7 @@ static PyObject* THPStorage_newSharedCuda(
     if (s_ipc_event_handle.empty()) {
       return nullptr;
     }
-    auto ipc_event_handle = reinterpret_cast<const cudaIpcEventHandle_t*>(
+    auto ipc_event_handle = reinterpret_cast<const hipIpcEventHandle_t*>(
         s_ipc_event_handle.c_str());
     at::cuda::CUDAEvent event(device, ipc_event_handle);
     event.block(c10::cuda::getCurrentCUDAStream(device));
@@ -514,7 +348,7 @@ static PyObject* THPStorage_newSharedCuda(
         // (atm 10.1) does not support the creation of untriggered events and
         // performance impact of having thousands of shared events is unknown.
 
-        // TODO: Instead of cudaStreamSynchronize it is possible to add Stream
+        // TODO: Instead of hipStreamSynchronize it is possible to add Stream
         // Callback and release counter inside of it (need to check performance
         // impact)
 
@@ -630,8 +464,7 @@ static PyObject* THPStorage_isShared(PyObject* self, PyObject* /*noargs*/) {
   if (storage.device_type() != at::kCPU && storage.device_type() != at::kMeta) {
     Py_RETURN_TRUE;
   }
-  if (at::MapAllocator::fromDataPtr(storage.data_ptr()) ||
-      THManagedMapAllocator::fromDataPtr(storage.data_ptr())) {
+  if (at::MapAllocator::fromDataPtr(storage.data_ptr())) {
     Py_RETURN_TRUE;
   } else {
     Py_RETURN_FALSE;
@@ -662,20 +495,9 @@ static PyMethodDef THPStorage_sharingMethods[] = {
      THPStorage_pyNewFdStorage,
      METH_VARARGS | METH_STATIC,
      nullptr},
-    {"_share_filename_cpu_", THPStorage_shareFilename, METH_NOARGS, nullptr},
-    {"_new_shared_filename_cpu",
-     THPStorage_newSharedFilename,
-     METH_VARARGS | METH_STATIC,
-     nullptr},
-    {"_new_using_filename_cpu",
-     THPStorage_pyNewFilenameStorage,
-     METH_VARARGS | METH_STATIC,
-     nullptr},
     {"_weak_ref", THPStorage_weakRef, METH_NOARGS, nullptr},
     {"_free_weak_ref", THPStorage_freeWeakRef, METH_O | METH_STATIC, nullptr},
     {"_expired", THPStorage_expired, METH_O | METH_STATIC, nullptr},
-    {"_shared_decref", THPStorage_sharedDecref, METH_NOARGS, nullptr},
-    {"_shared_incref", THPStorage_sharedIncref, METH_NOARGS, nullptr},
     {"_get_shared_fd", THPStorage_sharedFd, METH_NOARGS, nullptr},
     {"is_shared", THPStorage_isShared, METH_NOARGS, nullptr},
     {nullptr}};

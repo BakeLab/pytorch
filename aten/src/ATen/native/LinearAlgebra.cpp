@@ -4,12 +4,10 @@
 #include <ATen/ExpandUtils.h>
 #include <ATen/OpMathType.h>
 #include <ATen/Parallel.h>
-#include <ATen/TensorIndexing.h>
 #include <ATen/TensorIterator.h>
 #include <ATen/TensorOperators.h>
 #include <ATen/TensorSubclassLikeUtils.h>
 #include <ATen/TensorUtils.h>
-#include <ATen/core/Tensor.h>
 #include <ATen/native/CPUBlas.h>
 #include <ATen/native/cpu/int_mm_kernel.h>
 #include <ATen/native/cpu/SumKernel.h>
@@ -18,20 +16,12 @@
 #include <ATen/native/ReduceOps.h>
 #include <ATen/native/ReduceOpsUtils.h>
 #include <ATen/native/Resize.h>
-#include <ATen/native/mkldnn/Matmul.h>
-#include <ATen/native/mkldnn/Utils.h>
-#include <ATen/cpu/Utils.h>
 #include <c10/core/GradMode.h>
 #include <c10/core/SymBool.h>
-#include <c10/util/accumulate.h>
-#include <c10/util/env.h>
 #include <c10/util/irange.h>
+#include <numeric>
 #include <variant>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_addmm_activation_native.h>
 #include <ATen/ops/_compute_linear_combination_native.h>
 #include <ATen/ops/_convert_weight_to_int4pack_for_cpu_native.h>
@@ -59,7 +49,6 @@
 #include <ATen/ops/bmm_native.h>
 #include <ATen/ops/cat.h>
 #include <ATen/ops/ceil.h>
-#include <ATen/ops/chain_matmul_native.h>
 #include <ATen/ops/cumsum.h>
 #include <ATen/ops/det_native.h>
 #include <ATen/ops/diag_embed.h>
@@ -70,12 +59,10 @@
 #include <ATen/ops/empty_like.h>
 #include <ATen/ops/eye.h>
 #include <ATen/ops/floor.h>
-#include <ATen/ops/frobenius_norm_native.h>
 #include <ATen/ops/from_blob.h>
 #include <ATen/ops/full.h>
 #include <ATen/ops/full_like.h>
 #include <ATen/ops/gelu.h>
-#include <ATen/ops/ger_native.h>
 #include <ATen/ops/index_select.h>
 #include <ATen/ops/inner_native.h>
 #include <ATen/ops/is_complex_native.h>
@@ -108,6 +95,7 @@
 #include <ATen/ops/linalg_slogdet.h>
 #include <ATen/ops/linalg_slogdet_native.h>
 #include <ATen/ops/linalg_solve.h>
+#include <ATen/ops/linalg_svd.h>
 #include <ATen/ops/linalg_svdvals.h>
 #include <ATen/ops/linalg_tensorinv.h>
 #include <ATen/ops/linalg_tensorinv_native.h>
@@ -131,8 +119,6 @@
 #include <ATen/ops/mv.h>
 #include <ATen/ops/narrow.h>
 #include <ATen/ops/ne.h>
-#include <ATen/ops/norm.h>
-#include <ATen/ops/nuclear_norm_native.h>
 #include <ATen/ops/ones.h>
 #include <ATen/ops/outer.h>
 #include <ATen/ops/outer_native.h>
@@ -152,16 +138,12 @@
 #include <ATen/ops/where.h>
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/zeros_like.h>
-#endif
 
 #include <limits>
 #include <numeric>
 #include <string>
 #include <tuple>
 #include <utility>
-#if !defined(__s390x__) && !defined(__powerpc__)
-#include <cpuinfo.h>
-#endif
 
 namespace at {
 
@@ -231,7 +213,7 @@ TORCH_META_FUNC(linalg_vector_norm)(const Tensor& self, const Scalar& scalar_ord
   at::detail::check_linalg_norm_dtype(opt_dtype, self.scalar_type(), "linalg.vector_norm");
 
   auto mask = at::native::make_dim_mask(dim, self.dim());
-  auto shape = at::native::shape_from_dim_mask(self, std::move(mask), keepdim);
+  auto shape = at::native::shape_from_dim_mask(self, mask, keepdim);
   auto options = self.options()
                      .dtype(toRealValueType(opt_dtype.value_or(self.scalar_type())));
 
@@ -444,7 +426,7 @@ std::tuple<Tensor, Tensor> get_atol_rtol(
     const std::optional<Tensor>& rtol_opt,
     const std::string_view function_name) {
   auto options = input.options();
-  if (input.device().type() == kMetal || input.device().type() == kMPS) {
+  if (input.device().type() == kMPS) {
     options = options.dtype(ScalarType::Float);
   } else {
     options = options.dtype(ScalarType::Double);
@@ -481,7 +463,7 @@ std::tuple<Tensor, Tensor> get_atol_rtol(
            : default_rtol;
   }
   auto options = input.options();
-  if (input.device().type() == kMetal || input.device().type() == kMPS) {
+  if (input.device().type() == kMPS) {
     options = options.dtype(ScalarType::Float);
   } else {
     options = options.dtype(ScalarType::Double);
@@ -513,16 +495,14 @@ Tensor linalg_pinv(
   if (input.sym_numel() == 0) {
     // The implementation below uses operations that do not work for zero numel tensors
     // therefore we need this early return for 'input.numel() == 0' case
-    // TODO: replace input.svd with linalg_svd when torch/xla can work with at::linalg_svd
-    auto [U, S, V] = input.svd();
-    return at::matmul(V * S.reciprocal().unsqueeze(-2), U.mH());
+    auto [U, S, Vh] = at::linalg_svd(input, /*full_matrices=*/false);
+    return at::matmul(Vh.mH() * S.reciprocal().unsqueeze(-2), U.mH());
   }
 
   // If not Hermitian use singular value decomposition, else use eigenvalue decomposition
   if (!hermitian) {
-    // TODO: replace input.svd with linalg_svd
-    // using linalg_svd breaks pytorch/xla, see https://github.com/pytorch/xla/issues/2755
-    auto [U, S, V] = input.svd();
+    auto [U, S, Vh] = at::linalg_svd(input, /*full_matrices=*/false);
+    const auto V = Vh.mH();
     Tensor max_val = at::narrow(S, /*dim=*/-1, /*start=*/0, /*length=*/1);  // singular values are sorted in descending order
     Tensor tol = at::max(atol.unsqueeze(-1), rtol.unsqueeze(-1) * max_val);
     Tensor S_pseudoinv = at::where(S > tol, S.reciprocal(), at::zeros({}, S.options())).to(input.dtype());
@@ -550,7 +530,7 @@ Tensor linalg_pinv(const Tensor& input, const Tensor& rcond, bool hermitian) {
   // For NumPy compatibility the rcond argument is used as relative tolerance
   checkNotComplexTolerance(rcond, "torch.linalg.pinv", "rcond");
   auto options = input.options();
-  if (input.device().type() == kMetal || input.device().type() == kMPS) {
+  if (input.device().type() == kMPS) {
     options = options.dtype(ScalarType::Float);
   } else {
     options = options.dtype(ScalarType::Double);
@@ -1006,7 +986,7 @@ Tensor multi_dot_impl(TensorList _tensors, std::optional<Tensor> _out) {
   Tensor result;
 
   if (_out.has_value()) {
-    auto out = *_out;
+    const auto& out = *_out;
     TORCH_CHECK(
         dtype == out.dtype(),
         "multi_dot(): expected out tensor to have dtype ",
@@ -1093,42 +1073,6 @@ Tensor& linalg_multi_dot_out(TensorList tensors, Tensor& result) {
   return result;
 }
 
-Tensor chain_matmul(TensorList matrices) {
-  TORCH_WARN_ONCE(
-      "torch.chain_matmul is deprecated and will be removed in a future PyTorch release. ",
-      "Use torch.linalg.multi_dot instead, which accepts a list of two or more tensors rather than ",
-      "multiple parameters."
-  );
-  checkAllSameDim(matrices, 2);
-
-  TORCH_CHECK(
-      !matrices.empty(), "chain_matmul(): Expected one or more matrices");
-
-  if (matrices.size() == 1) {
-    return matrices[0].clone();
-  }
-
-  return at::native::linalg_multi_dot(matrices);
-}
-
-Tensor& chain_matmul_out(TensorList matrices, Tensor& result) {
-  TORCH_WARN_ONCE(
-      "torch.chain_matmul is deprecated and will be removed in a future PyTorch release. ",
-      "Use torch.linalg.multi_dot instead, which accepts a list of two or more tensors rather than ",
-      "multiple parameters."
-  );
-  checkAllSameDim(matrices, 2);
-
-  TORCH_CHECK(
-      !matrices.empty(), "chain_matmul(): Expected one or more matrices");
-
-  if (matrices.size() == 1) {
-    at::native::resize_output(result, matrices[0].sizes());
-    return result.copy_(matrices[0]);
-  }
-
-  return at::native::linalg_multi_dot_out(matrices, result);
-}
 
 static void check_1d(const Tensor& t, const char* arg, const char* fn) {
  TORCH_CHECK(t.dim() == 1, fn, ": Expected 1-D argument ", arg, ", but got ", t.dim(), "-D");
@@ -1260,17 +1204,6 @@ Tensor& math_addr_out(const Tensor& self,
   return result;
 }
 
-// torch.ger, alias for torch.outer
-Tensor& ger_out(const Tensor& self, const Tensor& vec2, Tensor &result) {
-  TORCH_WARN("torch.ger is deprecated and will be removed in a future PyTorch release. "
-             "Use torch.outer instead.");
-  return at::outer_out(result, self, vec2);
-}
-
-Tensor ger(const Tensor& self, const Tensor& vec2) {
-  return self.outer(vec2);
-}
-
 Tensor& inner_out(const Tensor& self, const Tensor& other, Tensor& out) {
   checkDeviceType("inner()", {out, self, other}, self.device().type());
 
@@ -1328,61 +1261,12 @@ Tensor outer(const Tensor& self, const Tensor& vec2) {
 }
 
 
-#if !defined(C10_MOBILE)
 #define _AT_DISPATCH_ADDMM_TYPES(TYPE, NAME, ...)                                               \
         AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND6(                                                 \
             kBFloat16, kHalf, kFloat8_e5m2, kFloat8_e4m3fn, kFloat8_e5m2fnuz, kFloat8_e4m3fnuz, \
             TYPE, NAME, __VA_ARGS__)
-#else
-// Include half dtype in ADDMM. Used to build ExecuTorch in xplat.
-#if defined(C10_MOBILE_HALF)
-#define _AT_DISPATCH_ADDMM_TYPES(TYPE, NAME, ...)        \
-        AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND2(kBFloat16, kHalf, \
-            TYPE, NAME, __VA_ARGS__)
-#else
-#define _AT_DISPATCH_ADDMM_TYPES(TYPE, NAME, ...)        \
-        AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND(kBFloat16, \
-            TYPE, NAME, __VA_ARGS__)
-#endif
-#endif
 
 
-#if !defined(__aarch64__) || AT_MKLDNN_ACL_ENABLED()
-// Used by default on x86 platforms and on AArch64+ACL
-static inline int64_t get_mkldnn_matmul_min_dim() {
-  static auto value = [&] {
-    const int64_t default_min_dim = [&] {
-      // Minimum dimension requirement for MKLDNN; derived based on experiments.
-      //it's enabled on all Neoverse cpus.
-      return is_arm_neoverse() ? 8 : 0;
-    }();
-    const auto value = c10::utils::get_env("TORCH_MKLDNN_MATMUL_MIN_DIM");
-    return value.has_value() ? std::stoi(value.value()) : default_min_dim;
-  }();
-  return value;
-}
-
-
-static inline int64_t get_mkldnn_matmul_min_size() {
-  static auto value = [&] {
-    const int64_t default_min_size = [&] {
-      // Minimum size requirement for MKLDNN; derived based on experiments.
-      // it's enabled on all Neoverse cpus.
-      return is_arm_neoverse() ? 8 * 1024 : 0;
-    }();
-    const auto value = c10::utils::get_env("TORCH_MKLDNN_MATMUL_MIN_SIZE");
-    return value.has_value() ? std::stoi(value.value()) : default_min_size;
-  }();
-  return value;
-}
-
-
-static inline bool apply_mkldnn_matmul_heur(int64_t m, int64_t k, int64_t n) {
-  const int64_t min_dim = get_mkldnn_matmul_min_dim();
-  const int64_t min_size = get_mkldnn_matmul_min_size();
-  return at::globalContext().userEnabledMkldnn() && m > min_dim && k > min_dim && n > min_dim && m * k * n > min_size;
-}
-#endif
 static void addmm_impl_cpu_(
     Tensor &result, const Tensor &self, Tensor m1, Tensor m2, const Scalar& beta, const Scalar& alpha) {
   TORCH_INTERNAL_ASSERT(self.dim() == 2 && m1.dim() == 2 && m2.dim() == 2);
@@ -1495,47 +1379,19 @@ static void addmm_impl_cpu_(
   // Always ensure the conjugation for c is resolved since there's no way to specify c's conjugation in the gemm call
   TORCH_INTERNAL_ASSERT_DEBUG_ONLY(!c.is_conj());
 
-  bool dispatched = false;
-#if defined(__aarch64__) && AT_MKLDNN_ACL_ENABLED()
-  // On AArch64 if LHS matrix in BLAS routine is transposed but RHS is not then
-  // it is faster to call oneDNN matrix multiplication primitive with RHS*LHS
-  // that will call then into Arm® Compute Library (ACL) GEMM kernel and also
-  // additionally have support for running kernel with BF16 instructions
-  if (transpose_c) {
-    bool apply_heur =
-        apply_mkldnn_matmul_heur(b.sizes()[0], b.sizes()[1], a.sizes()[1]);
-    if (apply_heur && transpose_a && !transpose_b &&
-        (result.scalar_type() == at::ScalarType::Float ||
-         result.scalar_type() == at::ScalarType::BFloat16 ||
-         result.scalar_type() == at::ScalarType::Half)) {
-      try {
-        mkldnn_matmul(b, a, c, beta.to<float>(), alpha.to<float>());
-        // We have dispatched to ACL GEMM for single precision float
-        // so do not need to dispatch to BLAS GEMM below
-        dispatched = true;
-      } catch (const std::exception& e) {
-        TORCH_WARN("mkldnn_matmul failed, switching to BLAS gemm:", e.what());
-        at::globalContext().setUserEnabledMkldnn(false);
-      }
-    }
-  }
-#endif
-
-  if(!dispatched) {
-    // Apply BLAS routine
-    _AT_DISPATCH_ADDMM_TYPES(result.scalar_type(), "addmm_impl_cpu_", [&]{
-          using opmath_t = at::opmath_type<scalar_t>;
-          at::native::cpublas::gemm(
-              transpose_a ? a.is_conj() ? TransposeType::ConjTranspose : TransposeType::Transpose : TransposeType::NoTranspose,
-              transpose_b ? b.is_conj() ? TransposeType::ConjTranspose : TransposeType::Transpose : TransposeType::NoTranspose,
-              m, n, k,
-              alpha.to<opmath_t>(),
-              a.const_data_ptr<scalar_t>(), lda,
-              b.const_data_ptr<scalar_t>(), ldb,
-              beta.to<opmath_t>(),
-              c.mutable_data_ptr<scalar_t>(), ldc);
-        });
-  }
+  // Apply BLAS routine
+  _AT_DISPATCH_ADDMM_TYPES(result.scalar_type(), "addmm_impl_cpu_", [&]{
+        using opmath_t = at::opmath_type<scalar_t>;
+        at::native::cpublas::gemm(
+            transpose_a ? a.is_conj() ? TransposeType::ConjTranspose : TransposeType::Transpose : TransposeType::NoTranspose,
+            transpose_b ? b.is_conj() ? TransposeType::ConjTranspose : TransposeType::Transpose : TransposeType::NoTranspose,
+            m, n, k,
+            alpha.to<opmath_t>(),
+            a.const_data_ptr<scalar_t>(), lda,
+            b.const_data_ptr<scalar_t>(), ldb,
+            beta.to<opmath_t>(),
+            c.mutable_data_ptr<scalar_t>(), ldc);
+      });
 
   if (!c.is_same(result)) {
     result.copy_(c);
@@ -1780,19 +1636,6 @@ static inline void bmm_out_or_baddbmm_(const Tensor& self_or_result_, const Tens
     return (strides[2] == 1 && (sizes[1] == 1 || strides[1] >= sizes[2])) ||
         (strides[1] == 1 && (sizes[2] == 1 || strides[2] >= sizes[1]));
   };
-#if !defined(__aarch64__) || AT_MKLDNN_ACL_ENABLED()
-  // Always apply mkldnn heuristic on x86 platform, but on ARM only if compiled with ACL
-  bool apply_heur = apply_mkldnn_matmul_heur(batch1.sizes()[1], batch1.sizes()[2], batch2.sizes()[2]);
-  if (apply_heur && use_mkldnn_matmul(batch1, batch2, self_or_result)) {
-    try {
-      mkldnn_matmul(batch1, batch2, self_or_result, beta.to<float>(), alpha.to<float>());
-      return;
-    } catch ([[maybe_unused]]const std::exception& e) {
-      TORCH_WARN("mkldnn_matmul failed, switching to baddbmm:", e.what());
-      at::globalContext().setUserEnabledMkldnn(false);
-    }
-  }
-#endif
   if (contraction_size * res_rows * res_cols < 400) {
     if (is_bmm_out) {
       AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND2(kBFloat16, kHalf, batch1.scalar_type(), "bmm", [&] {
@@ -1813,32 +1656,7 @@ static inline void bmm_out_or_baddbmm_(const Tensor& self_or_result_, const Tens
             && self_or_result.is_contiguous()) {
     baddbmm_with_gemm_(self_or_result, batch1, batch2, beta, alpha);
   } else { // split along batch dimension
-#ifdef C10_MOBILE
-    /*
-     * We only do multithreading when Inference mode is enabled because various
-     * thread local state is not appropriately propagated through
-     * at::parallel_for. e.g. RecordFunction related state, dispatchKeySet Big
-     * concern with this is that if we use at::parallel_for where state is not
-     * propagated then dispatch machinery may work differently on main thread
-     * vs. other threads, leading to undefined behavior.
-     * Thus it is recommended to not use at::parallel_for where lambdas do
-     * ops that go through dispatcher.
-     * For now we circumvent this by InferenceMode guard in order to unlock
-     * performance.
-     * Longer term we probably want a separate API that explicitly calls out
-     * the TLS that it propagates.
-     * Also note that this is enabled for mobile only because blas
-     * implementation for non-mobile build is already multithreaded.
-     */
-    // Benchmarking was done as follows:
-    // bmm_test: operator benchmark under
-    // benchmarks/operator_benchmarks/pt/bmm_test.py Ran this benchmark for
-    // various matrix sizes on Samsung S8U
-    const bool enable_multithreaded_bmm = c10::InferenceMode::is_enabled() &&
-        bs >= 4 && res_rows >= 4 && res_cols >= 16 && contraction_size >= 16;
-#else
     const bool enable_multithreaded_bmm{false};
-#endif
     if (is_bmm_out) {
       if (enable_multithreaded_bmm) {
         auto bmm_out_fn = [&](uint64_t start, uint64_t end) {
@@ -2130,7 +1948,7 @@ static Tensor _matmul_impl(
     const auto tensor1_sizes = tensor1.sym_sizes();
     const auto tensor2_sizes = tensor2.sym_sizes();
     const c10::SymInt n = dim_tensor1 > 1 ? tensor1_sizes[dim_tensor1 - 2] : c10::SymInt(1);
-    const c10::SymInt m1 = tensor1_sizes[dim_tensor1 - 1];
+    const c10::SymInt& m1 = tensor1_sizes[dim_tensor1 - 1];
     const c10::SymInt m2 = dim_tensor2 > 1 ? tensor2_sizes[dim_tensor2 - 2] : tensor2_sizes[0];
     const c10::SymInt p = dim_tensor2 > 1 ? tensor2_sizes[dim_tensor2 - 1] : c10::SymInt(1);
     c10::SymDimVector batch_tensor1(
@@ -2823,13 +2641,6 @@ Tensor linalg_matrix_exp(const Tensor& a) {
   squareCheckInputs(a, "linalg.matrix_exp");
   checkFloatingOrComplex(a, "linalg.matrix_exp");
 
-  // MPSGraph complex matmul is numerically unreliable before macOS 15, which
-  // breaks the scale-and-square recurrence this op relies on.
-  TORCH_CHECK(
-      a.device().type() != at::kMPS ||
-          at::detail::getMPSHooks().isOnMacOSorNewer(15, 0),
-      "linalg.matrix_exp on MPS requires macOS 15.0 or newer");
-
   NoTF32Guard disable_tf32;
 
   // Trivial cases
@@ -2922,7 +2733,7 @@ TORCH_IMPL_FUNC(linalg_vector_norm_out)(const Tensor& self, const Scalar& scalar
 
   using Int = IntArrayRef::value_type;
   std::vector<Int> all_dim(ndim);
-  std::iota(all_dim.begin(), all_dim.end(), 0);
+  std::ranges::iota(all_dim, 0);
 
   bool is_all_reduce = !opt_dim.has_value() || opt_dim.value().empty();
   auto reduce_dim = is_all_reduce ? all_dim : opt_dim_;
@@ -2998,7 +2809,7 @@ Tensor linalg__powsum(
 
   using Int = IntArrayRef::value_type;
   std::vector<Int> all_dim(ndim);
-  std::iota(all_dim.begin(), all_dim.end(), 0);
+  std::ranges::iota(all_dim, 0);
 
   bool is_all_reduce = !opt_dim.has_value() || opt_dim.value().empty();
   auto reduce_dim = is_all_reduce ? all_dim : opt_dim_;
@@ -3263,96 +3074,13 @@ Tensor& linalg_norm_out(const Tensor& X, std::string_view ord, OptionalIntArrayR
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-//                              Frobenius Norm                                //
-////////////////////////////////////////////////////////////////////////////////
-
-Tensor frobenius_norm(const Tensor& self, IntArrayRef dim, bool keepdim) {
-  auto device = self.device();
-  if (self.layout() == Layout::Strided && (device == kCPU || device == kCUDA || device == kMeta)) {
-    TORCH_WARN_ONCE(
-      "at::frobenius_norm is deprecated and it is just left for JIT compatibility. ",
-      "It will be removed in a future PyTorch release. Please use ",
-      "`linalg.vector_norm(A, 2., dim, keepdim)` instead"
-    );
-  }
-  // This frobenius norm is just wrong, but well
-  TORCH_CHECK(dim.size() <= 2,
-              "Expected at most 2 dimensions, but got ", dim.size(), " dimensions instead.");
-  // Dispatch to at::norm as it is implemented for Sparse and MPS backends
-  // TODO Make the backends implement vector_norm and matrix_norm
-  return at::norm(self, 2., dim, keepdim);
-}
-
-Tensor &frobenius_norm_out(const Tensor& self,
-    IntArrayRef dim,
-    bool keepdim,
-    Tensor& result) {
-  auto device = self.device();
-  if (self.layout() == Layout::Strided && (device == kCPU || device == kCUDA || device == kMeta)) {
-    TORCH_WARN_ONCE(
-      "at::frobenius_norm is deprecated and it is just left for JIT compatibility. ",
-      "It will be removed in a future PyTorch release. Please use ",
-      "`linalg.vector_norm(A, 2., dim, keepdim)` instead"
-    );
-  }
-  TORCH_CHECK(dim.size() <= 2,
-              "Expected at most 2 dimensions, but got ", dim.size(), " dimensions instead.");
-  return at::norm_out(result, self, 2., dim, keepdim);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-//                                Nuclear Norm                                //
-////////////////////////////////////////////////////////////////////////////////
-
-Tensor nuclear_norm(const Tensor& self, bool keepdim) {
-  return at::native::nuclear_norm(self, IntArrayRef({-2, -1}), keepdim);
-}
-
-Tensor &nuclear_norm_out(const Tensor& self, bool keepdim, Tensor& result) {
-  auto device = self.device();
-  if (self.layout() == Layout::Strided && (device == kCPU || device == kCUDA || device == kMeta)) {
-    TORCH_WARN_ONCE(
-      "at::nuclear_norm is deprecated and it is just left for JIT compatibility. ",
-      "It will be removed in a future PyTorch release. Please use ",
-      "`linalg.matrix_norm(A, 'nuc', dim, keepdim)` instead"
-    );
-  }
-  return at::linalg_matrix_norm_out(result, self, "nuc", IntArrayRef({-2, -1}), keepdim);
-}
-
-Tensor nuclear_norm(const Tensor& self, IntArrayRef dim, bool keepdim) {
-  auto device = self.device();
-  if (self.layout() == Layout::Strided && (device == kCPU || device == kCUDA || device == kMeta)) {
-    TORCH_WARN_ONCE(
-      "at::nuclear_norm is deprecated and it is just left for JIT compatibility. ",
-      "It will be removed in a future PyTorch release. Please use ",
-      "`linalg.matrix_norm(A, 'nuc', dim, keepdim)` instead"
-    );
-  }
-  return at::linalg_matrix_norm(self, "nuc", dim, keepdim);
-}
-
-Tensor& nuclear_norm_out(const Tensor& self, IntArrayRef dim, bool keepdim, Tensor& result) {
-  auto device = self.device();
-  if (self.layout() == Layout::Strided && (device == kCPU || device == kCUDA || device == kMeta)) {
-    TORCH_WARN_ONCE(
-      "at::nuclear_norm is deprecated and it is just left for JIT compatibility. ",
-      "It will be removed in a future PyTorch release. Please use ",
-      "`linalg.matrix_norm(A, 'nuc', dim, keepdim)` instead"
-    );
-  }
-  return at::linalg_matrix_norm_out(result, self, "nuc", dim, keepdim);
-}
-
-////////////////////////////////////////////////////////////////////////////////
 //                              linalg.cond                                   //
 ////////////////////////////////////////////////////////////////////////////////
 
 
 // This function helps to dispatch norm computations depending on 'ord' of variant type
 static Tensor _linalg_cond_helper(const Tensor& self, std::variant<Scalar, std::string_view> ord_variant) {
-  Tensor inverse, info;
-  std::tie(inverse, info) = at::linalg_inv_ex(self);
+  auto [inverse, info] = at::linalg_inv_ex(self);
   info.unsqueeze_(-1).unsqueeze_(-1);
   inverse.masked_fill_(info > 0, INFINITY);
 
@@ -3541,7 +3269,7 @@ Tensor linalg_tensorsolve(const Tensor& self, const Tensor& other, OptionalIntAr
   // move dimensions of `self_` from `dims` to the end
   if (dims.has_value()) {
     DimVector dest_axes(dims.value().size());
-    std::iota(dest_axes.begin(), dest_axes.end(), ndim - dest_axes.size());
+    std::ranges::iota(dest_axes, ndim - dest_axes.size());
     self_ = at::movedim(self_, dims.value(), dest_axes);
   }
 
@@ -3817,22 +3545,7 @@ Tensor& _int_mm_out_cpu(const Tensor& self, const Tensor& mat2, Tensor& result) 
     return result.zero_();
   }
 
-  bool dispatched = false;
-#if defined(__aarch64__)
-  // On AArch64, oneDNN selects jit:int8 when SVE + I8MM is available.
-  const bool use_mkldnn = true;
-#else
-  const bool use_mkldnn = at::cpu::is_avx512_vnni_supported();
-#endif
-  if (at::globalContext().userEnabledMkldnn() && use_mkldnn) {
-    try {
-      mkldnn_matmul_i8i8i32(self, mat2, result);
-      dispatched = true;
-    } catch ([[maybe_unused]] const std::exception& e) {
-      TORCH_WARN(func_name, " failed, switching to BLAS gemm: ", e.what());
-    }
-  }
-  if (!dispatched) {
+  {
     auto b = reinterpret_cast<int8_t*>(mat2.data_ptr());
     auto c = reinterpret_cast<int32_t*>(result.data_ptr());
     const int64_t m = result.size(0);

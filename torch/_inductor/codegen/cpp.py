@@ -87,12 +87,11 @@ from .cpp_utils import (
 )
 
 
-_IS_WINDOWS = sys.platform == "win32"
 
 
 @functools.cache
 def get_export_declaration():
-    return "__declspec(dllexport)" if _IS_WINDOWS else ""
+    return ""
 
 
 schedule_log = torch._logging.getArtifactLogger(__name__, "schedule")
@@ -330,20 +329,8 @@ def reduction_prefix_array(
     len: str | int,
     init_fn,
 ):
-    """
-    MSVC don't support dynamic array(VLA). So we use std::unique_ptr here.
-    Ref: https://stackoverflow.com/questions/56555406/creating-dynamic-sized-array-using-msvc-c-compiler
-    MSVC is the only one compiler without VLA. support. Since MSVC can't get good performance here.
-    We just use unique_ptr make it works on MSVC.
-    For other compilers, we continue to use VLA to get best performance.
-    """
     code_buffer = IndentedBuffer()
-    acc_decl = (
-        f"auto {acc_var}_arr = std::make_unique<{acc_type}[]>({len});"
-        if cpp_builder.is_msvc_cl()
-        else f"{acc_type} {acc_var}_arr[{len}];"
-    )
-    code_buffer.writeline(f"{acc_decl}")
+    code_buffer.writeline(f"{acc_type} {acc_var}_arr[{len}];")
     code_buffer.writelines(
         [
             f"for (int i = 0; i < {len}; i++)",
@@ -736,7 +723,7 @@ class CppOverrides(OpOverrides):
     def to_dtype_bitcast(x, dtype, src_dtype):
         if dtype not in DTYPE_TO_CPP:
             raise AssertionError(f"{dtype} missing from {__name__}.DTYPE_TO_CPP")
-        return f"c10::bit_cast<{DTYPE_TO_CPP[dtype]}>({x})"
+        return f"std::bit_cast<{DTYPE_TO_CPP[dtype]}>({x})"
 
     @staticmethod
     # pyrefly: ignore [bad-override]
@@ -837,11 +824,7 @@ class CppOverrides(OpOverrides):
         On windows std::signbit only support float type.
         Ref: https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/signbit?view=msvc-170
         """
-        return (
-            f"std::signbit(static_cast<float>({x}))"
-            if _IS_WINDOWS
-            else f"std::signbit({x})"
-        )
+        return f"std::signbit({x})"
 
     @staticmethod
     def pow(a, b):
@@ -4573,7 +4556,7 @@ class CppKernelProxy(CppKernel):
                     (ops, value_var, dtype, src_dtype) = _node.args
 
                     # to_dtype_bitcast act as a lowp fp sink:
-                    # c10::bit_cast requires the source and target have the same bitwidth. Because the input tensor's
+                    # std::bit_cast requires the source and target have the same bitwidth. Because the input tensor's
                     # dtype could be promoted, e.g. from float16 to float, we have to cast the tensor to its original
                     # source dtype before invoking bit_cast.
                     if src_dtype in DTYPE_LOWP_FP:
@@ -6062,9 +6045,6 @@ class CppScheduling(BaseScheduling):
             # excluding the first line including cpp_prefix.h.
             first_char = src_code.rfind('extern "C"')
             last_char = src_code.find(")", first_char)
-            if _IS_WINDOWS:
-                # get_export_declaration introduced one more ')' in Windows
-                last_char = src_code.find(")", last_char + 1)
             kernel_definition = f"{src_code[first_char : last_char + 1]};\n"
 
             compile_wrapper = IndentedBuffer()
@@ -6143,10 +6123,7 @@ class KernelGroup:
         code = BracesBuffer()
         # 1. Include header files
         # TODO: support kernel profile on other platforms
-        enable_kernel_profile = config.cpp.enable_kernel_profile and sys.platform in [
-            "linux",
-            "win32",
-        ]
+        enable_kernel_profile = config.cpp.enable_kernel_profile and sys.platform == "linux"
         if enable_kernel_profile:
             code.writelines(["#include <torch/csrc/inductor/aoti_runtime/utils.h>"])
         code.writeline("#include <torch/csrc/inductor/cpp_prefix.h>")

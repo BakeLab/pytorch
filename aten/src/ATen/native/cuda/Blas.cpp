@@ -1,18 +1,17 @@
+#include <ATen/cuda/CUDABlasHandle.h>
 #include <array>
 #include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
 #include <c10/cuda/CUDAMacros.h>
-#include <c10/util/CallOnce.h>
+#include <mutex>
 #include <c10/util/env.h>
 #include <c10/util/typeid.h>
 #include <c10/util/Exception.h>
-#include <c10/util/SmallVector.h>
 #include <c10/core/Scalar.h>
 #include <c10/core/ScalarType.h>
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/Dispatch.h>
 #include <ATen/ExpandUtils.h>
 #include <ATen/OpMathType.h>
@@ -20,12 +19,10 @@
 #include <ATen/cuda/CUDABlas.h>
 #include <ATen/cuda/detail/CUDAHooks.h>
 #include <ATen/native/LinearAlgebraUtils.h>
-#include <ATen/native/ScaledBlasUtils.h>
 #include <ATen/cuda/tunable/Tunable.h>
 #include <ATen/cuda/tunable/TunableGemm.h>
 #include <ATen/native/Resize.h>
 #include <c10/util/MaybeOwned.h>
-#include <ATen/native/GroupedMMUtils.h>
 #include <ATen/native/cuda/cuBlasCommonArgs.h>
 #include <ATen/native/cuda/Gfx942Tf32Rounding.h>
 
@@ -33,10 +30,6 @@
 #include <mslk/gemm/gemm_torch.h>
 #endif
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_addmm_activation_native.h>
 #include <ATen/ops/_efficientzerotensor.h>
 #include <ATen/ops/_int_mm_native.h>
@@ -57,7 +50,6 @@
 #include <ATen/ops/ones.h>
 #include <ATen/ops/scalar_tensor_native.h>
 #include <ATen/ops/vdot_native.h>
-#endif
 
 namespace at::native {
 
@@ -108,9 +100,9 @@ bool is_gfx942_device(const DeviceIndex device_index) {
   TORCH_INTERNAL_ASSERT(
       device_index >= 0 && device_index < C10_COMPILE_TIME_MAX_GPUS);
 
-  static std::array<c10::once_flag, C10_COMPILE_TIME_MAX_GPUS> once_flags;
+  static std::array<std::once_flag, C10_COMPILE_TIME_MAX_GPUS> once_flags;
   static std::array<bool, C10_COMPILE_TIME_MAX_GPUS> results{};
-  c10::call_once(once_flags[device_index], [device_index] {
+  std::call_once(once_flags[device_index], [device_index] {
     static const std::vector<std::string> gfx942_archs{"gfx942"};
     results[device_index] =
         at::detail::getCUDAHooks().isGPUArch(gfx942_archs, device_index);
@@ -225,13 +217,6 @@ static bool isInputCompliesAddmmCudaLt(
   }
   #endif
 
-  #if defined(USE_ROCM) && ROCM_VERSION == 60400
-  // hipblaslt TT fp32 regression on ROCm 6.4, cannot use
-  const auto args = cublasCommonArgs(mat1, mat2, result);
-  if (args.transa == 't' && args.transb == 't') {
-    return false;
-  }
-  #endif
 
   const auto mat1_sizes = mat1.sizes();
   const auto mat2_sizes = mat2.sizes();

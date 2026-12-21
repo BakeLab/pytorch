@@ -21,7 +21,6 @@ import sys
 import textwrap
 import threading
 import typing
-import typing_extensions
 import warnings
 from collections.abc import Callable as _Callable, Sequence as _Sequence
 from types import ModuleType as _ModuleType
@@ -37,11 +36,8 @@ from typing import (
     TypeGuard as _TypeGuard,
     TypeVar as _TypeVar,
 )
-from typing_extensions import (
-    deprecated as _deprecated,
-    ParamSpec as _ParamSpec,
-    TypeIs as _TypeIs,
-)
+from typing import ParamSpec as _ParamSpec, TypeIs as _TypeIs
+from warnings import deprecated as _deprecated
 
 
 # Re-executing this file (retrying a failed import, or `reload`) would corrupt the C++ global state the first run set up.
@@ -67,10 +63,6 @@ from torch._utils import (
     classproperty,
 )
 from torch._utils_internal import (
-    get_file_path,
-    prepare_multiprocessing_environment,
-    profiler_allow_cudagraph_cupti_lazy_reinit_cuda12,
-    USE_GLOBAL_DEPS,
     USE_RTLD_GLOBAL_WITH_LIBTORCH,
 )
 from torch.torch_version import __version__ as __version__
@@ -141,7 +133,6 @@ __all__ = [
     "save",
     "seed",
     "set_default_device",
-    "set_default_tensor_type",
     "set_deterministic_debug_mode",
     "set_float32_matmul_precision",
     "set_printoptions",
@@ -187,169 +178,6 @@ else:
     del _rocm_init
 
 
-if sys.platform == "win32":
-
-    def _load_dll_libraries() -> None:
-        import importlib.util
-        import sysconfig
-
-        from torch.version import cuda as cuda_version
-
-        pfiles_path = os.getenv("ProgramFiles", r"C:\Program Files")
-        py_dll_path = os.path.join(sys.exec_prefix, "Library", "bin")
-        th_dll_path = os.path.join(os.path.dirname(__file__), "lib")
-        # Anchor the DLL dir on the compiled _C extension rather than __file__:
-        # editable installs (e.g. scikit-build-core) run this __init__ from the
-        # source tree, whose lib/ is empty, while _C and its dependent DLLs live
-        # in the installed tree. In a wheel install both resolve to the same dir.
-        _spec = importlib.util.find_spec("torch._C")
-        if _spec is not None and _spec.origin:
-            th_dll_path = os.path.join(os.path.dirname(_spec.origin), "lib")
-        usebase_path = os.path.join(
-            sysconfig.get_config_var("userbase"), "Library", "bin"
-        )
-        py_root_bin_path = os.path.join(sys.exec_prefix, "bin")
-        cudnn_dll_path = th_dll_path
-        if cuda_version:
-            try:
-                # CUDA Pathfinder locates and loads the CUDA runtime DLLs installed
-                # by NVIDIA's PyPI packages on Windows.
-                from cuda.pathfinder import load_nvidia_dynamic_lib
-
-                for lib in (
-                    "cudart",
-                    "nvJitLink",
-                    "nvrtc",
-                    "cublas",
-                    "cublasLt",
-                    "cufft",
-                    "curand",
-                    "cusolver",
-                    "cusparse",
-                    "cupti",
-                    "cudnn",
-                ):
-                    try:
-                        loaded = load_nvidia_dynamic_lib(lib)
-                        if lib == "cudnn" and loaded.abs_path:
-                            cudnn_dll_path = os.path.dirname(loaded.abs_path)
-                    except Exception:
-                        warnings.warn(
-                            f"cuda-pathfinder is unable to find {lib} lib in the current python environment or sys PATH variable",
-                            stacklevel=2,
-                        )
-            except Exception:
-                warnings.warn(
-                    "cuda-pathfinder is not installed or is unable to find DLLs; falling back to CUDA DLLs from the torch package.",
-                    stacklevel=2,
-                )
-
-        # When users create a virtualenv that inherits the base environment,
-        # we will need to add the corresponding library directory into
-        # DLL search directories. Otherwise, it will rely on `PATH` which
-        # is dependent on user settings.
-        if sys.exec_prefix != sys.base_exec_prefix:
-            base_py_dll_path = os.path.join(sys.base_exec_prefix, "Library", "bin")
-        else:
-            base_py_dll_path = ""
-
-        dll_paths = [
-            p
-            for p in (
-                th_dll_path,
-                py_dll_path,
-                base_py_dll_path,
-                usebase_path,
-                py_root_bin_path,
-            )
-            if os.path.exists(p)
-        ]
-
-        if not builtins.any(
-            os.path.exists(os.path.join(p, "nvToolsExt64_1.dll")) for p in dll_paths
-        ):
-            nvtoolsext_dll_path = os.path.join(
-                os.getenv(
-                    "NVTOOLSEXT_PATH",
-                    os.path.join(pfiles_path, "NVIDIA Corporation", "NvToolsExt"),
-                ),
-                "bin",
-                "x64",
-            )
-        else:
-            nvtoolsext_dll_path = ""
-
-        if cuda_version and builtins.all(
-            not glob.glob(os.path.join(p, "cudart64*.dll")) for p in dll_paths
-        ):
-            cuda_version_1 = cuda_version.replace(".", "_")
-            cuda_path_var = "CUDA_PATH_V" + cuda_version_1
-            default_path = os.path.join(
-                pfiles_path, "NVIDIA GPU Computing Toolkit", "CUDA", f"v{cuda_version}"
-            )
-            cuda_path = os.path.join(os.getenv(cuda_path_var, default_path), "bin")
-        else:
-            cuda_path = ""
-
-        dll_paths.extend(
-            p for p in (nvtoolsext_dll_path, cuda_path) if os.path.exists(p)
-        )
-
-        kernel32 = ctypes.WinDLL("kernel32.dll", use_last_error=True)
-        prev_error_mode = kernel32.SetErrorMode(0x0001)
-
-        for dll_path in dll_paths:
-            os.add_dll_directory(dll_path)
-
-        try:
-            ctypes.CDLL("vcruntime140.dll")
-            ctypes.CDLL("msvcp140.dll")
-            if platform.machine() != "ARM64":
-                ctypes.CDLL("vcruntime140_1.dll")
-        except OSError:
-            print(
-                textwrap.dedent(
-                    """
-                    Microsoft Visual C++ Redistributable is not installed, this may lead to the DLL load failure.
-                    It can be downloaded at https://aka.ms/vs/17/release/vc_redist.x64.exe
-                    """
-                ).strip()
-            )
-
-        # cudnn64_9.dll loads its sub-libraries (cudnn_graph64_9.dll, ...) by bare
-        # name on first use, which searches PATH. Preload them from the directory
-        # cudnn64_9.dll comes from (cuda-pathfinder's, else torch\lib) so a missing
-        # or different cuDNN on PATH is never used.
-        kernel32.LoadLibraryExW.restype = ctypes.c_void_p
-        for dll in glob.glob(os.path.join(cudnn_dll_path, "cudnn*.dll")):
-            if kernel32.LoadLibraryExW(dll, None, 0x00001100) is None:
-                err = ctypes.WinError(ctypes.get_last_error()).strerror
-                warnings.warn(f'Failed to preload "{dll}": {err}', stacklevel=2)
-
-        # The XPU runtime DLLs (SYCL, Unified Runtime, oneMKL) are installed in
-        # <prefix>\Library\bin and resolve some of their dependencies, such as
-        # libmmd.dll and mkl_core.3.dll, through the standard search order, which
-        # includes PATH but not os.add_dll_directory. Conda activation puts that
-        # directory on PATH; a venv does not, so add it here.
-        from torch.version import xpu as xpu_version
-
-        if xpu_version:
-            path_entries = os.environ.get("PATH", "").split(os.pathsep)
-            on_path = {os.path.normcase(os.path.normpath(p)) for p in path_entries if p}
-            xpu_dll_paths = [
-                p
-                for p in (py_dll_path, base_py_dll_path)
-                if p
-                and os.path.exists(p)
-                and os.path.normcase(os.path.normpath(p)) not in on_path
-            ]
-            if xpu_dll_paths:
-                os.environ["PATH"] = os.pathsep.join([*xpu_dll_paths, *path_entries])
-
-        kernel32.SetErrorMode(prev_error_mode)
-
-    _load_dll_libraries()
-    del _load_dll_libraries
 
 
 def _get_cuda_dep_paths(path: str, lib_folder: str, lib_name: str) -> list[str]:
@@ -372,130 +200,10 @@ def _get_cuda_dep_paths(path: str, lib_folder: str, lib_name: str) -> list[str]:
     return nvidia_lib_paths + lib_paths
 
 
-def _preload_cuda_lib(lib_folder: str, lib_name: str, required: bool = True) -> None:  # type: ignore[valid-type]
-    """Preloads cuda library if it could not be found otherwise."""
-    # Should only be called on Linux if default path resolution have failed
-    if platform.system() != "Linux":
-        raise AssertionError(f"Should only be called on Linux, got {platform.system()}")
-
-    lib_path = None
-    for path in sys.path:
-        candidate_lib_paths = _get_cuda_dep_paths(path, lib_folder, lib_name)
-        if candidate_lib_paths:
-            lib_path = candidate_lib_paths[0]
-            break
-    if not lib_path and required:
-        raise ValueError(f"{lib_name} not found in the system path {sys.path}")
-    if lib_path:
-        ctypes.CDLL(lib_path)
-
-
-def _preload_cuda_deps(err: OSError | None = None, required: bool = True) -> None:
-    cuda_libs: list[tuple[str, str]] = [
-        # NOTE: Order matters! We must preload libcublasLt BEFORE libcublas to prevent
-        # libcublas from loading a mismatched system-wide libcublasLt via its RUNPATH.
-        # Without this, if a different CUDA Toolkit version exists in the system PATH,
-        # libcublas may load the wrong libcublasLt, causing symbol errors or runtime failures.
-        ("cublas", "libcublasLt.so.*[0-9]"),
-        ("cublas", "libcublas.so.*[0-9]"),
-        ("cudnn", "libcudnn.so.*[0-9]"),
-        ("cuda_nvrtc", "libnvrtc.so.*[0-9]"),
-        ("cuda_nvrtc", "libnvrtc-builtins.so.*[0-9]"),
-        ("cuda_runtime", "libcudart.so.*[0-9]"),
-        ("cuda_cupti", "libcupti.so.*[0-9]"),
-        ("cufft", "libcufft.so.*[0-9]"),
-        ("nvjitlink", "libnvJitLink.so.*[0-9]"),
-        ("cusparse", "libcusparse.so.*[0-9]"),
-        ("cusparselt", "libcusparseLt.so.*[0-9]"),
-        ("cusolver", "libcusolver.so.*[0-9]"),
-        ("nccl", "libnccl.so.*[0-9]"),
-        ("nvshmem", "libnvshmem_host.so.*[0-9]"),
-        ("cufile", "libcufile.so.*[0-9]"),
-    ]
-    # If error is passed, re-raise it if it's not about one of the abovementioned
-    # libraries
-    if err is not None and not [
-        lib for _, lib in cuda_libs if lib.split(".", 1)[0] in err.args[0]
-    ]:
-        raise err
-
-    # Otherwise, try to preload dependencies from site-packages. With
-    # required=False each lib is best-effort: a partial install that only ships
-    # some of these wheels (e.g. just a cupti wheel alongside a system CUDA)
-    # preloads the ones present instead of aborting on the first missing one.
-    for lib_folder, lib_name in cuda_libs:
-        _preload_cuda_lib(lib_folder, lib_name, required=required)
-
-    # libnvToolsExt is Optional Dependency
-    _preload_cuda_lib("nvtx", "libnvToolsExt.so.*[0-9]", required=False)
-
-
 # See Note [Global dependencies]
-def _load_global_deps() -> None:
-    if platform.system() == "Windows":
-        return
-
-    # Determine the file extension based on the platform
-    lib_ext = ".dylib" if platform.system() == "Darwin" else ".so"
-    lib_name = f"libtorch_global_deps{lib_ext}"
-    # get_file_path follows the compiled extension, which under a redirect-mode
-    # editable install lives beside the installed distribution, not __file__.
-    global_deps_lib_path = get_file_path("torch", "lib", lib_name)
-    if not os.path.exists(global_deps_lib_path):
-        # Handing a missing path to CDLL would surface as an unrelated dlopen
-        # failure through the CUDA-dependency retry below.
-        raise OSError(
-            f"{global_deps_lib_path} is missing; torch is not fully installed"
-        )
-
-    try:
-        ctypes.CDLL(global_deps_lib_path, mode=ctypes.RTLD_GLOBAL)
-        # Workaround slim-wheel CUDA dependency bugs in cusparse and cudnn by preloading nvjitlink
-        # and nvrtc. In CUDA-12.4+ cusparse depends on nvjitlink, but does not have rpath when
-        # shipped as wheel, which results in OS picking wrong/older version of nvjitlink library
-        # if `LD_LIBRARY_PATH` is defined, see https://github.com/pytorch/pytorch/issues/138460
-        # Similar issue exist in cudnn that dynamically loads nvrtc, unaware of its relative path.
-        # See https://github.com/pytorch/pytorch/issues/145580
-        try:
-            with open("/proc/self/maps") as f:
-                _maps = f.read()
-
-            # libtorch_global_deps.so always depends in cudart, check if its installed and loaded
-            if "libcudart.so" not in _maps:
-                return
-            # If all above-mentioned conditions are met, preload CUDA dependencies.
-            # Only libtorch_global_deps is loaded so far (it pulls libcudart, not
-            # the rest); libtorch_cpu, which DT_NEEDEDs the other CUDA libs, is
-            # imported below via torch._C. So be best-effort and front-load any
-            # component wheels that ARE present now, before that import, so they
-            # win libtorch_cpu's DT_NEEDED soname lookups (e.g. a newer cupti
-            # wheel over a system copy). A missing wheel must not abort -- rpath
-            # will satisfy libtorch_cpu's DT_NEEDED for whatever isn't preloaded.
-            _preload_cuda_deps(required=False)
-        except Exception:
-            pass
-
-    except OSError as err:
-        # Can happen for wheel with cuda libs as PYPI deps
-        # As PyTorch is not purelib, but nvidia-*-cu12 is
-        _preload_cuda_deps(err)
-        ctypes.CDLL(global_deps_lib_path, mode=ctypes.RTLD_GLOBAL)
-
-
-if (USE_RTLD_GLOBAL_WITH_LIBTORCH or os.getenv("TORCH_USE_RTLD_GLOBAL")) and (
-    platform.system() != "Windows"
-):
-    # Do it the hard way.  You might want to load libtorch with RTLD_GLOBAL in a
-    # few circumstances:
-    #
-    #   1. You're in a build environment (e.g., fbcode) where
-    #      libtorch_global_deps is not available, but you still need
-    #      to get mkl to link in with RTLD_GLOBAL or it will just
-    #      not work.
-    #
-    #   2. You're trying to run PyTorch under UBSAN and you need
-    #      to ensure that only one copy of libtorch is loaded, so
-    #      vptr checks work properly
+if USE_RTLD_GLOBAL_WITH_LIBTORCH or os.getenv("TORCH_USE_RTLD_GLOBAL"):
+    # Do it the hard way. You might want to load the PyTorch C++ libraries with
+    # RTLD_GLOBAL under UBSAN so vptr checks observe one copy of each symbol.
     #
     # If you're using this setting, you must verify that all the libraries
     # you load consistently use the same libstdc++, or you may have
@@ -510,18 +218,35 @@ if (USE_RTLD_GLOBAL_WITH_LIBTORCH or os.getenv("TORCH_USE_RTLD_GLOBAL")) and (
     del old_flags
 
 else:
-    # Easy way.  You want this most of the time, because it will prevent
-    # C++ symbols from libtorch clobbering C++ symbols from other
-    # libraries, leading to mysterious segfaults.
+    # Easy way. You want this most of the time, because it prevents PyTorch C++
+    # symbols from clobbering symbols from other libraries.
     #
-    # If building in an environment where libtorch_global_deps isn't available
-    # like parts of fbsource, but where RTLD_GLOBAL causes segfaults, you will
-    # want USE_RTLD_GLOBAL_WITH_LIBTORCH = False and USE_GLOBAL_DEPS = False
-    #
-    # See Note [Global dependencies]
-    if USE_GLOBAL_DEPS:
-        _load_global_deps()
     from torch._C import *  # noqa: F403
+
+
+def _load_compatibility_libraries() -> list[ctypes.CDLL]:
+    if sys.platform not in ("darwin", "linux"):
+        return []
+
+    suffix = ".dylib" if sys.platform == "darwin" else ".so"
+    library_names = ["c10", "torch"]
+    if sys.platform == "linux":
+        library_names.extend(("c10_cuda", "c10_hip", "c10_xpu"))
+
+    extension_dir = os.path.dirname(sys.modules["torch._C"].__file__)
+    library_dir = os.path.join(extension_dir, "lib")
+    library_paths = [
+        os.path.join(library_dir, f"lib{name}{suffix}") for name in library_names
+    ]
+    return [
+        ctypes.CDLL(path, mode=ctypes.RTLD_LOCAL)
+        for path in library_paths
+        if os.path.exists(path)
+    ]
+
+
+_compatibility_libraries = _load_compatibility_libraries()
+del _load_compatibility_libraries
 
 
 _PrimType = _TypeVar("_PrimType")
@@ -1717,37 +1442,6 @@ def set_default_device(device: "Device") -> None:
     _GLOBAL_DEVICE_CONTEXT.device_context = device_context
 
 
-def set_default_tensor_type(t: type["torch.Tensor"] | str, /) -> None:
-    r"""
-    .. warning::
-
-        This function is deprecated as of PyTorch 2.1, please use :func:`torch.set_default_dtype()` and
-        :func:`torch.set_default_device()` as alternatives.
-
-    Sets the default ``torch.Tensor`` type to floating point tensor type
-    ``t``. This type will also be used as default floating point type for
-    type inference in :func:`torch.tensor`.
-
-    The default floating point tensor type is initially ``torch.FloatTensor``.
-
-    Args:
-        t (type or string): the floating point tensor type or its name
-
-    Example::
-
-        >>> # xdoctest: +SKIP("Other tests may have changed the default type. Can we reset it?")
-        >>> torch.tensor([1.2, 3]).dtype    # initial default for floating point is torch.float32
-        torch.float32
-        >>> torch.set_default_tensor_type(torch.DoubleTensor)
-        >>> torch.tensor([1.2, 3]).dtype    # a new floating point tensor
-        torch.float64
-
-    """
-    if isinstance(t, str):
-        t = _import_dotted_name(t)
-    _C._set_default_tensor_type(t)
-
-
 def set_default_dtype(d: "torch.dtype", /) -> None:
     r"""
 
@@ -2530,61 +2224,6 @@ class ComplexFloatStorage(_LegacyStorage):
         return torch.cfloat
 
 
-class QUInt8Storage(_LegacyStorage):
-    @classproperty
-    def dtype(self) -> "torch.dtype":
-        _warn_typed_storage_removal(stacklevel=3)
-        return self._dtype
-
-    @classproperty
-    def _dtype(self) -> "torch.dtype":
-        return torch.quint8
-
-
-class QInt8Storage(_LegacyStorage):
-    @classproperty
-    def dtype(self) -> "torch.dtype":
-        _warn_typed_storage_removal(stacklevel=3)
-        return self._dtype
-
-    @classproperty
-    def _dtype(self) -> "torch.dtype":
-        return torch.qint8
-
-
-class QInt32Storage(_LegacyStorage):
-    @classproperty
-    def dtype(self) -> "torch.dtype":
-        _warn_typed_storage_removal(stacklevel=3)
-        return self._dtype
-
-    @classproperty
-    def _dtype(self) -> "torch.dtype":
-        return torch.qint32
-
-
-class QUInt4x2Storage(_LegacyStorage):
-    @classproperty
-    def dtype(self) -> "torch.dtype":
-        _warn_typed_storage_removal(stacklevel=3)
-        return self._dtype
-
-    @classproperty
-    def _dtype(self) -> "torch.dtype":
-        return torch.quint4x2
-
-
-class QUInt2x4Storage(_LegacyStorage):
-    @classproperty
-    def dtype(self) -> "torch.dtype":
-        _warn_typed_storage_removal(stacklevel=3)
-        return self._dtype
-
-    @classproperty
-    def _dtype(self) -> "torch.dtype":
-        return torch.quint2x4
-
-
 _storage_classes: set[type[TypedStorage | UntypedStorage]] = {
     UntypedStorage,
     DoubleStorage,
@@ -2596,14 +2235,9 @@ _storage_classes: set[type[TypedStorage | UntypedStorage]] = {
     ByteStorage,
     HalfStorage,
     BoolStorage,
-    QUInt8Storage,
-    QInt8Storage,
-    QInt32Storage,
     BFloat16Storage,
     ComplexFloatStorage,
     ComplexDoubleStorage,
-    QUInt4x2Storage,
-    QUInt2x4Storage,
     TypedStorage,
 }
 
@@ -2630,20 +2264,7 @@ from torch.serialization import load, save
 ################################################################################
 
 
-# Shared memory manager needs to know the exact location of manager executable
-def _manager_path() -> bytes:
-    if platform.system() == "Windows":
-        return b""
-    path = get_file_path("torch", "bin", "torch_shm_manager")
-    prepare_multiprocessing_environment(get_file_path("torch"))
-    if not os.path.exists(path):
-        raise RuntimeError("Unable to find torch_shm_manager at " + path)
-    return path.encode("utf-8")
-
-
-_C._initExtension(_manager_path())  # pyrefly: ignore[bad-argument-type]
-
-del _manager_path
+_C._initExtension()
 
 # Appease the type checker: it can't deal with direct setting of globals().
 # Note that we will see "too many" functions when reexporting this way; there
@@ -2751,7 +2372,6 @@ from torch.autograd import (  # usort: skip
 from torch import (  # usort: skip
     __config__ as __config__,
     __future__ as __future__,
-    _awaits as _awaits,
     accelerator as accelerator,
     autograd as autograd,
     backends as backends,
@@ -2760,15 +2380,12 @@ from torch import (  # usort: skip
     cpu as cpu,
     cuda as cuda,
     mps as mps,
-    mtia as mtia,
     xpu as xpu,
     distributed as distributed,
     distributions as distributions,
     fft as fft,
     foreach as foreach,
     futures as futures,
-    hub as hub,
-    jit as jit,
     linalg as linalg,
     multiprocessing as multiprocessing,
     nested as nested,
@@ -2786,24 +2403,11 @@ from torch import (  # usort: skip
 from torch.signal import windows as windows
 
 
-# Quantized, sparse, AO, etc. should be last to get imported, as nothing
-# is expected to depend on them.
-from torch import ao as ao  # usort: skip
-
-# nn.quant* depends on ao -- so should be after those.
-import torch.nn.intrinsic
-import torch.nn.qat
-import torch.nn.quantizable
-import torch.nn.quantized
-
-
 _C._init_names(list(_storage_classes))
 
 # attach docstrings to torch and tensor functions
-from torch import _size_docs, _storage_docs, _tensor_docs, _torch_docs
 
 
-del _torch_docs, _tensor_docs, _storage_docs, _size_docs
 
 
 def compiled_with_cxx11_abi() -> builtins.bool:
@@ -2818,6 +2422,14 @@ from torch import _library as _library, _ops as _ops
 from torch._ops import ops as ops  # usort: skip
 from torch._classes import classes as classes  # usort: skip
 
+# torch.ScriptObject no longer aliases torch._C.ScriptObject, which is still
+# bound and still reached by torch.fx's symbolic tracer and ProcessGroup.boxed.
+# CustomClassBase is the right target for the name because its metaclass
+# __instancecheck__ matches real custom class instances and FakeScriptObject
+# wrappers alike, which is what the surviving isinstance(x, torch.ScriptObject)
+# checks across export and functorch mean.
+from torch._custom_class_base import CustomClassBase as ScriptObject  # usort: skip
+
 sys.modules.setdefault(f"{__name__}.ops", ops)
 sys.modules.setdefault(f"{__name__}.classes", classes)
 
@@ -2827,12 +2439,6 @@ if hasattr(torch._C, "_c10d_init"):
     _register_process_group_opaque_type()
     del _register_process_group_opaque_type
 
-# quantization depends on torch.fx and torch.ops
-# Import quantization
-from torch import quantization as quantization  # usort: skip
-
-# Import the quasi random sampler
-from torch import quasirandom as quasirandom  # usort: skip
 
 # If you are seeing this, it means that this call site was not checked if
 # the memory format could be preserved, and it was switched to old default
@@ -2846,32 +2452,14 @@ from torch.multiprocessing._atfork import register_after_fork
 register_after_fork(torch.get_num_threads)
 del register_after_fork
 
-# Import tools that require fully imported torch (for applying
-# torch.jit.script as a decorator, for instance):
 from torch._lobpcg import lobpcg as lobpcg
 
-
-# These were previously defined in native_functions.yaml and appeared on the
-# `torch` namespace, but we moved them to c10 dispatch to facilitate custom
-# class usage. We add these lines here to preserve backward compatibility.
-quantized_lstm = ops.aten.quantized_lstm
-quantized_gru = ops.aten.quantized_gru
 
 # Import experimental masked operations support. See
 # [RFC-0016](https://github.com/pytorch/rfcs/pull/27) for more
 # information.
 from torch import masked as masked
 
-# Import removed ops with error message about removal
-from torch._linalg_utils import (  # type: ignore[misc]
-    _symeig as symeig,
-    cholesky,
-    eig,
-    lstsq,
-    matrix_rank,
-    qr,
-    solve,
-)
 from torch.utils.dlpack import from_dlpack, to_dlpack
 
 
@@ -2893,23 +2481,6 @@ class _TorchCompileInductorWrapper:
         self.apply_mode(mode)
         self.apply_options(options)
         self.apply_options(CompilerBisector.get_config_change("inductor"))
-
-        cuda_version = None
-        if hasattr(torch, "version"):
-            from torch.torch_version import TorchVersion
-
-            cuda_version = TorchVersion(getattr(torch.version, "cuda", "0.0"))
-
-        if self.config.get("triton.cudagraphs", False) and (
-            (cuda_version and cuda_version < "12.6")
-            or not profiler_allow_cudagraph_cupti_lazy_reinit_cuda12()
-        ):
-            os.environ["DISABLE_CUPTI_LAZY_REINIT"] = "1"
-            # FIXME: CUDA Graph does not work well with CUPTI teardown.
-            #   1) crashes on 1st lazy CUPTI re-init after teardown (CUDA 11)
-            #   2) crashes on 2nd non-lazy CUPTI re-init after teardown (CUDA 12)
-            # Workaround: turn off CUPTI teardown when using CUDA Graphs.
-            os.environ["TEARDOWN_CUPTI"] = "0"
 
     def __eq__(self, other: object) -> builtins.bool:
         return (
@@ -3254,20 +2825,9 @@ def compile(
             return torch.sin(x) + torch.cos(x)
 
     """
-    import sysconfig
-
     _C._log_api_usage_once("torch.compile")
     if sys.version_info >= (3, 16):
         raise RuntimeError("torch.compile is not supported on Python 3.16+")
-    elif sysconfig.get_config_var("Py_GIL_DISABLED") == 1 and sys.version_info < (
-        3,
-        13,
-        3,
-    ):
-        raise RuntimeError(
-            "torch.compile is not supported on Python < 3.13.3 built with GIL disabled. "
-            "Please use Python 3.13.3+."
-        )
 
     if backend is None:
         from torch._dynamo.backends.registry import get_default_backend
@@ -3438,14 +2998,6 @@ class _TritonLibrary:
         return cls.ops_table[(op_key, dispatch_key)]
 
 
-# Deprecated attributes
-_deprecated_attrs = {
-    "has_mps": torch.backends.mps.is_built,
-    "has_cuda": torch.backends.cuda.is_built,
-    "has_cudnn": torch.backends.cudnn.is_available,
-    "has_mkldnn": torch.backends.mkldnn.is_available,
-}
-
 if TYPE_CHECKING:
     # Import the following modules during type checking to enable code intelligence features,
     # such as auto-completion in tools like pylance, even when these modules are not explicitly
@@ -3454,7 +3006,6 @@ if TYPE_CHECKING:
         _dynamo as _dynamo,
         _inductor as _inductor,
         _subclasses as _subclasses,
-        onnx as onnx,
     )
 
 else:
@@ -3462,22 +3013,9 @@ else:
         "_dynamo",
         "_inductor",
         "_export",
-        # ONNX must be imported after _dynamo, _ops, _subclasses, fx, func and jit
-        "onnx",
     }
 
     def __getattr__(name: str) -> _Any:
-        # Deprecated attrs
-        replacement = _deprecated_attrs.get(name)
-        if replacement is not None:
-            import warnings
-
-            warnings.warn(
-                f"'{name}' is deprecated, please use '{replacement.__module__}.{replacement.__name__}()'",
-                stacklevel=2,
-            )
-            return replacement()
-
         # Lazy modules
         if name in _lazy_modules:
             return importlib.import_module(f".{name}", __name__)
@@ -3495,7 +3033,7 @@ else:
 @functools.cache
 def get_device_module(device: "torch.device | str | None" = None) -> _ModuleType:
     """
-    Returns the module associated with a given device(e.g., torch.device('cuda'), "mtia:0", "xpu", ...).
+    Returns the module associated with a given device(e.g., torch.device('cuda'), "cuda:0", "cpu", ...).
     If no device is given, return the module for the current accelerator or CPU if none is present.
     """
     if isinstance(device, torch.device):

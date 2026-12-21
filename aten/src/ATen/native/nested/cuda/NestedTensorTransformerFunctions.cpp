@@ -2,14 +2,9 @@
 
 #include <ATen/ATen.h>
 #include <ATen/NestedTensorImpl.h>
-#include <ATen/native/NonSymbolicBC.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_nested_from_padded_native.h>
 #include <ATen/ops/narrow_native.h>
-#endif
 
 #include <ATen/native/nested/NestedTensorTransformerFunctions.h>
 #include <ATen/native/nested/NestedTensorTransformerUtils.h>
@@ -17,7 +12,6 @@
 #include <ATen/native/nested/NestedTensorUtils.h>
 #include <ATen/native/transformers/cuda/sdp_utils.h>
 
-#include <ATen/cuda/CUDAGeneratorImpl.h>
 
 namespace at::native {
 namespace {

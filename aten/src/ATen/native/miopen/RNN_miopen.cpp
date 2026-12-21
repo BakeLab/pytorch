@@ -1,20 +1,12 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/native/RNN.h>
-#include <ATen/core/Tensor.h>
+
 #include <ATen/MatrixRef.h>
-#include <ATen/TensorUtils.h>
-
 #include <ATen/cuda/CUDAConfig.h>
+#include <ATen/native/RNN.h>
 #include <c10/util/Exception.h>
-#include <c10/util/irange.h>
 
-#include <mutex>
 #include <optional>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/cat.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/miopen_rnn.h>
@@ -22,7 +14,6 @@
 #include <ATen/ops/miopen_rnn_backward_native.h>
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/zeros_like.h>
-#endif
 
 #if !AT_ROCM_ENABLED()
 
@@ -458,7 +449,7 @@ void _viewOrCopyParams(MatrixRef<Tensor> params_from, MatrixRef<Tensor> params_t
                 a != layer_params_from.end() && b != layer_params_to.end();
                 ++a, ++b) {
             auto param_from = *a, param_to = *b;
-            TORCH_CHECK(param_from.type() == param_to.type(), "parameter types mismatch");
+            TORCH_CHECK(param_from.scalar_type() == param_to.scalar_type(), "parameter types mismatch");
             if (copy) {
                 param_to.copy_(param_from.view_as(param_to));
             } else {
@@ -477,7 +468,7 @@ void _copyParams_and_permute(MatrixRef<Tensor> params_from, MatrixRef<Tensor> pa
                 a != layer_params_from.end() && b != layer_params_to.end();
                 ++a, ++b) {
             auto param_from = *a, param_to = *b;
-            TORCH_CHECK(param_from.type() == param_to.type(), "parameter types mismatch");
+            TORCH_CHECK(param_from.scalar_type() == param_to.scalar_type(), "parameter types mismatch");
             auto tmp = permute_wei_for_miopen(param_from, mode);
             param_to.copy_(tmp.view_as(param_to));
         }

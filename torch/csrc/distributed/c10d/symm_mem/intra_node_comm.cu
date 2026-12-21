@@ -22,11 +22,7 @@ static void checkInput(const at::Tensor& input, int deviceIdx) {
 }
 
 bool isIntraNodeCommSupported() {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 800)
-  return false;
-#else
   return true;
-#endif
 }
 
 at::Tensor IntraNodeComm::oneShotAllReduce(
@@ -79,7 +75,7 @@ AllReduceAlgo IntraNodeComm::selectAllReduceAlgo(const at::Tensor& input) {
   const size_t ptrAlignment = get_alignment(
       static_cast<size_t>(input.storage_offset() * input.element_size()));
   const size_t sizeAlignment = get_alignment(inputSize);
-  const size_t alignment = std::min(ptrAlignment, sizeAlignment);
+  const size_t alignment = ::min(ptrAlignment, sizeAlignment);
 
   if (topology_ == Topology::FULLY_CONNECTED) {
     // Both symm_mem::one_shot_all_reduce and symm_mem::two_shot_all_reduce_

@@ -13,8 +13,7 @@ import operator
 import textwrap
 from collections import Counter
 from typing import Any, cast, Generic, NamedTuple, TYPE_CHECKING
-from typing_extensions import TypeVar
-from unittest.mock import patch
+from typing import TypeVar
 
 import sympy
 
@@ -527,7 +526,7 @@ class NodeInfo(NamedTuple):
 
 class SIMDKernel(Kernel[CSEVariableType], Generic[CSEVariableType]):
     """
-    Common base class for Triton/Halide codegen which both use flattened indexing rather than loop nests.
+    Common base class for codegen that uses flattened indexing rather than loop nests.
     """
 
     sexpr: Callable[[sympy.Expr], str] = pexpr

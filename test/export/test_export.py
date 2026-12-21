@@ -94,7 +94,6 @@ from torch.testing._internal.common_utils import (
     IS_FBCODE,
     IS_MACOS,
     IS_SANDCASTLE,
-    IS_WINDOWS,
     run_tests,
     skipIfCrossRef,
     skipIfRocm,
@@ -592,7 +591,6 @@ class InputModuleWithNestedSubclass(torch.nn.Module):
         return x + a
 
 
-@unittest.skipIf(IS_WINDOWS, "Windows isn't supported for this case")
 @unittest.skipIf(not torchdynamo.is_dynamo_supported(), "dynamo isn't support")
 class TestExport(TestCase):
     def _test_export_same_as_eager(self, f, args, kwargs=None):
@@ -1784,193 +1782,189 @@ graph():
         export(Foo(), inputs, dynamic_shapes=dynamic_shapes)
 
     def test_dynamic_lstm(self):
-        # Disable mkldnn so eager uses the same pure-PyTorch LSTM/GRU as the
-        # while-loop decomposition, avoiding numerical divergence from the
-        # fused mkldnn kernel.
-        with torch.backends.mkldnn.flags(enabled=False):
-            from torch.export._patches import register_gru_while_loop_decomposition
+        from torch.export._patches import register_gru_while_loop_decomposition
 
-            # Test 1: Basic single-layer LSTM with dynamic sequence length
-            seqlen = 32
-            bs = 16
-            h = 512
+        # Test 1: Basic single-layer LSTM with dynamic sequence length
+        seqlen = 32
+        bs = 16
+        h = 512
 
-            class LSTM(torch.nn.Module):
-                def __init__(self, h):
-                    super().__init__()
-                    self.lstm = torch.nn.LSTM(h, h)
+        class LSTM(torch.nn.Module):
+            def __init__(self, h):
+                super().__init__()
+                self.lstm = torch.nn.LSTM(h, h)
 
-                def forward(self, x, h0, c0):
-                    out, (_, _) = self.lstm(x, (h0, c0))
-                    return out
+            def forward(self, x, h0, c0):
+                out, (_, _) = self.lstm(x, (h0, c0))
+                return out
 
-            x = torch.randn(seqlen, bs, h)
-            h0, c0 = torch.randn(1, bs, h), torch.randn(1, bs, h)
+        x = torch.randn(seqlen, bs, h)
+        h0, c0 = torch.randn(1, bs, h), torch.randn(1, bs, h)
 
-            model = LSTM(h)
-            eager_out = model(x, h0, c0)
-            dynamic_shapes = {
-                "x": {0: Dim.DYNAMIC},
-                "h0": None,
-                "c0": None,
-            }
+        model = LSTM(h)
+        eager_out = model(x, h0, c0)
+        dynamic_shapes = {
+            "x": {0: Dim.DYNAMIC},
+            "h0": None,
+            "c0": None,
+        }
 
-            with register_lstm_while_loop_decomposition():
-                ep = export(model, (x, h0, c0), dynamic_shapes=dynamic_shapes)
-            ep_out = ep.module()(x, h0, c0)
-            self.assertEqual(eager_out, ep_out)
-            # test dynamic output with different sequence length
-            x_ = torch.randn(64, bs, h)
-            ep_out_dynamic = ep.module()(x_, h0, c0)
-            self.assertEqual(ep_out_dynamic, model(x_, h0, c0))
+        with register_lstm_while_loop_decomposition():
+            ep = export(model, (x, h0, c0), dynamic_shapes=dynamic_shapes)
+        ep_out = ep.module()(x, h0, c0)
+        self.assertEqual(eager_out, ep_out)
+        # test dynamic output with different sequence length
+        x_ = torch.randn(64, bs, h)
+        ep_out_dynamic = ep.module()(x_, h0, c0)
+        self.assertEqual(ep_out_dynamic, model(x_, h0, c0))
 
-            # Test 2: Bidirectional LSTM
-            class BiLSTM(torch.nn.Module):
-                def __init__(self, h):
-                    super().__init__()
-                    self.lstm = torch.nn.LSTM(h, h, bidirectional=True)
+        # Test 2: Bidirectional LSTM
+        class BiLSTM(torch.nn.Module):
+            def __init__(self, h):
+                super().__init__()
+                self.lstm = torch.nn.LSTM(h, h, bidirectional=True)
 
-                def forward(self, x, h0, c0):
-                    out, (_, _) = self.lstm(x, (h0, c0))
-                    return out
+            def forward(self, x, h0, c0):
+                out, (_, _) = self.lstm(x, (h0, c0))
+                return out
 
-            h0_bi = torch.randn(2, bs, h)
-            c0_bi = torch.randn(2, bs, h)
-            model_bi = BiLSTM(h)
-            eager_out_bi = model_bi(x, h0_bi, c0_bi)
-            dynamic_shapes_bi = {
-                "x": {0: Dim.DYNAMIC},
-                "h0": None,
-                "c0": None,
-            }
+        h0_bi = torch.randn(2, bs, h)
+        c0_bi = torch.randn(2, bs, h)
+        model_bi = BiLSTM(h)
+        eager_out_bi = model_bi(x, h0_bi, c0_bi)
+        dynamic_shapes_bi = {
+            "x": {0: Dim.DYNAMIC},
+            "h0": None,
+            "c0": None,
+        }
 
-            with register_lstm_while_loop_decomposition():
-                ep_bi = export(
-                    model_bi, (x, h0_bi, c0_bi), dynamic_shapes=dynamic_shapes_bi
-                )
-            ep_out_bi = ep_bi.module()(x, h0_bi, c0_bi)
-            self.assertEqual(eager_out_bi, ep_out_bi)
-            # test with different sequence length
-            ep_out_bi_dynamic = ep_bi.module()(x_, h0_bi, c0_bi)
-            self.assertEqual(ep_out_bi_dynamic, model_bi(x_, h0_bi, c0_bi))
-
-            # Test 3: Multi-layer LSTM
-            class MultiLayerLSTM(torch.nn.Module):
-                def __init__(self, h, num_layers=2):
-                    super().__init__()
-                    self.lstm = torch.nn.LSTM(h, h, num_layers=num_layers)
-
-                def forward(self, x, h0, c0):
-                    out, (_, _) = self.lstm(x, (h0, c0))
-                    return out
-
-            num_layers = 2
-            h0_multi = torch.randn(num_layers, bs, h)
-            c0_multi = torch.randn(num_layers, bs, h)
-            model_multi = MultiLayerLSTM(h, num_layers)
-            eager_out_multi = model_multi(x, h0_multi, c0_multi)
-            dynamic_shapes_multi = {
-                "x": {0: Dim.DYNAMIC},
-                "h0": None,
-                "c0": None,
-            }
-
-            with register_lstm_while_loop_decomposition():
-                ep_multi = export(
-                    model_multi,
-                    (x, h0_multi, c0_multi),
-                    dynamic_shapes=dynamic_shapes_multi,
-                )
-            ep_out_multi = ep_multi.module()(x, h0_multi, c0_multi)
-            self.assertEqual(eager_out_multi, ep_out_multi)
-            ep_out_multi_dynamic = ep_multi.module()(x_, h0_multi, c0_multi)
-            self.assertEqual(ep_out_multi_dynamic, model_multi(x_, h0_multi, c0_multi))
-
-            # Test 4: batch_first=True
-            class BatchFirstLSTM(torch.nn.Module):
-                def __init__(self, h):
-                    super().__init__()
-                    self.lstm = torch.nn.LSTM(h, h, batch_first=True)
-
-                def forward(self, x, h0, c0):
-                    out, (_, _) = self.lstm(x, (h0, c0))
-                    return out
-
-            x_batch_first = torch.randn(bs, seqlen, h)
-            model_batch_first = BatchFirstLSTM(h)
-            eager_out_batch_first = model_batch_first(x_batch_first, h0, c0)
-            dynamic_shapes_batch_first = {
-                "x": {1: Dim.DYNAMIC},  # dynamic dimension is now dim 1
-                "h0": None,
-                "c0": None,
-            }
-
-            with register_lstm_while_loop_decomposition():
-                ep_batch_first = export(
-                    model_batch_first,
-                    (x_batch_first, h0, c0),
-                    dynamic_shapes=dynamic_shapes_batch_first,
-                )
-            ep_out_batch_first = ep_batch_first.module()(x_batch_first, h0, c0)
-            self.assertEqual(eager_out_batch_first, ep_out_batch_first)
-            x_batch_first_dynamic = torch.randn(bs, 64, h)
-            ep_out_batch_first_dynamic = ep_batch_first.module()(
-                x_batch_first_dynamic, h0, c0
+        with register_lstm_while_loop_decomposition():
+            ep_bi = export(
+                model_bi, (x, h0_bi, c0_bi), dynamic_shapes=dynamic_shapes_bi
             )
-            self.assertEqual(
-                ep_out_batch_first_dynamic,
-                model_batch_first(x_batch_first_dynamic, h0, c0),
+        ep_out_bi = ep_bi.module()(x, h0_bi, c0_bi)
+        self.assertEqual(eager_out_bi, ep_out_bi)
+        # test with different sequence length
+        ep_out_bi_dynamic = ep_bi.module()(x_, h0_bi, c0_bi)
+        self.assertEqual(ep_out_bi_dynamic, model_bi(x_, h0_bi, c0_bi))
+
+        # Test 3: Multi-layer LSTM
+        class MultiLayerLSTM(torch.nn.Module):
+            def __init__(self, h, num_layers=2):
+                super().__init__()
+                self.lstm = torch.nn.LSTM(h, h, num_layers=num_layers)
+
+            def forward(self, x, h0, c0):
+                out, (_, _) = self.lstm(x, (h0, c0))
+                return out
+
+        num_layers = 2
+        h0_multi = torch.randn(num_layers, bs, h)
+        c0_multi = torch.randn(num_layers, bs, h)
+        model_multi = MultiLayerLSTM(h, num_layers)
+        eager_out_multi = model_multi(x, h0_multi, c0_multi)
+        dynamic_shapes_multi = {
+            "x": {0: Dim.DYNAMIC},
+            "h0": None,
+            "c0": None,
+        }
+
+        with register_lstm_while_loop_decomposition():
+            ep_multi = export(
+                model_multi,
+                (x, h0_multi, c0_multi),
+                dynamic_shapes=dynamic_shapes_multi,
             )
+        ep_out_multi = ep_multi.module()(x, h0_multi, c0_multi)
+        self.assertEqual(eager_out_multi, ep_out_multi)
+        ep_out_multi_dynamic = ep_multi.module()(x_, h0_multi, c0_multi)
+        self.assertEqual(ep_out_multi_dynamic, model_multi(x_, h0_multi, c0_multi))
 
-            # Test 5: GRU with dynamic sequence length
-            class GRU(torch.nn.Module):
-                def __init__(self, h):
-                    super().__init__()
-                    self.gru = torch.nn.GRU(h, h)
+        # Test 4: batch_first=True
+        class BatchFirstLSTM(torch.nn.Module):
+            def __init__(self, h):
+                super().__init__()
+                self.lstm = torch.nn.LSTM(h, h, batch_first=True)
 
-                def forward(self, x, h0):
-                    out, _ = self.gru(x, h0)
-                    return out
+            def forward(self, x, h0, c0):
+                out, (_, _) = self.lstm(x, (h0, c0))
+                return out
 
-            model_gru = GRU(h)
-            eager_out_gru = model_gru(x, h0)
-            dynamic_shapes_gru = {
-                "x": {0: Dim.DYNAMIC},
-                "h0": None,
-            }
+        x_batch_first = torch.randn(bs, seqlen, h)
+        model_batch_first = BatchFirstLSTM(h)
+        eager_out_batch_first = model_batch_first(x_batch_first, h0, c0)
+        dynamic_shapes_batch_first = {
+            "x": {1: Dim.DYNAMIC},  # dynamic dimension is now dim 1
+            "h0": None,
+            "c0": None,
+        }
 
-            with register_gru_while_loop_decomposition():
-                ep_gru = export(model_gru, (x, h0), dynamic_shapes=dynamic_shapes_gru)
-            ep_out_gru = ep_gru.module()(x, h0)
-            self.assertEqual(eager_out_gru, ep_out_gru)
-            ep_out_gru_dynamic = ep_gru.module()(x_, h0)
-            self.assertEqual(ep_out_gru_dynamic, model_gru(x_, h0))
+        with register_lstm_while_loop_decomposition():
+            ep_batch_first = export(
+                model_batch_first,
+                (x_batch_first, h0, c0),
+                dynamic_shapes=dynamic_shapes_batch_first,
+            )
+        ep_out_batch_first = ep_batch_first.module()(x_batch_first, h0, c0)
+        self.assertEqual(eager_out_batch_first, ep_out_batch_first)
+        x_batch_first_dynamic = torch.randn(bs, 64, h)
+        ep_out_batch_first_dynamic = ep_batch_first.module()(
+            x_batch_first_dynamic, h0, c0
+        )
+        self.assertEqual(
+            ep_out_batch_first_dynamic,
+            model_batch_first(x_batch_first_dynamic, h0, c0),
+        )
 
-            # Test 6: Bidirectional GRU
-            class BiGRU(torch.nn.Module):
-                def __init__(self, h):
-                    super().__init__()
-                    self.gru = torch.nn.GRU(h, h, bidirectional=True)
+        # Test 5: GRU with dynamic sequence length
+        class GRU(torch.nn.Module):
+            def __init__(self, h):
+                super().__init__()
+                self.gru = torch.nn.GRU(h, h)
 
-                def forward(self, x, h0):
-                    out, _ = self.gru(x, h0)
-                    return out
+            def forward(self, x, h0):
+                out, _ = self.gru(x, h0)
+                return out
 
-            model_bigru = BiGRU(h)
-            eager_out_bigru = model_bigru(x, h0_bi)
-            dynamic_shapes_bigru = {
-                "x": {0: Dim.DYNAMIC},
-                "h0": None,
-            }
+        model_gru = GRU(h)
+        eager_out_gru = model_gru(x, h0)
+        dynamic_shapes_gru = {
+            "x": {0: Dim.DYNAMIC},
+            "h0": None,
+        }
 
-            with register_gru_while_loop_decomposition():
-                ep_bigru = export(
-                    model_bigru, (x, h0_bi), dynamic_shapes=dynamic_shapes_bigru
-                )
-            ep_out_bigru = ep_bigru.module()(x, h0_bi)
-            self.assertEqual(eager_out_bigru, ep_out_bigru)
-            ep_out_bigru_dynamic = ep_bigru.module()(x_, h0_bi)
-            self.assertEqual(ep_out_bigru_dynamic, model_bigru(x_, h0_bi))
+        with register_gru_while_loop_decomposition():
+            ep_gru = export(model_gru, (x, h0), dynamic_shapes=dynamic_shapes_gru)
+        ep_out_gru = ep_gru.module()(x, h0)
+        self.assertEqual(eager_out_gru, ep_out_gru)
+        ep_out_gru_dynamic = ep_gru.module()(x_, h0)
+        self.assertEqual(ep_out_gru_dynamic, model_gru(x_, h0))
+
+        # Test 6: Bidirectional GRU
+        class BiGRU(torch.nn.Module):
+            def __init__(self, h):
+                super().__init__()
+                self.gru = torch.nn.GRU(h, h, bidirectional=True)
+
+            def forward(self, x, h0):
+                out, _ = self.gru(x, h0)
+                return out
+
+        model_bigru = BiGRU(h)
+        eager_out_bigru = model_bigru(x, h0_bi)
+        dynamic_shapes_bigru = {
+            "x": {0: Dim.DYNAMIC},
+            "h0": None,
+        }
+
+        with register_gru_while_loop_decomposition():
+            ep_bigru = export(
+                model_bigru, (x, h0_bi), dynamic_shapes=dynamic_shapes_bigru
+            )
+        ep_out_bigru = ep_bigru.module()(x, h0_bi)
+        self.assertEqual(eager_out_bigru, ep_out_bigru)
+        ep_out_bigru_dynamic = ep_bigru.module()(x_, h0_bi)
+        self.assertEqual(ep_out_bigru_dynamic, model_bigru(x_, h0_bi))
 
     def test_dynamic_lstm_with_aliased_flat_weights(self):
         from torch.export._patches import register_lstm_while_loop_decomposition
@@ -2006,21 +2000,20 @@ graph():
                 out, _ = self.lstm(x)
                 return out
 
-        with torch.backends.mkldnn.flags(enabled=False):
-            model = BiLSTM()
-            storages = {
-                getattr(model.lstm, name).untyped_storage().data_ptr()
-                for name in model.lstm._flat_weights_names
-            }
-            self.assertEqual(len(storages), 1)
+        model = BiLSTM()
+        storages = {
+            getattr(model.lstm, name).untyped_storage().data_ptr()
+            for name in model.lstm._flat_weights_names
+        }
+        self.assertEqual(len(storages), 1)
 
-            x = torch.randn(2, 5, 4)
-            dynamic_shapes = {"x": {1: Dim.DYNAMIC}}
-            with register_lstm_while_loop_decomposition():
-                ep = export(model, (x,), dynamic_shapes=dynamic_shapes)
+        x = torch.randn(2, 5, 4)
+        dynamic_shapes = {"x": {1: Dim.DYNAMIC}}
+        with register_lstm_while_loop_decomposition():
+            ep = export(model, (x,), dynamic_shapes=dynamic_shapes)
 
-            x_dynamic = torch.randn(2, 7, 4)
-            self.assertEqual(ep.module()(x_dynamic), model(x_dynamic))
+        x_dynamic = torch.randn(2, 7, 4)
+        self.assertEqual(ep.module()(x_dynamic), model(x_dynamic))
 
     @testing.expectedFailureStrictV2
     def test_no_tensor_computation(self):
@@ -2040,30 +2033,6 @@ graph():
     %y : [num_users=0] = placeholder[target=y]
     return (1,)""",
         )
-
-    def test_inline_script_function(self):
-        @torch.jit._script.script
-        def _forward(x: torch.Tensor):
-            if torch.jit.is_scripting():
-                return x.cos()
-            return x.sin()
-
-        class M(torch.nn.Module):
-            def forward(self, x: torch.Tensor):
-                return _forward(x)
-
-        x = torch.randn(3, 4)
-        ep = torch.export.export(M(), (x,))
-        FileCheck().check_count("torch.ops.aten.sin", 1, exactly=True).run(
-            str(ep.graph)
-        )
-        FileCheck().check_count("torch.ops.aten.cos", 0, exactly=True).run(
-            str(ep.graph)
-        )
-        res = ep.module()(x)
-        # We're inlining the original _forward function
-        # instead of the scripted function, so we get x.sin()
-        self.assertEqual(res, x.sin())
 
     def test_nested_module_fake_tensor_leak(self):
         class Bar(torch.nn.Module):
@@ -2153,31 +2122,6 @@ graph():
                 _ = torch.export.export(
                     MyModel(), (torch.randn(1, 3, 5),), strict=False
                 )
-
-    def test_inline_script_class_method(self):
-        class M(torch.nn.Module):
-            @staticmethod
-            @torch.jit._script.script
-            def _forward(x: torch.Tensor):
-                if torch.jit.is_scripting():
-                    return x.cos()
-                return x.sin()
-
-            def forward(self, x: torch.Tensor):
-                return M._forward(x)
-
-        x = torch.randn(3, 4)
-        ep = torch.export.export(M(), (x,))
-        FileCheck().check_count("torch.ops.aten.sin", 1, exactly=True).run(
-            str(ep.graph)
-        )
-        FileCheck().check_count("torch.ops.aten.cos", 0, exactly=True).run(
-            str(ep.graph)
-        )
-        res = ep.module()(x)
-        # We're inlining the original _forward function
-        # instead of the scripted function, so we get x.sin()
-        self.assertEqual(res, x.sin())
 
     def test_tag_ac_export(self):
         ops_to_save = [torch.ops.aten.addmm.default]
@@ -2287,71 +2231,6 @@ def forward(self, primals, tangents):
     t_9 = torch.ops.aten.t.default(t_8);  t_8 = None
     return pytree.tree_unflatten([addmm_1, t_9, view_1, t_5, view, mm_2], self._out_spec)""",
             )
-
-    def test_inline_script_class_method_recursive(self):
-        f = 0.4
-        i = 2
-        s = "foo"
-
-        @torch.jit._script.script
-        def _inner(x: torch.Tensor, y: torch.Tensor, f: float, i: int, s_len: int):
-            return x * y * f * i * s_len
-
-        class M(torch.nn.Module):
-            @staticmethod
-            @torch.jit._script.script
-            def _forward(x: torch.Tensor, y: torch.Tensor, f: float, i: int, s: str):
-                if torch.jit.is_scripting():
-                    return _inner(x.cos(), y.cos(), f, i, len(s))
-                return _inner(x.sin(), y.sin(), f, i, len(s))
-
-            def forward(self, x: torch.Tensor):
-                return M._forward(x, y=x, f=f, i=i, s=s)
-
-        x = torch.randn(3, 4)
-        ep = torch.export.export(M(), (x,))
-        FileCheck().check_count("torch.ops.aten.sin", 2, exactly=True).run(
-            str(ep.graph)
-        )
-        FileCheck().check_count("torch.ops.aten.cos", 0, exactly=True).run(
-            str(ep.graph)
-        )
-        res = ep.module()(x)
-        # We're inlining the original _forward function
-        # instead of the scripted function, so we get x.sin()
-        self.assertEqual(res, _inner(x.sin(), x.sin(), f, i, len(s)))
-
-    def test_inline_script_method(self):
-        class M(torch.jit.ScriptModule):
-            @torch.jit._script.script_method
-            def _forward(self, x: torch.Tensor):
-                if torch.jit.is_scripting():
-                    return x.cos()
-                return x.sin()
-
-            def forward(self, x):
-                return self._forward(x)
-
-        class Wrapped(torch.nn.Module):
-            def __init__(self, mod):
-                super().__init__()
-                self.mod = mod
-
-            def forward(self, x):
-                return self.mod(x)
-
-        x = torch.randn(3, 4)
-        ep = torch.export.export(Wrapped(M()), (x,))
-        FileCheck().check_count("torch.ops.aten.sin", 1, exactly=True).run(
-            str(ep.graph)
-        )
-        FileCheck().check_count("torch.ops.aten.cos", 0, exactly=True).run(
-            str(ep.graph)
-        )
-        res = ep.module()(x)
-        # We're inlining the original _forward function
-        # instead of the scripted function, so we get x.sin()
-        self.assertEqual(res, x.sin())
 
     @testing.expectedFailureStrictV2
     def test_no_tensor_computation_2(self):
@@ -4991,25 +4870,6 @@ graph():
                     sample_input = _tensor(nz=nz)
                     ep = export(mod, (sample_input,), strict=False)
                     self.assertEqual(ep.module()(sample_input), nz)
-
-    def test_export_script_module(self):
-        class Foo(torch.nn.Module):
-            def forward(self, rv: torch.Tensor, t: torch.Tensor):
-                i = t.item()
-                return rv + i
-
-        foo = Foo()
-        foo_script = torch.jit._script.script(foo)
-        inp = (torch.zeros(3, 4), torch.tensor(7))
-
-        with self.assertRaisesRegex(
-            ValueError, "Exporting a ScriptModule is not supported"
-        ):
-            export(foo_script, inp)
-
-        from torch._export.converter import TS2EPConverter
-
-        TS2EPConverter(foo_script, inp).convert()
 
     def test_dim_auto_and_dim(self):
         # test basic Dims
@@ -8582,7 +8442,7 @@ def forward(self, p_linear_weight, p_linear_bias, b_buffer, x):
     def test_sequential_slicing(self):
         # See https://github.com/pytorch/pytorch/issues/137455
 
-        class TestModule1(torch.nn.Module):
+        class TestModule(torch.nn.Module):
             def __init__(self) -> None:
                 super().__init__()
                 self.seq = torch.nn.Sequential(
@@ -9643,24 +9503,20 @@ def forward(self, p_linear_weight, p_linear_bias, b_buffer, x):
         m = M()
         x = torch.randn(4, 10, 13)
 
-        with torch.backends.mkldnn.flags(enabled=False):
-            ep = export(m, (x,))
-            output_node = next(node for node in ep.graph.nodes if node.op == "output")
-            graph_outputs = output_node.args[0]
+        ep = export(m, (x,))
+        output_node = next(node for node in ep.graph.nodes if node.op == "output")
+        graph_outputs = output_node.args[0]
 
-            self.assertEqual(
-                graph_outputs[0].meta["val"].shape, torch.Size([4, 10, 40])
-            )
-            self.assertEqual(graph_outputs[1].meta["val"].shape, torch.Size([2, 4, 20]))
-            self.assertEqual(graph_outputs[2].meta["val"].shape, torch.Size([2, 4, 20]))
-            eager_outputs = m(x)
-            export_outputs = ep.module()(x)
+        self.assertEqual(
+            graph_outputs[0].meta["val"].shape, torch.Size([4, 10, 40])
+        )
+        self.assertEqual(graph_outputs[1].meta["val"].shape, torch.Size([2, 4, 20]))
+        self.assertEqual(graph_outputs[2].meta["val"].shape, torch.Size([2, 4, 20]))
+        eager_outputs = m(x)
+        export_outputs = ep.module()(x)
         self.assertEqual(eager_outputs, export_outputs)
 
-        with (
-            torch.backends.mkldnn.flags(enabled=False),
-            register_lstm_while_loop_decomposition(),
-        ):
+        with register_lstm_while_loop_decomposition():
             ep = export(m, (x,))
             output_node = next(node for node in ep.graph.nodes if node.op == "output")
             graph_outputs = output_node.args[0]
@@ -9690,7 +9546,7 @@ def forward(self, p_linear_weight, p_linear_bias, b_buffer, x):
         m = M().eval()
         x = torch.randn(6, 2, 24)
 
-        with torch.no_grad(), torch.backends.mkldnn.flags(enabled=False):
+        with torch.no_grad():
             ep = export(m, (x,), dynamic_shapes={"x": {1: Dim("batch")}})
 
         where_node = next(
@@ -9700,7 +9556,7 @@ def forward(self, p_linear_weight, p_linear_bias, b_buffer, x):
         self.assertEqual(len(where_shape), 2)
         self.assertEqual(where_shape[1], 32)
 
-        with torch.no_grad(), torch.backends.mkldnn.flags(enabled=False):
+        with torch.no_grad():
             runtime_output = ep.module()(torch.randn(6, 4, 24))
         self.assertEqual(runtime_output.shape, torch.Size([4, 32]))
 
@@ -16008,35 +15864,21 @@ def forward(self, x, b_t, y):
         export(Foo(), (), strict=False)
 
     def test_compiling_state(self):
-        class TestModule1(torch.nn.Module):
-            def forward(self, x):
-                if torch._dynamo.is_compiling():
-                    return x * 2
-                else:
-                    return x * 3
-
-        class TestModule2(torch.nn.Module):
-            def forward(self, x):
-                if torch._utils.is_compiling():
-                    return x * 2
-                else:
-                    return x * 3
-
-        class TestModule3(torch.nn.Module):
+        class TestModule(torch.nn.Module):
             def forward(self, x):
                 if torch.compiler.is_compiling():
                     return x * 2
                 else:
                     return x * 3
 
-        for m in [TestModule1(), TestModule2(), TestModule3()]:
-            input = torch.randn(5)
-            ep_strict = export(m, (input,), strict=True)
-            ep_non_strict = export(m, (input,), strict=False)
+        m = TestModule()
+        input = torch.randn(5)
+        ep_strict = export(m, (input,), strict=True)
+        ep_non_strict = export(m, (input,), strict=False)
 
-            self.assertTrue(torch.allclose(input * 3, m(input)))
-            self.assertTrue(torch.allclose(input * 2, ep_strict.module()(input)))
-            self.assertTrue(torch.allclose(input * 2, ep_non_strict.module()(input)))
+        self.assertTrue(torch.allclose(input * 3, m(input)))
+        self.assertTrue(torch.allclose(input * 2, ep_strict.module()(input)))
+        self.assertTrue(torch.allclose(input * 2, ep_non_strict.module()(input)))
 
     def test_user_input_and_buffer_mutation(self):
         class MyModule(torch.nn.Module):
@@ -19901,62 +19743,6 @@ class TestExportCustomClass(TorchTestCase):
         super().setUp()
         load_torchbind_test_lib()
 
-    def test_lift_custom_obj(self):
-        # TODO: fix this test once custom class tracing is implemented
-
-        custom_obj = torch.classes._TorchScriptTesting._PickleTester([3, 4])
-
-        class Foo(torch.nn.Module):
-            def forward(self, x):
-                return x + x
-
-        f = Foo()
-
-        inputs = (torch.zeros(4, 4),)
-        ep = export(f, inputs)
-
-        # Replace one of the values with an instance of our custom class
-        for node in ep.graph.nodes:
-            if node.op == "call_function" and node.target == torch.ops.aten.add.Tensor:
-                with ep.graph.inserting_before(node):
-                    setattr(ep.graph_module, "custom_obj", custom_obj)
-                    getattr_node = ep.graph.get_attr("custom_obj")
-                    # Copy over an nn_module_stack as they are required.
-                    getattr_node.meta["nn_module_stack"] = node.meta["nn_module_stack"]
-                    custom_node = ep.graph.call_function(
-                        torch.ops._TorchScriptTesting.take_an_instance.default,
-                        (getattr_node,),
-                    )
-                    custom_node.meta["val"] = torch.ones(4, 4)
-                    # Copy over an nn_module_stack as they are required.
-                    custom_node.meta["nn_module_stack"] = node.meta["nn_module_stack"]
-                    custom_node.meta["torch_fn"] = (
-                        "custom_op",
-                        "torch.ops._TorchScriptTesting.take_an_instance.default",
-                    )
-                    arg0, _ = node.args
-                    node.args = (arg0, custom_node)
-
-        from torch._export.passes.lift_constants_pass import lift_constants_pass
-        from torch._export.serde.serialize import deserialize, serialize
-
-        constants = lift_constants_pass(ep.graph_module, ep.graph_signature, {})
-        for k, v in constants.items():
-            if k in ep.constants:
-                raise AssertionError(f"Key {k} already exists in ep.constants")
-            ep._constants[k] = v
-        serialized_vals = serialize(ep)
-        deserialized_ep = deserialize(serialized_vals)
-
-        for node in deserialized_ep.graph.nodes:
-            if (
-                node.op == "call_function"
-                and node.target
-                == torch.ops._TorchScriptTesting.take_an_instance.default
-            ):
-                arg = node.args[0]
-                self.assertTrue(arg.op == "placeholder")
-
     def test_int_lift_constant(self):
         class M(torch.nn.Module):
             def forward(self, a, x):
@@ -19967,36 +19753,6 @@ class TestExportCustomClass(TorchTestCase):
         )
         inp = (3, torch.randn(4))
         self.assertTrue(torch.allclose(M()(*inp), ep.module()(*inp)))
-
-    def test_export_script_module(self):
-        class Add(torch.nn.Module):
-            def forward(self, x, y):
-                return x + y
-
-        class Mod(torch.nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.add_mod = torch.jit._script.script(Add())._c
-
-            def forward(self, x, y):
-                return self.add_mod.forward(x, y)
-
-        x, y = torch.randn(3, 2), torch.randn(3, 2)
-        mod = Mod()
-        if is_non_strict_test(self._testMethodName):
-            ep = export(mod, (x, y))
-            self.assertEqual(ep.module()(x, y), mod(x, y))
-            FileCheck().check_count("torch.ops.aten.add.Tensor", 1, exactly=True).run(
-                ep.graph_module.code
-            )
-            return
-
-        # TODO: strict mode doesn't work because dynamo add_mod is treated as a
-        # user defined variable. We might need to add a CustomModule variable to support it.
-        with self.assertRaisesRegex(
-            torch._dynamo.exc.Unsupported, "UserDefined with non-function"
-        ):
-            ep = export(mod, (x, y))
 
     def test_preserve_non_cia_op(self):
         class M(torch.nn.Module):

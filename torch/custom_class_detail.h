@@ -2,8 +2,8 @@
 
 #include <ATen/core/boxing/impl/make_boxed_from_unboxed_functor.h>
 #include <ATen/core/function.h>
-#include <c10/util/Metaprogramming.h>
-#include <c10/util/TypeTraits.h>
+#include <torch/headeronly/util/Metaprogramming.h>
+#include <torch/headeronly/util/TypeTraits.h>
 #include <c10/util/irange.h>
 
 #include <functional>
@@ -23,7 +23,7 @@ TORCH_API void record_custom_class(std::string name);
  * Record an instance of a custom class being loaded
  * grab portion of string after final '.' from qualified name
  * as this seemingly aligns with how users name their custom classes
- * example: __torch__.torch.classes.xnnpack.Conv2dOpContext
+ * example: __torch__.torch.classes.my_namespace.MyClass
  */
 #define RECORD_CUSTOM_CLASS(NAME) \
   auto name = std::string(NAME);  \
@@ -102,21 +102,15 @@ struct WrapMethod<R (CurrClass::*)(Args...) const> {
 // Adapter for different callable types
 template <
     typename CurClass,
-    typename Func,
-    std::enable_if_t<
-        std::is_member_function_pointer_v<std::decay_t<Func>>,
-        bool> = false>
-WrapMethod<Func> wrap_func(Func f) {
+    typename Func>
+WrapMethod<Func> wrap_func(Func f) requires (std::is_member_function_pointer_v<std::decay_t<Func>>) {
   return WrapMethod<Func>(std::move(f));
 }
 
 template <
     typename CurClass,
-    typename Func,
-    std::enable_if_t<
-        !std::is_member_function_pointer_v<std::decay_t<Func>>,
-        bool> = false>
-Func wrap_func(Func f) {
+    typename Func>
+Func wrap_func(Func f) requires (!std::is_member_function_pointer_v<std::decay_t<Func>>) {
   return f;
 }
 

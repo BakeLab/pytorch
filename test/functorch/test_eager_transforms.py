@@ -16,7 +16,6 @@ from functools import partial, wraps
 
 # NB: numpy is a testing dependency!
 import numpy as np
-from common_utils import expectedFailureIf
 
 import functorch
 import torch
@@ -41,18 +40,12 @@ from functorch.experimental import functionalize, replace_all_batch_norm_modules
 from torch._C import _ExcludeDispatchKeyGuard, DispatchKey, DispatchKeySet
 from torch._dynamo import allow_in_graph
 from torch._functorch.eager_transforms import _slice_argnums
-from torch._functorch.make_functional import (
-    functional_init,
-    functional_init_with_buffers,
-)
 from torch._functorch.utils import enable_single_level_autograd_function
 from torch._ops import HigherOrderOperator
 from torch._subclasses.fake_tensor import FakeTensorMode
 from torch.func import functional_call, linearize, stack_module_state
 from torch.testing import make_tensor
 from torch.testing._internal.common_cuda import (
-    SM70OrLater,
-    TEST_CUDA,
     tf32_on_and_off,
     with_tf32_off,
 )
@@ -68,7 +61,6 @@ from torch.testing._internal.common_utils import (
     HardwareClassification,
     instantiate_parametrized_tests,
     IS_FBCODE,
-    IS_WINDOWS,
     markDynamoStrictTest,
     parametrize,
     run_tests,
@@ -949,9 +941,10 @@ class TestGradTransformDevice(TestCase):
                 return x
 
         B = 10
-        weights, fn, _ = functional_init(MLPClassifier, (B,), device=device)(32, 2)
+        models = [MLPClassifier(32, 2).to(device) for _ in range(B)]
+        params, _ = stack_module_state(models)
         inputs = torch.randn(B, 7, 2, device=device)
-        vmap(fn)(weights, (inputs,))
+        vmap(lambda p, x: functional_call(models[0], p, (x,)))(params, inputs)
 
     def test_functional_init_with_buffers(self, device):
         class MLPClassifier(nn.Module):
@@ -973,11 +966,12 @@ class TestGradTransformDevice(TestCase):
                 return x
 
         B = 10
-        weights, buffers, fn, _, _ = functional_init_with_buffers(
-            MLPClassifier, [B], device=device
-        )(32, 2)
+        models = [MLPClassifier(32, 2).to(device) for _ in range(B)]
+        params, buffers = stack_module_state(models)
         inputs = torch.randn(B, 7, 2, device=device)
-        vmap(fn)(weights, buffers, (inputs,))
+        vmap(lambda p, b, x: functional_call(models[0], (p, b), (x,)))(
+            params, buffers, inputs
+        )
 
     def test_advanced_indexing(self, device):
         def f(value):
@@ -3648,39 +3642,8 @@ class TestHelpersDevice(TestCase):
 
 
 @markDynamoStrictTest
-class TestComposabilityDevice(TestCase):
-    hw_classification = HardwareClassification.ACCELERATOR
-
-    def test_deprecation_vmap(self, device):
-        # functorch version of the API is deprecated
-        with self.assertWarnsRegex(FutureWarning, "Please use `torch.vmap`"):
-            vmap(torch.sin)
-
-        # the non-functorch version is not deprecated
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            torch.vmap(torch.sin)
-
+class TestComposability(TestCase):
     # Some of these pass, some of these don't
-    @parametrize(
-        "transform",
-        ["grad", "jacrev", "jacfwd", "grad_and_value", "hessian", "functionalize"],
-    )
-    def test_deprecation_transforms(self, device, transform):
-        api = getattr(functorch, transform)
-        new_api = getattr(torch.func, transform)
-
-        # functorch version of the API is deprecated
-        with self.assertWarnsRegex(
-            FutureWarning, f"Please use `torch.func.{transform}`"
-        ):
-            api(torch.sin)
-
-        # the non-functorch version is not deprecated
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            new_api(torch.sin)
-
     def test_grad_grad(self, device):
         x = torch.randn([], device=device)
         y = grad(grad(torch.sin))(x)
@@ -3797,7 +3760,6 @@ class TestComposabilityDevice(TestCase):
         self.assertEqual(fx_f(new_cotangent, True, True), vjp_fn(new_cotangent))
 
     # FIXME: test fails in Windows
-    @unittest.skipIf(IS_WINDOWS, "fails in Windows; needs investigation")
     @unittest.skipIf(IS_FBCODE, "can't subprocess in fbcode")
     # it is redundant to run this test twice on a machine that has GPUs
     @onlyCPU
@@ -5541,10 +5503,6 @@ def traceable(f):
 @markDynamoStrictTest
 class TestCompileTransformsDevice(TestCase):
     # torch.compile is not supported on Windows CUDA.
-    # Triton only supports GPU with SM70 or later.
-    hw_classification = HardwareClassification.ACCELERATOR
-
-    @expectedFailureIf((IS_WINDOWS and TEST_CUDA) or (TEST_CUDA and not SM70OrLater))
     @unittest.skipIf(
         TEST_CUDA_MEM_LEAK_CHECK,
         "Leaking memory, see https://github.com/pytorch/pytorch/pull/150059 for example",
@@ -5845,12 +5803,6 @@ instantiate_device_type_tests(
 )
 instantiate_device_type_tests(
     TestHessianDevice,
-    globals(),
-    only_for=only_for,
-    allow_xpu=True,
-)
-instantiate_device_type_tests(
-    TestComposabilityDevice,
     globals(),
     only_for=only_for,
     allow_xpu=True,

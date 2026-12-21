@@ -1,5 +1,6 @@
 #pragma once
 #include <c10/util/Exception.h>
+#include <algorithm>
 #include <optional>
 
 #include <algorithm>
@@ -11,7 +12,6 @@
 
 namespace torch::jit {
 
-class SourceRangeUnpickler;
 struct SourceRange;
 
 // A stringlike class backed by a vector of string_view
@@ -333,24 +333,20 @@ struct TORCH_API Source {
       std::string_view text_view,
       std::optional<std::string> filename = std::nullopt,
       size_t starting_line_no = 0,
-      std::shared_ptr<SourceRangeUnpickler> gen_ranges = nullptr,
       CopiesString copies_str = COPIES_STRING)
       : text_view_(create_text_view(copies_str, text_view)),
         filename_(std::move(filename)),
-        starting_line_no_(starting_line_no),
-        gen_ranges_(std::move(gen_ranges)) {
+        starting_line_no_(starting_line_no) {
     calc_line_start_offsets();
   }
 
   explicit Source(
       StringCordView str,
       std::optional<std::string> filename = std::nullopt,
-      size_t starting_line_no = 0,
-      std::shared_ptr<SourceRangeUnpickler> gen_ranges = nullptr)
+      size_t starting_line_no = 0)
       : text_view_(std::move(str)),
         filename_(std::move(filename)),
-        starting_line_no_(starting_line_no),
-        gen_ranges_(std::move(gen_ranges)) {
+        starting_line_no_(starting_line_no) {
     calc_line_start_offsets();
   }
   // Given a line number (within source_), return the byte offset of the
@@ -366,8 +362,8 @@ struct TORCH_API Source {
 
   // Calculate the line (within the code segment) on which `offset` resides.
   size_t lineno_for_offset(size_t offset) const {
-    auto iter = std::upper_bound(
-        line_starting_offsets_.begin(), line_starting_offsets_.end(), offset);
+    auto iter = std::ranges::upper_bound(
+        line_starting_offsets_, offset);
     return iter - line_starting_offsets_.begin() - 1;
   }
 
@@ -408,9 +404,6 @@ struct TORCH_API Source {
     return starting_line_no_;
   }
 
-  std::optional<SourceRange> findSourceRangeThatGenerated(
-      const SourceRange& range);
-
   ~Source() = default;
 
  private:
@@ -443,8 +436,6 @@ struct TORCH_API Source {
   // Starting offsets for lines into the source. e.g. line 0 starts at
   // line_starting_offsets_[0], etc.
   std::vector<size_t> line_starting_offsets_;
-
-  std::shared_ptr<SourceRangeUnpickler> gen_ranges_;
 };
 
 // A SourceRange is a reference to subset of a Source, specified by `start` and
@@ -527,13 +518,6 @@ struct TORCH_API SourceRange {
     return !(*this == rhs);
   }
 
-  std::optional<SourceRange> findSourceRangeThatGenerated() const {
-    if (!source_view_) {
-      return std::nullopt;
-    }
-    return source_view_->findSourceRangeThatGenerated(*this);
-  }
-
  protected:
   std::shared_ptr<Source> source_view_;
 
@@ -558,36 +542,15 @@ struct OwnedSourceRange : public SourceRange {
   }
 };
 
-struct TORCH_API SourceRangeHasher {
- public:
-  size_t operator()(const torch::jit::SourceRange& key) const;
-};
-
 struct StackEntry {
   std::string filename;
   SourceRange range;
 };
 
-TORCH_API void format_stack_trace(
-    std::ostream& out,
-    const std::vector<StackEntry>& entries);
-
 inline std::ostream& operator<<(std::ostream& out, const SourceRange& range) {
   range.highlight(out);
   return out;
 }
-
-// A pair of (byte offset, SourceRange) describing a specific segment
-// of the output stream
-struct TaggedRange {
-  TaggedRange(size_t bytes, SourceRange range)
-      : bytes(bytes), range(std::move(range)) {}
-  size_t bytes;
-  SourceRange range;
-};
-using SourceRangeRecords = std::vector<TaggedRange>;
-using SourceRangeTagMap =
-    std::unordered_map<SourceRange, int64_t, SourceRangeHasher>;
 
 } // namespace torch::jit
 

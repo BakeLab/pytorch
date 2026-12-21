@@ -3,7 +3,6 @@ import dataclasses
 import functools
 import os
 import platform
-import re
 import subprocess
 import sys
 import warnings
@@ -13,9 +12,6 @@ from typing import Any
 import torch
 from torch._inductor import config
 from torch._inductor.utils import python_subprocess_env
-
-
-_IS_WINDOWS = sys.platform == "win32"
 
 
 def _get_isa_dry_compile_fingerprint(isa_flags: str) -> str:
@@ -34,7 +30,7 @@ def _get_isa_dry_compile_fingerprint(isa_flags: str) -> str:
 
 
 class VecISA:
-    """Describes a CPU SIMD ISA (AVX2, AVX512, NEON, SVE, VSX, ZVECTOR) for
+    """Describes a CPU SIMD ISA (AVX2, AVX512, NEON) for
     inductor's CPU vectorization.
 
     Carries the bit width, ``CPU_CAPABILITY_*`` build macros, compiler arch
@@ -67,7 +63,7 @@ class VecISA:
     # In fbcode however, we are using the same compiler for pytorch and for inductor codegen,
     # making the runtime check unnecessary.
     _avx_code = """
-#if defined(CPU_CAPABILITY_AVX512) || defined(CPU_CAPABILITY_AVX2) || defined(CPU_CAPABILITY_ZVECTOR) || defined(CPU_CAPABILITY_NEON) || defined(CPU_CAPABILITY_VSX) || defined(CPU_CAPABILITY_SVE)
+#if defined(CPU_CAPABILITY_AVX512) || defined(CPU_CAPABILITY_AVX2) || defined(CPU_CAPABILITY_NEON)
 #include <ATen/cpu/vec/functional.h>
 #include <ATen/cpu/vec/vec.h>
 #endif
@@ -92,8 +88,6 @@ extern "C" void __avx_chk_kernel() {
     # wheels preload ROCm libs from separate rocm-sdk packages with no rpath.
     # So a cold dlopen can fail even though the ISA is fine; retry after
     # importing torch before giving up (#189194).
-    # TODO: extend the no-import path to Windows once its CI build is green
-    # enough to validate it.
     _avx_py_load = """
 import sys
 if sys.platform != "linux":
@@ -132,8 +126,8 @@ except OSError:
         ``import torch`` to bring them into its address space. Prepend rather
         than append so a successful probe is guaranteed to bind against the
         torch we are currently running, not an older install on the user's
-        loader path. macOS and Windows do not use this fast path; they
-        ``import torch`` in the child instead (see ``_avx_py_load``).
+        loader path. macOS does not use this fast path and imports torch in the
+        child instead (see ``_avx_py_load``).
         """
         lib_dir = os.path.join(os.path.dirname(torch.__file__), "lib")
         env = python_subprocess_env()
@@ -236,9 +230,6 @@ except OSError:
         if vec_isa_ok is not None:
             return vec_isa_ok
 
-        if config.is_fbcode():
-            return True
-
         return self.check_build(VecISA._avx_code)
 
 
@@ -250,62 +241,7 @@ class VecNEON(VecISA):
     _dtype_nelements = {torch.float: 4, torch.bfloat16: 8, torch.float16: 8}
 
     def __str__(self) -> str:
-        if config.is_fbcode():
-            return "neon"
         return "asimd"  # detects the presence of advanced SIMD on armv8-a kernels
-
-    __hash__: Callable[[VecISA], Any] = VecISA.__hash__  # type: ignore[assignment]
-
-
-@dataclasses.dataclass
-class VecSVE(VecISA):
-    _bit_width: int = 256
-    _armv9a_supported: bool | None = dataclasses.field(
-        default=None, init=False, compare=False
-    )
-
-    def __post_init__(self) -> None:
-        if self._bit_width not in (128, 256):
-            raise AssertionError(f"unsupported SVE bit width: {self._bit_width}")
-        nelements = self._bit_width // 32
-        self._macro = [
-            "CPU_CAPABILITY_SVE",
-            f"CPU_CAPABILITY_SVE{self._bit_width}",
-            "AT_BUILD_ARM_VEC256_WITH_SLEEF",
-            "__ARM_FEATURE_BF16",
-        ]
-        self._arch_flags = (
-            f"-march=armv8-a+sve+bf16 -msve-vector-bits={self._bit_width}"
-        )
-        self._armv9a_arch_flags = (
-            "-march=armv9-a+sve2+fp16fml+sha3+bf16+i8mm "
-            f"-msve-vector-bits={self._bit_width}"
-        )
-        self._dtype_nelements = {
-            torch.float: nelements,
-            torch.bfloat16: nelements * 2,
-            torch.float16: nelements * 2,
-        }
-
-    def __str__(self) -> str:
-        if config.is_fbcode():
-            return "neon"
-        return "asimd"
-
-    def _has_armv9a(self) -> bool:
-        if self._armv9a_supported is None:
-            try:
-                self._armv9a_supported = bool(
-                    torch.cpu.get_capabilities().get("sve2", False)
-                )
-            except Exception:
-                self._armv9a_supported = False
-        return self._armv9a_supported
-
-    def build_arch_flags(self) -> str:
-        if self._has_armv9a():
-            return self._armv9a_arch_flags
-        return self._arch_flags
 
     __hash__: Callable[[VecISA], Any] = VecISA.__hash__  # type: ignore[assignment]
 
@@ -314,11 +250,9 @@ class VecSVE(VecISA):
 class VecAVX512(VecISA):
     _bit_width = 512
     _macro = ["CPU_CAPABILITY_AVX512"]
-    _arch_flags = (
-        "-mavx512f -mavx512dq -mavx512vl -mavx512bw -mfma"
-        if not _IS_WINDOWS
-        else "/arch:AVX512"
-    )  # TODO: use cflags
+    # -mf16c because gcc does not imply F16C from -mavx512f, and without it the
+    # half conversions in these kernels take the software path.
+    _arch_flags = "-mavx512f -mavx512dq -mavx512vl -mavx512bw -mfma -mf16c"
     _dtype_nelements = {torch.float: 16, torch.bfloat16: 32, torch.float16: 32}
     _is_avx512_bf16_supported = False
 
@@ -340,10 +274,8 @@ extern "C" __m512bh __avx512_bf16_chk_kernel(__m512 a, __m512 b) {
     # pyrefly: ignore [bad-override]
     def __bool__(self) -> bool:
         if super().__bool__():
-            if config.is_fbcode():
-                return False
             # check avx512_bf16
-            if torch.cpu._is_avx512_bf16_supported() and not _IS_WINDOWS:
+            if torch.cpu._is_avx512_bf16_supported():
                 # save _arch_flags
                 base_flags = self._arch_flags
                 # temporarily change _arch_flags for avx512_bf16 check_build
@@ -369,8 +301,7 @@ extern "C" __m512bh __avx512_bf16_chk_kernel(__m512 a, __m512 b) {
 
 @dataclasses.dataclass
 class VecAVX512VNNI(VecAVX512):
-    _bit_width = 512
-    _arch_flags = VecAVX512._arch_flags + " -mavx512vnni -mavx512vl"
+    _arch_flags = VecAVX512._arch_flags + " -mavx512vnni"
     _dtype_nelements = {
         torch.float: 16,
         torch.bfloat16: 32,
@@ -400,12 +331,8 @@ extern "C" __m512i __avx512_vnni_chk_kernel_2(__m512i src, __m512i a, __m512i b)
     @functools.cache  # noqa: B019
     def __bool__(self) -> bool:
         if super().__bool__():
-            if config.is_fbcode():
-                return False
-            if (
-                torch.cpu._is_vnni_supported()
-                and not _IS_WINDOWS
-                and self.check_build(self._avx512_vnni_code)
+            if torch.cpu._is_vnni_supported() and self.check_build(
+                self._avx512_vnni_code
             ):
                 return True
         return False
@@ -452,8 +379,6 @@ extern "C" void __amx_chk_kernel() {
     @functools.cache  # noqa: B019
     def __bool__(self) -> bool:
         if super().__bool__():
-            if config.is_fbcode():
-                return False
             if self.check_build(VecAMX._amx_code) and torch.cpu._init_amx():
                 # check amx-fp16 as well when check amx
                 if torch.cpu._is_amx_fp16_supported():
@@ -488,9 +413,12 @@ extern "C" void __amx_chk_kernel() {
 class VecAVX2(VecISA):
     _bit_width = 256
     _macro = ["CPU_CAPABILITY_AVX2"]
-    _arch_flags = (
-        "-mavx2 -mfma -mf16c" if not _IS_WINDOWS else "/arch:AVX2"
-    )  # TODO: use cflags
+    # These must stay -m<feature> flags, not -march=<baseline>. They ride in
+    # passthrough_args, which get_command_line() places after cflags, and cflags
+    # already carry the -march=native that _get_cpu_arch_cflags() emits by
+    # default; -march is last-one-wins, so a baseline here would silently
+    # downgrade every generated kernel from the host uarch to that baseline.
+    _arch_flags = "-mavx2 -mfma -mf16c"
     _dtype_nelements = {torch.float: 8, torch.bfloat16: 16, torch.float16: 16}
 
     def __str__(self) -> str:
@@ -499,39 +427,9 @@ class VecAVX2(VecISA):
     __hash__: Callable[[VecISA], Any] = VecISA.__hash__  # type: ignore[assignment]
 
 
-@dataclasses.dataclass
-class VecZVECTOR(VecISA):
-    _bit_width = 128
-    _macro = [
-        "CPU_CAPABILITY_ZVECTOR",
-        "CPU_CAPABILITY=ZVECTOR",
-        "HAVE_ZVECTOR_CPU_DEFINITION",
-    ]
-    _arch_flags = "-mvx -mzvector"
-    _dtype_nelements = {torch.float: 4, torch.bfloat16: 8, torch.float16: 8}
-
-    def __str__(self) -> str:
-        return "zvector"
-
-    __hash__: Callable[[VecISA], Any] = VecISA.__hash__  # type: ignore[assignment]
-
-
-@dataclasses.dataclass
-class VecVSX(VecISA):
-    _bit_width = 256  # VSX simd supports 128 bit_width, but aten is emulating it as 256
-    _macro = ["CPU_CAPABILITY_VSX"]
-    _arch_flags = "-mvsx"
-    _dtype_nelements = {torch.float: 8, torch.bfloat16: 16, torch.float16: 16}
-
-    def __str__(self) -> str:
-        return "vsx"
-
-    __hash__: Callable[[VecISA], Any] = VecISA.__hash__  # type: ignore[assignment]
-
-
 class InvalidVecISA(VecISA):
     _bit_width = 0
-    _macro = [""]
+    _macro = []
     _arch_flags = ""
     _dtype_nelements = {}
 
@@ -540,8 +438,6 @@ class InvalidVecISA(VecISA):
 
     def __bool__(self) -> bool:  # type: ignore[override]
         return False
-
-    __hash__: Callable[[VecISA], Any] = VecISA.__hash__  # type: ignore[assignment]
 
 
 def x86_isa_checker() -> list[str]:
@@ -553,19 +449,13 @@ def x86_isa_checker() -> list[str]:
         if isa_supported:
             dest.append(isa_name)
 
-    Arch = platform.machine()
-    """
-    Arch value is x86_64 on Linux, and the value is AMD64 on Windows.
-    """
-    if Arch != "x86_64" and Arch != "AMD64":
+    if platform.machine() != "x86_64":
         return supported_isa
 
-    avx2 = torch.cpu._is_avx2_supported()
     avx512 = torch.cpu._is_avx512_supported()
     avx512_vnni = avx512 and torch.cpu._is_vnni_supported()
     amx_tile = torch.cpu._is_amx_tile_supported()
 
-    _check_and_append_supported_isa(supported_isa, avx2, "avx2")
     _check_and_append_supported_isa(supported_isa, avx512, "avx512")
     _check_and_append_supported_isa(supported_isa, avx512_vnni, "avx512_vnni")
     _check_and_append_supported_isa(supported_isa, amx_tile, "amx_tile")
@@ -580,32 +470,20 @@ supported_vec_isa_list = [
     VecAVX512(),
     VecAVX2(),
     VecNEON(),
-    VecSVE(256),
 ]
 
 
 def get_isa_from_cpu_capability(
-    capability: str | None,
-    vec_isa_list: list[VecISA],
-    invalid_vec_isa: InvalidVecISA,
-):
+    capability: str | None, vec_isa_list: list[VecISA]
+) -> VecISA:
     # AMX setting is not supported in eager
     # VecAMX will be prioritized for selection when setting ATEN_CPU_CAPABILITY to avx512
     # TODO add sve256 support
-    capability_to_isa_str = {
-        "default": "INVALID_VEC_ISA",
-        "zvector": "zvector",
-        "vsx": "vsx",
-        "avx2": "avx2",
-        "avx512": "avx512",
-    }
-    if capability in capability_to_isa_str:
-        # pyrefly: ignore [bad-index, index-error]
-        isa_str = capability_to_isa_str[capability]
-        if isa_str == "INVALID_VEC_ISA":
-            return invalid_vec_isa
+    if capability == "default":
+        return invalid_vec_isa
+    if capability in ("avx2", "avx512"):
         for vec_isa in vec_isa_list:
-            if isa_str in str(vec_isa):
+            if capability in str(vec_isa):
                 return vec_isa
 
     if capability:
@@ -623,53 +501,26 @@ def valid_vec_isa_list() -> list[VecISA]:
     if sys.platform == "darwin" and platform.processor() == "arm":
         isa_list.append(VecNEON())
 
-    if sys.platform not in ["linux", "win32"]:
+    if sys.platform != "linux":
         return isa_list
 
-    arch = platform.machine()
-    if arch == "s390x":
-        with open("/proc/cpuinfo") as _cpu_info:
-            while True:
-                line = _cpu_info.readline()
-                if not line:
-                    break
-                # process line
-                featuresmatch = re.match(r"^features\s*:\s*(.*)$", line)
-                if featuresmatch:
-                    for group in featuresmatch.groups():
-                        if re.search(r"[\^ ]+vxe[\$ ]+", group):
-                            isa_list.append(VecZVECTOR())
-                            break
-    elif arch == "ppc64le":
-        isa_list.append(VecVSX())
-    elif arch == "aarch64":
-        caps = torch.cpu.get_capabilities()
-        if (caps.get("sve2", False) or caps.get("sve", False)) and caps.get(
-            "bf16", False
-        ):
-            isa = VecSVE(128 if caps.get("sve_max_length") == 128 else 256)
-            if isa:
-                isa_list.append(isa)
-        else:
-            isa_list.append(VecNEON())
-
-    elif arch in ["x86_64", "AMD64"]:
-        """
-        arch value is x86_64 on Linux, and the value is AMD64 on Windows.
-        """
+    if platform.machine() == "x86_64":
+        # The x86 build baseline is x86-64-v3, so a machine that can run this
+        # build always has AVX2; only the tiers above it are worth probing.
         _cpu_supported_x86_isa = x86_isa_checker()
         isa_list.extend(
             isa
             for isa in supported_vec_isa_list
-            if all(flag in _cpu_supported_x86_isa for flag in str(isa).split()) and isa
+            if str(isa) != "avx2"
+            and all(flag in _cpu_supported_x86_isa for flag in str(isa).split())
+            and isa
         )
+        isa_list.append(VecAVX2())
 
     return isa_list
 
 
 def pick_vec_isa() -> VecISA:
-    if config.is_fbcode() and (platform.machine() in ["x86_64", "AMD64"]):
-        return VecAVX2()
 
     _valid_vec_isa_list: list[VecISA] = valid_vec_isa_list()
     if not _valid_vec_isa_list:
@@ -679,7 +530,7 @@ def pick_vec_isa() -> VecISA:
     # to control CPU vec ISA
     if config.cpp.simdlen is None:
         return get_isa_from_cpu_capability(
-            os.getenv("ATEN_CPU_CAPABILITY"), _valid_vec_isa_list, invalid_vec_isa
+            os.getenv("ATEN_CPU_CAPABILITY"), _valid_vec_isa_list
         )
 
     for isa in _valid_vec_isa_list:

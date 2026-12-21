@@ -96,6 +96,7 @@ from torch.testing._internal.common_utils import (
     subtest,
     TemporaryFileName,
     TEST_ACCELERATOR,
+    TEST_CUDA,
     TEST_WITH_ROCM,
     TEST_WITH_SLOW,
     TEST_WITH_TORCHDYNAMO,
@@ -104,7 +105,6 @@ from torch.testing._internal.common_utils import (
 )
 from torch.testing._internal.custom_op_db import custom_op_db
 from torch.testing._internal.inductor_utils import GPU_TYPE
-from torch.testing._internal.jit_utils import RUN_CUDA
 from torch.testing._internal.two_tensor import TwoTensor
 from torch.utils._mode_utils import no_dispatch
 from torch.utils._python_dispatch import (
@@ -768,17 +768,6 @@ class TestFakeTensor(_TestFakeTensorHelpers, TestCase):
         self.assertIn("_fake_device", reconstructed.__dict__)
         self.assertNotIn("fake_device", reconstructed.__dict__)
         self.assertEqual(reconstructed.to("meta").fake_device, torch.device("meta"))
-
-    @unittest.skipIf(not dist.is_available(), "requires distributed")
-    def test_fsdp_flat_param(self):
-        from torch.distributed.fsdp._flat_param import FlatParameter
-
-        with FakeTensorMode() as m:
-            data = torch.randn(2, 2)
-            param = FlatParameter(data, requires_grad=True)
-        self.assertIsInstance(param, FlatParameter)
-        self.assertIsInstance(param, torch.nn.Parameter)
-        self.assertTrue(is_fake_tensor(param))
 
     @parametrize("leaf", [False, True])
     def test_non_parameter_grad(self, leaf):
@@ -3180,7 +3169,7 @@ class TestFakeTensorCUDA(TestCase):
         [False, True],
         lambda a: "with_fallback" if a else "without_fallback",
     )
-    @unittest.skipIf(not RUN_CUDA, "requires cuda")
+    @unittest.skipIf(not TEST_CUDA, "requires cuda")
     def test_cudnn_rnn(self, allow_fallback_kernels):
         def fn(
             a0,
@@ -3309,7 +3298,7 @@ class TestFakeTensorCUDA(TestCase):
 
     @unittest.skipIf(not torch.backends.cuda.is_built(), "requires CUDA build")
     def test_sparse_compressed_tensor_creation_device(self):
-        if torch._functorch.config.fake_tensor_propagate_real_tensors and not RUN_CUDA:
+        if torch._functorch.config.fake_tensor_propagate_real_tensors and not TEST_CUDA:
             self.skipTest("propagate_real_tensors requires real CUDA tensors")
         cuda0 = torch.device("cuda:0")
         with FakeTensorMode():

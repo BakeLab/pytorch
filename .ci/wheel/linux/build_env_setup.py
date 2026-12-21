@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """GPU/toolchain environment setup (runs once before any wheel is built).
 
-The manywheel builder image (.ci/docker/manywheel/Dockerfile_2_28) is
-expected to ship the heavy build dependencies (CUDA, cuDNN, NCCL, MAGMA,
-cuSPARSELt, MKL, plus the standard OS package set). This script:
+The selected CI builder image is expected to ship the heavy build dependencies
+(CUDA, cuDNN, NCCL, MAGMA, cuSPARSELt, MKL, plus the standard OS package set).
+The internal Arch wheel job prepares those dependencies with pacman before
+calling this script. This script:
 
   * Installs the two packages historically added at wheel-build time
     (zip, openssl) to match the legacy build_common.sh contract.
   * Falls back to running install_cuda.sh / install_magma.sh /
-    install_mkl.sh if CUDA, MAGMA, or MKL is missing, so the script
-    remains usable on a lean manylinux base.
+    install_mkl.sh if CUDA, MAGMA, or MKL is missing.
   * Wires the symlinks/env to target the requested CUDA version.
 
 Build-flag exports (USE_CUDA, USE_MAGMA, ...) are written to the file
@@ -53,7 +53,6 @@ CUDA_BUILD_ENV_STATIC: dict[str, str] = {
     "USE_STATIC_CUDNN": "0",
     "USE_STATIC_NCCL": "0",
     "ATEN_STATIC_CUDA": "0",
-    "USE_CUDA_STATIC_LINK": "0",
     "USE_CUPTI_SO": "1",
     "USE_SYSTEM_NCCL": "1",
     "NCCL_INCLUDE_DIR": "/usr/local/cuda/include/",
@@ -73,25 +72,16 @@ CUDA_BUILD_ENV_DEFAULTS: dict[str, str] = {
 # validate_runtime_release_table_consistency() in
 # .github/scripts/generate_binary_build_matrix.py.
 TORCH_CUDA_ARCH_LIST_TABLE: dict[str, dict[str, set[int]]] = {
-    "12.6": {
-        "x86_64": {50, 60, 70, 75, 80, 86, 90},
-        "aarch64": {80, 90},
-    },
-    "13.0": {
-        "x86_64": {75, 80, 86, 90, 100, 120},
-        "aarch64": {80, 90, 100, 110, 120},
-    },
-    "13.2": {
-        "x86_64": {75, 80, 86, 90, 100, 120},
+    "13.3": {
+        "x86_64": {120},
         "aarch64": {80, 90, 100, 110, 120},
     },
     "13.4": {
-        "x86_64": {75, 80, 86, 90, 100, 120},
+        "x86_64": {120},
         "aarch64": {80, 90, 100, 110, 120},
     },
     "13.5": {
-        "x86_64": {75, 80, 86, 90, 100, 120},
-        "aarch64": {80, 90, 100, 110, 120},
+        "x86_64": {120},
     },
 }
 
@@ -122,8 +112,8 @@ def _ptx_arches() -> set[int]:
 def torch_cuda_arch_list(cuda_version: str, arch: str) -> str:
     """Format TORCH_CUDA_ARCH_LIST for the wheel build (";"-separated).
 
-    Returns e.g. "8.0;9.0;10.0;11.0;12.0+PTX" for cuda 13.x aarch64 on
-    nightly builds; release/RC builds omit the +PTX suffix (see _ptx_arches()).
+    Returns "12.0+PTX" for CUDA 13.x nightly builds; release/RC builds
+    return "12.0" (see _ptx_arches()).
 
     CUDA 13.x dropped sm_50/60/70, so we must NOT leave this empty --
     CMake's defaults still include compute_50 which nvcc 13 rejects with
@@ -142,7 +132,8 @@ def torch_cuda_arch_list(cuda_version: str, arch: str) -> str:
 
 
 def cuda_build_env(cuda_version: str, arch: str) -> dict[str, str]:
-    nvcc_flags = "-Xfatbin -compress-all --threads 2"
+    threads = 1 if os.environ.get("MAX_JOBS") == "1" else 2
+    nvcc_flags = f"-Xfatbin -compress-all --threads {threads}"
     if cuda_version.startswith("13."):
         nvcc_flags += " -compress-mode=size"
     env = {
@@ -163,14 +154,22 @@ CPU_BUILD_ENV: dict[str, str] = {
     "USE_CUDA": "0",
 }
 
-# XPU builds source the oneAPI environment and enable SYCL/MKL/XCCL.
+# XPU builds source the required oneAPI components and enable SYCL/MKL/XCCL.
 XPU_BUILD_ENV: dict[str, str] = {
+    "TH_BINARY_BUILD": "1",
+    "BUILD_TEST": "0",
     "USE_CUDA": "0",
+    "USE_ROCM": "0",
+    "USE_NCCL": "0",
+    "USE_KINETO": "1",
     "USE_STATIC_MKL": "1",
     "USE_ONEMKL": "1",
     "USE_XCCL": "1",
-    "USE_MPI": "0",
+    "USE_C10D_XCCL": "1",
     "INSTALL_TEST": "0",
+    "CFLAGS": "-march=x86-64-v3",
+    "CXXFLAGS": "-march=x86-64-v3",
+    "CMAKE_ARGS": "-DTORCH_X86_BASELINE=x86-64-v3",
 }
 
 # ROCm builds use static linking and skip debug info; mirror the original
@@ -180,7 +179,6 @@ ROCM_BUILD_ENV_STATIC: dict[str, str] = {
     "USE_STATIC_CUDNN": "1",
     "USE_STATIC_NCCL": "1",
     "ATEN_STATIC_CUDA": "1",
-    "USE_CUDA_STATIC_LINK": "1",
     "INSTALL_TEST": "0",
     "FORCE_RPATH": "--force-rpath",
 }
@@ -223,7 +221,6 @@ def discover_rocm_home() -> str:
 PLATFORM_TAGS: dict[str, str] = {
     "x86_64": "manylinux_2_28_x86_64",
     "aarch64": "manylinux_2_28_aarch64",
-    "riscv64": "manylinux_2_39_riscv64",
 }
 
 
@@ -406,7 +403,6 @@ def source_oneapi_env() -> dict[str, str]:
         "/opt/intel/oneapi/pti/latest/env/vars.sh",
         "/opt/intel/oneapi/umf/latest/env/vars.sh",
         "/opt/intel/oneapi/ccl/latest/env/vars.sh",
-        "/opt/intel/oneapi/mpi/latest/env/vars.sh",
     ]
     existing = [s for s in scripts if Path(s).is_file()]
     if not existing:

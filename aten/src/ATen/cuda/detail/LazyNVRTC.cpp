@@ -8,73 +8,28 @@
 namespace at::cuda::detail {
 namespace _stubs {
 
-at::DynamicLibrary& getCUDALibrary() {
-#if defined(_WIN32)
-  static at::DynamicLibrary lib("nvcuda.dll");
-#else
+static at::DynamicLibrary& getCUDALibrary() {
   static at::DynamicLibrary lib("libcuda.so.1");
-#endif
   return lib;
 }
 
 static std::string getLibVersion() {
-  // [NVRTC versioning]
-  // Quote of https://docs.nvidia.com/cuda/nvrtc/index.html Section 8.1. NVRTC library versioning
-  //
-  // In the following, MAJOR and MINOR denote the major and minor versions of the CUDA Toolkit.
-  // e.g. for CUDA 11.2, MAJOR is "11" and MINOR is "2".
-  //
-  // Linux:
-  //   - In CUDA toolkits prior to CUDA 11.3, the soname was set to "MAJOR.MINOR".
-  //   - In CUDA 11.3 and later 11.x toolkits, the soname field is set to "11.2".
-  //   - In CUDA toolkits with major version > 11 (e.g. CUDA 12.x), the soname field is set to "MAJOR".
-  //
-  // Windows:
-  //   - In CUDA toolkits prior to cuda 11.3, the DLL name was of the form "nvrtc64_XY_0.dll", where X = MAJOR, Y = MINOR.
-  //   - In CUDA 11.3 and later 11.x toolkits, the DLL name is "nvrtc64_112_0.dll".
-  //   - In CUDA toolkits with major version > 11 (e.g. CUDA 12.x), the DLL name is of the form "nvrtc64_X0_0.dll" where X = MAJOR.
-  //
-  // Consider a CUDA toolkit with major version > 11. The NVRTC library in this CUDA toolkit will have the same soname (Linux)
-  // or DLL name (Windows) as an NVRTC library in a previous minor version of the same CUDA toolkit. Similarly, the NVRTC
-  // library in CUDA 11.3 and later 11.x releases will have the same soname (Linux) or DLL name (Windows) as the NVRTC library in CUDA 11.2.
-  constexpr auto major = CUDA_VERSION / 1000;
-  constexpr auto minor = ( CUDA_VERSION / 10 ) % 10;
-#if defined(_WIN32)
-  if (major < 11 || (major == 11 && minor < 3)) {
-    return std::to_string(major) + std::to_string(minor);
-  } else if (major == 11) {
-    return "112";
-  } else {
-    return std::to_string(major) + "0";
-  }
-#else
-  if (major < 11 || (major == 11 && minor < 3)) {
-    return std::to_string(major) + "." + std::to_string(minor);
-  } else if (major == 11) {
-    return "11.2";
-  } else {
-    return std::to_string(major);
-  }
-#endif
+  return std::to_string(CUDA_VERSION / 1000);
 }
 
 static std::string getLibName() {
-#if defined(_WIN32)
-  return std::string("nvrtc64_") + getLibVersion() + "_0.dll";
-#else
   return std::string("libnvrtc.so.") + getLibVersion();
-#endif
 }
 
 static std::string getAltLibName() {
-#if !defined(_WIN32) && defined(NVRTC_SHORTHASH)
+#ifdef NVRTC_SHORTHASH
   return std::string("libnvrtc-") + C10_STRINGIZE(NVRTC_SHORTHASH) + ".so." + getLibVersion();
 #else
   return {};
 #endif
 }
 
-at::DynamicLibrary& getNVRTCLibrary() {
+static at::DynamicLibrary& getNVRTCLibrary() {
   static std::string libname = getLibName();
   static std::string alt_libname = getAltLibName();
   static at::DynamicLibrary lib(libname.c_str(), alt_libname.empty() ? nullptr : alt_libname.c_str());
@@ -125,7 +80,7 @@ RETTYPE NAME(ARG1 a1, ARG2 a2, ARG3 a3, ARG4 a4) {                              
 NVRTC_STUB2(nvrtcVersion, int*, int*)
 NVRTC_STUB2(nvrtcAddNameExpression, nvrtcProgram, const char * const)
 
-nvrtcResult nvrtcCreateProgram(nvrtcProgram *prog,
+static nvrtcResult nvrtcCreateProgram(nvrtcProgram *prog,
                                const char *src,
                                const char *name,
                                int numHeaders,
@@ -170,7 +125,7 @@ CUDA_STUB4(cuLaunchKernelEx, const CUlaunchConfig*, CUfunction, void**, void**)
 
 
 #if defined(CUDA_VERSION)
-CUresult CUDAAPI
+static CUresult CUDAAPI
 cuTensorMapEncodeTiled(
     CUtensorMap* tensorMap,
     CUtensorMapDataType tensorDataType,
@@ -206,7 +161,7 @@ cuTensorMapEncodeTiled(
 #endif
 
 // Irregularly shaped functions
-CUresult CUDAAPI cuLaunchKernel(CUfunction f,
+static CUresult CUDAAPI cuLaunchKernel(CUfunction f,
                                 unsigned int gridDimX,
                                 unsigned int gridDimY,
                                 unsigned int gridDimZ,
@@ -226,7 +181,7 @@ CUresult CUDAAPI cuLaunchKernel(CUfunction f,
 }
 
 // Irregularly shaped functions
-CUresult CUDAAPI cuLaunchCooperativeKernel(
+static CUresult CUDAAPI cuLaunchCooperativeKernel(
     CUfunction f,
     unsigned int gridDimX,
     unsigned int gridDimY,
@@ -254,7 +209,7 @@ CUresult CUDAAPI cuLaunchCooperativeKernel(
       kernelParams);
 }
 
-CUresult CUDAAPI cuModuleLoadDataEx(CUmodule *module,
+static CUresult CUDAAPI cuModuleLoadDataEx(CUmodule *module,
                                     const void *image,
                                     unsigned int numOptions,
                                     CUjit_option *options,

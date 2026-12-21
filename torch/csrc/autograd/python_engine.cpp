@@ -9,19 +9,15 @@
 #include <torch/csrc/THP.h>
 #include <torch/csrc/autograd/edge.h>
 #include <torch/csrc/autograd/engine.h>
-#include <torch/csrc/autograd/function.h>
 #include <torch/csrc/autograd/functions/basic_ops.h>
 #include <torch/csrc/autograd/python_anomaly_mode.h>
 #include <torch/csrc/autograd/python_cpp_function.h>
 #include <torch/csrc/autograd/python_function.h>
 #include <torch/csrc/autograd/python_node_creation_hook.h>
 #include <torch/csrc/autograd/python_saved_variable_hooks.h>
-#include <torch/csrc/utils/pybind.h>
 #include <torch/csrc/utils/pycfunction_helpers.h>
 
-#ifndef _WIN32
 #include <pthread.h>
-#endif
 
 #include <memory> // for unique_ptr
 #include <utility>
@@ -502,11 +498,9 @@ static void child_atfork() {
 }
 
 bool THPEngine_initModule(PyObject* module) {
-#ifndef _WIN32
   TORCH_CHECK(
       pthread_atfork(nullptr, nullptr, child_atfork) == 0,
       "unable to set pthread_atfork handler");
-#endif
   if (PyType_Ready(&THPEngineType) < 0)
     return false;
   Py_INCREF(&THPEngineType);

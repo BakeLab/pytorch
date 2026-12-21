@@ -1,10 +1,10 @@
+#include <mutex>
 //  Copyright © 2022 Apple Inc.
 
 #include <ATen/mps/MPSAllocatorInterface.h>
 #include <ATen/mps/MPSProfiler.h>
 #include <ATen/mps/MPSStream.h>
 #include <c10/metal/error.h>
-#include <c10/util/CallOnce.h>
 #include <c10/util/irange.h>
 
 #include <array>
@@ -439,7 +439,6 @@ namespace {
 constexpr int kMPSStreamsPerPool = 32;
 
 std::array<MPSStream*, kMPSStreamsPerPool> stream_pool{};
-c10::once_flag stream_pool_flag;
 std::atomic<uint32_t> stream_pool_counter{0};
 std::atomic<bool> stream_pool_initialized{false};
 
@@ -453,7 +452,7 @@ void initStreamPool() {
 } // namespace
 
 MPSStream* getStreamFromPool() {
-  c10::call_once(stream_pool_flag, initStreamPool);
+  static bool stream_pool_init [[maybe_unused]] = (initStreamPool(), true);
   return stream_pool[stream_pool_counter++ % kMPSStreamsPerPool];
 }
 
@@ -462,7 +461,7 @@ MPSStream* getStreamByID(int64_t stream_id) {
     return at::mps::getDefaultMPSStream();
   }
   TORCH_CHECK(stream_id >= 1 && stream_id <= kMPSStreamsPerPool, "stream_id=", stream_id, " not found");
-  c10::call_once(stream_pool_flag, initStreamPool);
+  std::call_once(stream_pool_flag, initStreamPool);
   return stream_pool[stream_id - 1];
 }
 

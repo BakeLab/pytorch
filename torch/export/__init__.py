@@ -4,7 +4,7 @@ import warnings
 import zipfile
 from collections.abc import Callable, Mapping
 from typing import Any
-from typing_extensions import deprecated
+from warnings import deprecated
 
 import torch
 import torch.utils._pytree as pytree
@@ -232,12 +232,6 @@ def export(
     if not isinstance(mod, torch.nn.Module):
         raise ValueError(
             f"Expected `mod` to be an instance of `torch.nn.Module`, got {type(mod)}."
-        )
-    if isinstance(mod, torch.jit.ScriptModule):
-        raise ValueError(
-            "Exporting a ScriptModule is not supported. "
-            "Maybe try converting your ScriptModule to an ExportedProgram "
-            "using `TS2EPConverter(mod, args, kwargs).convert()` instead."
         )
 
     # If ``mod.forward`` carries an ``@dynamic_spec(...)`` decorator, the

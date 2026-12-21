@@ -1,4 +1,3 @@
-#include <fmt/format.h>
 #include <cstring>
 #include <optional>
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
@@ -9,18 +8,13 @@
 #include <c10/util/CallOnce.h>
 #include <c10/util/Exception.h>
 #include <c10/util/ScopeExit.h>
-#include <c10/util/flat_hash_map.h>
-#include <c10/util/irange.h>
 #include <c10/util/overloaded.h>
-#include <fmt/format.h>
 #include <torch/csrc/profiler/api.h>
 #include <torch/csrc/profiler/collection.h>
-#include <torch/csrc/profiler/containers.h>
 #include <torch/csrc/profiler/events.h>
 #include <torch/csrc/profiler/kineto_metadata.h>
 #include <torch/csrc/profiler/kineto_shim.h>
 #include <torch/csrc/profiler/orchestration/observer.h>
-#include <torch/csrc/profiler/standalone/itt_observer.h>
 #include <torch/csrc/profiler/standalone/nvtx_observer.h>
 #include <torch/csrc/profiler/standalone/privateuse1_observer.h>
 #include <torch/csrc/profiler/util.h>
@@ -38,7 +32,6 @@
 #include <time_since_epoch.h>
 #include <torch/csrc/profiler/standalone/privateuse1_profiler.h>
 
-#ifndef _MSC_VER
 // TODO: TO be removed, once this properly works from libkineto
 // Literal copy-n-paste from
 // torch/csrc/profiler/kineto/libkineto/src/WeakSymbols.cpp
@@ -53,7 +46,6 @@ __attribute__((weak)) int acc_get_device_type() {
       "Dummy implementation of acc_get_device_type is not supposed to be called!");
 }
 } // extern "C"
-#endif // _MSC_VER
 #endif // USE_KINETO
 
 namespace torch {
@@ -89,13 +81,13 @@ inline bool isKinetoCompatibleState(ProfilerState state) {
 inline bool isValidDisableState(ProfilerState state) {
   return isKinetoCompatibleState(state) ||
       state == ProfilerState::KINETO_ONDEMAND || state == ProfilerState::NVTX ||
-      state == ProfilerState::ITT || state == ProfilerState::PRIVATEUSE1;
+      state == ProfilerState::PRIVATEUSE1;
 }
 
 // Helper function to check if ProfilerState uses an external tracer
-// (NVTX/ITT/PRIVATEUSE1 - these use their own tracing callbacks, not Kineto)
+// (NVTX/PRIVATEUSE1 - these use their own tracing callbacks, not Kineto)
 inline bool isExternalTracerState(ProfilerState state) {
-  return state == ProfilerState::NVTX || state == ProfilerState::ITT ||
+  return state == ProfilerState::NVTX ||
       state == ProfilerState::PRIVATEUSE1;
 }
 
@@ -126,13 +118,6 @@ struct KinetoThreadLocalState : public ProfilerStateBase {
 
   ActiveProfilerType profilerType() override {
     return ActiveProfilerType::KINETO;
-  }
-
-  void reportVulkanEventToProfiler(torch::profiler::impl::vulkan_id_t id) {
-    if (!config_.disabled()) {
-      recordQueue.getSubqueue()->emplace_vulkan_event(
-          c10::getApproximateTime(), id);
-    }
   }
 
   void reportMemoryUsage(
@@ -679,8 +664,7 @@ void prepareProfiler(
     const std::set<torch::profiler::impl::ActivityType>& activities,
     const ActivityFilter& activity_filter,
     const ProfilerExtensionMap& profiler_extensions) {
-  if (config.state == ProfilerState::NVTX ||
-      config.state == ProfilerState::ITT) {
+  if (config.state == ProfilerState::NVTX) {
     return;
   }
 
@@ -819,9 +803,6 @@ void enableProfilerWithEventPostProcess(
   TORCH_CHECK(
       config.state != ProfilerState::NVTX,
       "NVTX does not support post processing callback.");
-  TORCH_CHECK(
-      config.state != ProfilerState::ITT,
-      "ITT does not support post processing callback.");
   TORCH_INTERNAL_ASSERT(
       KinetoThreadLocalState::getGlobal() == nullptr,
       "On-demand profiling does not support post processing callback");
@@ -866,9 +847,6 @@ void enableProfiler(
     switch (config.state) {
       case ProfilerState::NVTX:
         torch::profiler::impl::pushNVTXCallbacks(config, scopes);
-        break;
-      case ProfilerState::ITT:
-        torch::profiler::impl::pushITTCallbacks(config, scopes);
         break;
       case ProfilerState::PRIVATEUSE1:
         torch::profiler::impl::pushPRIVATEUSE1CallbacksStub(config, scopes);
@@ -1455,15 +1433,5 @@ const std::vector<const libkineto::ITraceActivity*>* ProfilerResult::
 #endif
 
 } // namespace autograd::profiler
-
-namespace profiler::impl {
-void _reportVulkanEventToProfiler(vulkan_id_t id) {
-  ::torch::autograd::profiler::KinetoThreadLocalState* state_ptr =
-      ::torch::autograd::profiler::KinetoThreadLocalState::getTLS();
-  if (state_ptr) {
-    state_ptr->reportVulkanEventToProfiler(id);
-  }
-}
-} // namespace profiler::impl
 
 } // namespace torch

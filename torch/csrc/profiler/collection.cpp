@@ -1,5 +1,4 @@
 #include <torch/csrc/profiler/collection.h>
-#include <torch/csrc/profiler/orchestration/vulkan.h>
 
 #include <algorithm>
 #include <functional>
@@ -25,9 +24,10 @@
 #include <c10/util/Exception.h>
 #include <c10/util/flat_hash_map.h>
 #include <c10/util/overloaded.h>
-#include <torch/csrc/jit/runtime/interpreter.h>
 #include <torch/csrc/profiler/data_flow.h>
 #include <torch/csrc/profiler/kineto_shim.h>
+
+#include <ranges>
 
 namespace torch::profiler::impl {
 using result_ptr_t = std::shared_ptr<Result>;
@@ -398,18 +398,6 @@ std::unique_ptr<KinetoObserverContext> ThreadLocalSubqueue::begin_op(
     pushed_correlation_id = true;
   }
 
-#if !defined BUILD_LITE_INTERPRETER && !defined C10_MOBILE
-  // backward nodes source range corresponds to the forward node
-  // TODO: consider using C++ stack trace
-  if (config_.with_stack && fn.scope() != at::RecordScope::BACKWARD_FUNCTION) {
-    auto cs = torch::profiler::impl::prepareCallstack(jit::currentCallstack());
-    torch_ops_.jit_stack_.emplace_back(callstackStr(cs));
-  }
-  if (config_.with_modules &&
-      fn.scope() != at::RecordScope::BACKWARD_FUNCTION) {
-    torch_ops_.jit_modules_.emplace_back(jit::currentModuleHierarchy());
-  }
-#endif
   if (config_.with_flops) {
     torch_ops_.extra_args_.emplace_back(
         torch::profiler::impl::saveExtraArgs(fn));
@@ -545,32 +533,6 @@ void ThreadLocalSubqueue::TorchOpStorage::materialize(
   inputs_outputs_.clear();
 }
 
-template <size_t BlockSize>
-static void materialize_vulkan(
-    std::vector<std::shared_ptr<Result>>& out,
-    AppendOnlyList<ExtraFields<EventType::Vulkan>::raw_event_t, BlockSize>&
-        raw_events,
-    const std::function<c10::time_t(c10::approx_time_t)>& time_converter,
-    const uint64_t tid,
-    const kineto::DeviceAndResource& kineto_info) {
-  for (const auto& i : raw_events) {
-    const auto name_and_duration_ns =
-        torch::profiler::impl::vulkan::getShaderNameAndDurationNs(i.second);
-
-    out.emplace_back(Result::create(
-        /*start_time_ns_=*/time_converter(i.first),
-        /*start_tid_=*/tid,
-        /*kineto_info_=*/kineto_info,
-        /*extra_fields_=*/
-        ExtraFields<EventType::Vulkan>{
-            /*name_=*/std::get<0>(name_and_duration_ns),
-            /*duration_ns_=*/
-            static_cast<int64_t>(std::get<1>(name_and_duration_ns)),
-            /*in_tree_building_=*/false}));
-  }
-  raw_events.clear();
-}
-
 namespace {
 // See `RecordQueue::getSubqueue()` for an overview of this cache.
 struct SubQueueThreadCache {
@@ -638,7 +600,6 @@ auto kinetoEventCorrelationID(
 
 std::string Result::name() const {
   return visit(c10::overloaded(
-      ATTRIBUTE(Vulkan, std::string(e.name_)),
       ATTRIBUTE(Allocation, std::string("[memory]")),
       ATTRIBUTE(OutOfMemory, std::string("[OutOfMemory]")),
       ATTRIBUTE(PyCall, toString(e)),
@@ -657,7 +618,6 @@ libkineto::ActivityType Result::kinetoType() const {
   return visit(c10::overloaded(
       ATTRIBUTE(TorchOp, scopeToType(e.scope_)),
       ATTRIBUTE(Backend, scopeToType(e.scope_)),
-      ATTRIBUTE(Vulkan, libkineto::ActivityType::CPU_OP),
       ATTRIBUTE(Allocation, libkineto::ActivityType::CPU_INSTANT_EVENT),
       ATTRIBUTE(OutOfMemory, libkineto::ActivityType::CPU_INSTANT_EVENT),
       ATTRIBUTE(PyCall, libkineto::ActivityType::PYTHON_FUNCTION),
@@ -677,8 +637,6 @@ int64_t Result::endTimeNS() const {
   auto end_time_ns = visit(c10::overloaded(
       ATTRIBUTE(TorchOp, torchOpEndNS(e, finished_, parent_)),
       ATTRIBUTE(Backend, e.end_time_us_ * 1000),
-      ATTRIBUTE(
-          Vulkan, start_time_ns_ + (e.in_tree_building_ ? 0 : e.duration_ns_)),
       ATTRIBUTE(Allocation, start_time_ns_),
       ATTRIBUTE(OutOfMemory, start_time_ns_),
       ATTRIBUTE(Kineto, start_time_ns_ + e.duration_ns_),
@@ -703,7 +661,6 @@ uint64_t Result::endTID() const {
 c10::DeviceType Result::deviceType() const {
   using torch::autograd::profiler::deviceTypeFromActivity;
   return visit(c10::overloaded(
-      ATTRIBUTE(Vulkan, c10::DeviceType::Vulkan),
       ATTRIBUTE(Allocation, e.device_type_),
       ATTRIBUTE(OutOfMemory, e.device_type_),
       ATTRIBUTE(Kineto, deviceTypeFromActivity(e.activity_type_)),
@@ -993,9 +950,8 @@ void generateForwardBackwardLinks(
 
   // We need to visit the events in chronological order.
   // So we sort them by end_time_ns_ before processing.
-  std::sort(
-      torch_events.begin(),
-      torch_events.end(),
+  std::ranges::sort(
+      torch_events,
       [](const result_activity_t& left, const result_activity_t& right) {
         auto left_end_time =
             std::get<ExtraFields<EventType::TorchOp>>(left.first->extra_fields_)
@@ -1013,11 +969,9 @@ void generateForwardBackwardLinks(
 }
 #endif // USE_KINETO
 
-static constexpr const char* indexKey = "Ev Idx";
-
 static std::string sanitizeNameForKinetoJSON(std::string name) {
   // Kineto's Chrome trace writer quotes names itself but does not escape '"'.
-  std::replace(name.begin(), name.end(), '"', '\'');
+  std::ranges::replace(name, '"', '\'');
   return name;
 }
 
@@ -1076,6 +1030,8 @@ void passEventsToKineto(
 }
 
 #ifdef USE_KINETO
+static constexpr const char* indexKey = "Ev Idx";
+
 // There are two mechanisms that we use to connect Profiler and Kineto events.
 // The first is the correlation ID. The profiler pushes a unique integer at the
 // start of an op and pops it at the end. Kineto then associates the events
@@ -1421,23 +1377,7 @@ struct ResultGreater {
   }
 };
 
-void set_in_tree_building(
-    std::vector<result_ptr_t>& results,
-    const bool value) {
-  for (result_ptr_t& r : results) {
-    r->visit(c10::overloaded(
-        [value](ExtraFields<EventType::Vulkan>& i) {
-          i.in_tree_building_ = value;
-        },
-        [&](auto&) {
-          // pass
-        }));
-  }
-}
-
 void build_tree(std::vector<std::shared_ptr<Result>>& sorted_events) {
-  set_in_tree_building(sorted_events, true);
-
   using op_fields = ExtraFields<EventType::TorchOp>;
   ska::flat_hash_map<uint64_t, std::shared_ptr<Result>> stacks;
   std::priority_queue<result_ptr_t, std::vector<result_ptr_t>, ResultGreater>
@@ -1536,8 +1476,6 @@ void build_tree(std::vector<std::shared_ptr<Result>>& sorted_events) {
     pop_event(end_events_.top());
     end_events_.pop();
   }
-
-  set_in_tree_building(sorted_events, false);
 }
 
 /**
@@ -1560,9 +1498,6 @@ int64_t adjust_durations_dfs(std::shared_ptr<Result>& r) {
       r->visit(c10::overloaded(
           [&r, &children_total_duration](ExtraFields<EventType::TorchOp>& i) {
             i.end_time_ns_ = r->start_time_ns_ + children_total_duration;
-          },
-          [&children_total_duration](ExtraFields<EventType::Vulkan>& i) {
-            i.duration_ns_ = children_total_duration;
           },
           []([[maybe_unused]] ExtraFields<EventType::Allocation>& _) {
             // Pass- Allocation events can't have children
@@ -1600,9 +1535,6 @@ int64_t adjust_timestamps_dfs(
             i.end_time_ns_ =
                 new_start_time + (i.end_time_ns_ - r->start_time_ns_);
           },
-          []([[maybe_unused]] ExtraFields<EventType::Vulkan>& i) {
-            // Pass- We don't need to manually adjust end time for Vulkan events
-          },
           []([[maybe_unused]] ExtraFields<EventType::Allocation>& _) {
             // Pass- No duration or end time to adjust
           },
@@ -1632,7 +1564,6 @@ int64_t adjust_timestamps_dfs(
 
 /**
  * Adjust timestamps and durations of nodes in [out] such that
- *  - Vulkan event timelines are synchronized with CPU event times
  *  - Parent event timelines fully contain their child timelines
  *  - No overlaps in timelines for nodes at the same depth
  */
@@ -1646,13 +1577,8 @@ void adjust_timestamps(std::vector<std::shared_ptr<Result>>& out) {
     // Only begin traversal for root nodes.
     if (r->parent_.expired()) {
       adjust_durations_dfs(r);
-      min_start_time = adjust_timestamps_dfs(
-          r,
-          std::max(
-              r->tag() != EventType::Vulkan
-                  ? r->start_time_ns_
-                  : std::numeric_limits<int64_t>::min(),
-              min_start_time));
+      min_start_time =
+          adjust_timestamps_dfs(r, std::max(r->start_time_ns_, min_start_time));
     }
   }
 }
@@ -1697,8 +1623,6 @@ RecordQueue::getRecords(
     queue.torch_ops_.materialize(
         out, converter, queue.tid(), queue.kineto_info());
     materialize(queue.backend_events_);
-    materialize_vulkan(
-        out, queue.vulkan_events_, converter, queue.tid(), queue.kineto_info());
     for (auto& i : queue.allocations_) {
       out.emplace_back(Result::create(
           /*start_time_ns_=*/converter(i.start_time_),
@@ -1711,9 +1635,9 @@ RecordQueue::getRecords(
 
     std::optional<int64_t> pending_start;
     for (auto& e : queue.pythongc_) {
-      if (e.first.find("start") != std::string::npos) {
+      if (e.first.contains("start")) {
         pending_start = e.second;
-      } else if (e.first.find("stop") != std::string::npos) {
+      } else if (e.first.contains("stop")) {
         if (pending_start.has_value()) {
           out.emplace_back(Result::create(
               /*start_time_ns_=*/converter(pending_start.value()),
@@ -1753,7 +1677,7 @@ RecordQueue::getRecords(
       torch::profiler::impl::kineto::stopTrace();
       throw;
     }
-    out.insert(out.end(), ev.begin(), ev.end());
+    out.append_range(ev | std::views::as_rvalue);
     python_tracer_.reset();
   }
 
@@ -1768,7 +1692,7 @@ RecordQueue::getRecords(
       out.end());
 
   if (config_.experimental_config.adjust_timestamps) {
-    std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+    std::ranges::stable_sort(out, [](const auto& a, const auto& b) {
       return a->start_time_ns_ < b->start_time_ns_;
     });
     build_tree(out);
@@ -1783,7 +1707,7 @@ RecordQueue::getRecords(
 
   auto trace = addKinetoEvents(out, start_time_ns, end_time_ns, config_);
 
-  std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+  std::ranges::stable_sort(out, [](const auto& a, const auto& b) {
     return a->start_time_ns_ < b->start_time_ns_;
   });
 
@@ -1806,10 +1730,6 @@ bool get_record_concrete_inputs_enabled() {
   return record_concrete_inputs_enabled_fn()();
 }
 
-void set_record_concrete_inputs_enabled_fn(std::function<bool()> fn) {
-  record_concrete_inputs_enabled_fn() = std::move(fn);
-}
-
 void set_record_concrete_inputs_enabled_val(bool val) {
   record_concrete_inputs_enabled_fn() = [val]() { return val; };
 }
@@ -1823,10 +1743,6 @@ std::function<bool()>& fwd_bwd_enabled_fn() {
 
 bool get_fwd_bwd_enabled() {
   return fwd_bwd_enabled_fn()();
-}
-
-void set_fwd_bwd_enabled_fn(std::function<bool()> fn) {
-  fwd_bwd_enabled_fn() = std::move(fn);
 }
 
 void set_fwd_bwd_enabled_val(bool val) {
@@ -1844,34 +1760,8 @@ bool get_cuda_sync_enabled() {
   return cuda_sync_enabled_fn()();
 }
 
-void set_cuda_sync_enabled_fn(std::function<bool()> fn) {
-  cuda_sync_enabled_fn() = std::move(fn);
-}
-
 void set_cuda_sync_enabled_val(bool val) {
   cuda_sync_enabled_fn() = [val]() { return val; };
 }
 
-namespace {
-std::function<bool()>& record_tensor_addrs_enabled() {
-  static std::function<bool()> fn = []() { return false; };
-  return fn;
-}
-} // namespace
-
-bool get_record_tensor_addrs_enabled() {
-  static std::optional<bool> cached_record_tensor_addrs_enabled;
-  if (!cached_record_tensor_addrs_enabled.has_value()) {
-    cached_record_tensor_addrs_enabled = record_tensor_addrs_enabled()();
-  }
-  return cached_record_tensor_addrs_enabled.value();
-}
-
-void set_record_tensor_addrs_enabled_fn(std::function<bool()> fn) {
-  record_tensor_addrs_enabled() = std::move(fn);
-}
-
-void set_record_tensor_addrs_enabled_val(bool val) {
-  record_tensor_addrs_enabled() = [val]() { return val; };
-}
 } // namespace torch::profiler::impl

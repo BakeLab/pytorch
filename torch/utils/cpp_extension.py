@@ -1,6 +1,5 @@
 # mypy: allow-untyped-defs
 import copy
-import glob
 import importlib
 import importlib.abc
 import importlib.util
@@ -27,19 +26,17 @@ import torch
 import torch._appdirs
 from ._filelock import FileLock
 from ._cpp_extension_versioner import ExtensionVersioner
-from typing_extensions import deprecated
 from torch.torch_version import TorchVersion, Version
 from torch._utils_internal import get_file_path
 
 
-IS_WINDOWS = sys.platform == 'win32'
 IS_MACOS = sys.platform.startswith('darwin')
 IS_LINUX = sys.platform.startswith('linux')
-LIB_EXT = '.pyd' if IS_WINDOWS else '.so'
-EXEC_EXT = '.exe' if IS_WINDOWS else ''
-CLIB_PREFIX = '' if IS_WINDOWS else 'lib'
-CLIB_EXT = '.dll' if IS_WINDOWS else '.so'
-SHARED_FLAG = '/DLL' if IS_WINDOWS else '-shared'
+LIB_EXT = '.so'
+EXEC_EXT = ''
+CLIB_PREFIX = 'lib'
+CLIB_EXT = '.so'
+SHARED_FLAG = '-shared'
 
 # Torch root used below to locate compiled artifacts (lib/, include/, bin/).
 # Editable installs using scikit-build-core redirect mode place these in the
@@ -50,60 +47,8 @@ _TORCH_PATH = get_file_path("torch")
 TORCH_LIB_PATH = os.path.join(_TORCH_PATH, 'lib')
 
 
-SUBPROCESS_DECODE_ARGS = ('oem',) if IS_WINDOWS else ()
+SUBPROCESS_DECODE_ARGS = ()
 MINIMUM_GCC_VERSION = (5, 0, 0)
-MINIMUM_MSVC_VERSION = (19, 20, 0)
-
-VersionRange = tuple[tuple[int, ...], tuple[int, ...]]
-VersionMap = dict[str, VersionRange]
-# The following values were taken from the following GitHub gist that
-# summarizes the minimum valid major versions of g++/clang++ for each supported
-# CUDA version: https://gist.github.com/ax3l/9489132
-# Or from include/crt/host_config.h in the CUDA SDK
-# The second value is the exclusive(!) upper bound, i.e. min <= version < max
-CUDA_GCC_VERSIONS: VersionMap = {
-    '11.0': (MINIMUM_GCC_VERSION, (10, 0)),
-    '11.1': (MINIMUM_GCC_VERSION, (11, 0)),
-    '11.2': (MINIMUM_GCC_VERSION, (11, 0)),
-    '11.3': (MINIMUM_GCC_VERSION, (11, 0)),
-    '11.4': ((6, 0, 0), (12, 0)),
-    '11.5': ((6, 0, 0), (12, 0)),
-    '11.6': ((6, 0, 0), (12, 0)),
-    '11.7': ((6, 0, 0), (12, 0)),
-    '12.0': ((6, 0, 0), (13, 0)),
-    '12.1': ((6, 0, 0), (13, 0)),
-    '12.2': ((6, 0, 0), (13, 0)),
-    '12.3': ((6, 0, 0), (14, 0)),
-    '12.4': ((6, 0, 0), (14, 0)),
-    '12.5': ((6, 0, 0), (14, 0)),
-    '12.6': ((6, 0, 0), (14, 0)),
-    '12.7': ((6, 0, 0), (14, 0)),
-    '12.8': ((6, 0, 0), (15, 0)),
-    '12.9': ((6, 0, 0), (15, 0)),
-    '13.0': ((6, 0, 0), (16, 0)),
-}
-
-MINIMUM_CLANG_VERSION = (3, 3, 0)
-CUDA_CLANG_VERSIONS: VersionMap = {
-    '11.1': (MINIMUM_CLANG_VERSION, (11, 0)),
-    '11.2': (MINIMUM_CLANG_VERSION, (12, 0)),
-    '11.3': (MINIMUM_CLANG_VERSION, (12, 0)),
-    '11.4': (MINIMUM_CLANG_VERSION, (13, 0)),
-    '11.5': (MINIMUM_CLANG_VERSION, (13, 0)),
-    '11.6': (MINIMUM_CLANG_VERSION, (14, 0)),
-    '11.7': (MINIMUM_CLANG_VERSION, (14, 0)),
-    '12.0': ((7, 0), (15, 0)),
-    '12.1': ((7, 0), (15, 0)),
-    '12.2': ((7, 0), (16, 0)),
-    '12.3': ((7, 0), (16, 0)),
-    '12.4': ((7, 0), (17, 0)),
-    '12.5': ((7, 0), (18, 0)),
-    '12.6': ((7, 0), (18, 0)),
-    '12.7': ((7, 0), (19, 0)),
-    '12.8': ((7, 0), (19, 0)),
-    '12.9': ((7, 0), (19, 0)),
-    '13.0': ((7, 0), (21, 0)),
-}
 
 __all__ = ["get_default_build_root", "check_compiler_ok_for_platform", "get_compiler_abi_compatibility_and_version", "BuildExtension",  # noqa: F822, RUF100
            "CppExtension", "CUDAExtension", "SyclExtension", "include_paths", "library_paths", "load", "load_inline", "is_ninja_available",
@@ -145,19 +90,6 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-# Taken directly from python stdlib < 3.9
-# See https://github.com/pytorch/pytorch/issues/48617
-def _nt_quote_args(args: list[str] | None) -> list[str]:
-    """Quote command-line arguments for DOS/Windows conventions.
-
-    Just wraps every argument which contains blanks in double quotes, and
-    returns a new argument list.
-    """
-    # Cover None-type
-    if not args:
-        return []
-    return [f'"{arg}"' if ' ' in arg else arg for arg in args]
-
 def _find_cuda_home() -> str | None:
     """Find the CUDA install path."""
     # Guess #1
@@ -169,15 +101,7 @@ def _find_cuda_home() -> str | None:
             cuda_home = os.path.dirname(os.path.dirname(nvcc_path))
         else:
             # Guess #3
-            if IS_WINDOWS:
-                cuda_homes = glob.glob(
-                    'C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v*.*')
-                if len(cuda_homes) == 0:
-                    cuda_home = ''
-                else:
-                    cuda_home = cuda_homes[0]
-            else:
-                cuda_home = '/usr/local/cuda'
+            cuda_home = '/usr/local/cuda'
             if not os.path.exists(cuda_home):
                 cuda_home = None
     if cuda_home and not torch.cuda.is_available():
@@ -236,6 +160,20 @@ def _find_rocm_home() -> str | None:
     if rocm_home and torch.version.hip is None:
         logger.warning("No ROCm runtime is found, using ROCM_HOME='%s'", rocm_home)
     return rocm_home
+
+def _find_rocm_devel_home(rocm_home: str | None) -> str | None:
+    """Find the development package paired with a split ROCm SDK runtime."""
+    if rocm_home is None or Path(rocm_home).name != '_rocm_sdk_core':
+        return None
+
+    spec = importlib.util.find_spec('_rocm_sdk_devel')
+    if spec is None or spec.origin is None:
+        return None
+
+    devel_home = Path(spec.origin).parent.resolve()
+    if devel_home.parent != Path(rocm_home).resolve().parent:
+        return None
+    return str(devel_home)
 
 def _find_sycl_home() -> str | None:
     sycl_home = None
@@ -325,7 +263,7 @@ def _wrap_compiler(compiler: str | list[str]) -> list[str]:
     #  sccache: caused by: Compiler not supported: "sh: 1: /usr/local/cuda/bin/nvcc: not found\n
     # sh: 1: nvcc: not found\nDevice not supported - Defaulting to AMD\n
     # failed to execute:/opt/rocm/lib/llvm/bin/clang++  -O3  -E -x c /tmp/sccachei1cosZ/testfile.c\n"
-    if os.environ.get('TORCH_NO_COMPILER_WRAPPER') or IS_WINDOWS or torch.version.hip is not None:
+    if os.environ.get('TORCH_NO_COMPILER_WRAPPER') or torch.version.hip is not None:
         return compiler
     for wrapper in ('ccache', 'sccache'):
         if shutil.which(wrapper):
@@ -333,36 +271,7 @@ def _wrap_compiler(compiler: str | list[str]) -> list[str]:
     return compiler
 
 
-def _windows_quote(arg: str) -> str:
-    """Quote a single argument per the MSVC ``CommandLineToArgvW`` rules."""
-    if arg and not any(c in arg for c in ' \t\n\v"'):
-        return arg
-    out = ['"']
-    backslashes = 0
-    for c in arg:
-        if c == '\\':
-            backslashes += 1
-            continue
-        if c == '"':
-            out.append('\\' * (2 * backslashes + 1))
-            out.append('"')
-        else:
-            out.append('\\' * backslashes)
-            out.append(c)
-        backslashes = 0
-    out.append('\\' * (2 * backslashes))
-    out.append('"')
-    return ''.join(out)
-
-
 def _shell_join(cmd: list[str]) -> str:
-    """Quote and join ``cmd`` for the current platform's shell.
-
-    ``shlex.join`` produces POSIX-style quoting which ninja does not parse
-    correctly on Windows for paths like ``C:\\Program Files\\...``.
-    """
-    if IS_WINDOWS:
-        return ' '.join(_windows_quote(a) for a in cmd)
     return shlex.join(cmd)
 
 
@@ -402,6 +311,7 @@ CUDA_NOT_FOUND_MESSAGE = (
     "environment variable or add NVCC to your system PATH. The extension compilation will fail."
 )
 ROCM_HOME = _find_rocm_home() if (torch.cuda._is_compiled() and torch.version.hip) else None
+ROCM_DEVEL_HOME = _find_rocm_devel_home(ROCM_HOME)
 HIP_HOME = _join_rocm_home('hip') if ROCM_HOME else None
 IS_HIP_EXTENSION = bool(ROCM_HOME is not None and torch.version.hip is not None)
 ROCM_VERSION = None
@@ -413,21 +323,10 @@ if torch.version.hip is not None:
 CUDA_HOME = _find_cuda_home() if (torch.cuda._is_compiled() and torch.version.cuda) else None
 CUDNN_HOME = os.environ.get('CUDNN_HOME') or os.environ.get('CUDNN_PATH')
 SYCL_HOME = _find_sycl_home() if torch.xpu._is_compiled() else None
-WINDOWS_CUDA_HOME = os.environ.get('WINDOWS_CUDA_HOME')  # used for AOTI cross-compilation
-
 # PyTorch releases have the version pattern major.minor.patch, whereas when
 # PyTorch is built from source, we append the git commit hash, which gives
 # it the below pattern.
 BUILT_FROM_SOURCE_VERSION_PATTERN = re.compile(r'\d+\.\d+\.\d+\w+\+\w+')
-
-COMMON_MSVC_FLAGS = ['/MD', '/wd4819', '/wd4251', '/wd4244', '/wd4267', '/wd4275', '/wd4018', '/wd4190', '/wd4624', '/wd4067', '/wd4068', '/EHsc']
-
-MSVC_IGNORE_CUDAFE_WARNINGS = [
-    'base_class_has_different_dll_interface',
-    'field_without_dll_interface',
-    'dll_interface_conflict_none_assumed',
-    'dll_interface_conflict_dllexport_assumed'
-]
 
 COMMON_NVCC_FLAGS = [
     '-D__CUDA_NO_HALF_OPERATORS__',
@@ -443,8 +342,7 @@ COMMON_HIP_FLAGS = [
     '-DHIPBLAS_V2',
 ]
 
-if not IS_WINDOWS:
-    COMMON_HIP_FLAGS.append('-fPIC')
+COMMON_HIP_FLAGS.append('-fPIC')
 
 COMMON_HIPCC_FLAGS = [
     '-DCUDA_HAS_FP16=1',
@@ -453,16 +351,7 @@ COMMON_HIPCC_FLAGS = [
     '-DHIP_ENABLE_WARP_SYNC_BUILTINS=1'
 ]
 
-if IS_WINDOWS:
-    # Compatibility flags, similar to those set in cmake/Dependencies.cmake.
-    COMMON_HIPCC_FLAGS.append('-fms-extensions')
-    # Suppress warnings about dllexport.
-    COMMON_HIPCC_FLAGS.append('-Wno-ignored-attributes')
-
-
 def _get_sycl_compiler() -> str:
-    if IS_WINDOWS:
-        return 'icx'
     if shutil.which('icpx') is None and shutil.which('dpclang++') is not None:
         return 'dpclang++'
     return 'icpx'
@@ -483,30 +372,36 @@ def _get_sycl_compiler_version() -> str:
     return f"{version[0]}{version[1]:02}{version[2]:02}"
 
 
+_SUPPORTED_XPU_ARCHES = ('bmg',)
+
+
 def _get_sycl_arch_list():
     if 'TORCH_XPU_ARCH_LIST' in os.environ:
-        return os.environ.get('TORCH_XPU_ARCH_LIST')
-    arch_list = torch.xpu.get_arch_list()
-    # Dropping dg2* archs since they lack hardware support for fp64 and require
-    # special consideration from the user. If needed these platforms can
-    # be requested thru TORCH_XPU_ARCH_LIST environment variable.
-    arch_list = [x for x in arch_list if not x.startswith('dg2')]
+        arch_list_string = os.environ['TORCH_XPU_ARCH_LIST']
+    else:
+        arch_list_string = ','.join(torch.xpu.get_arch_list())
+    arch_list = [
+        arch.strip()
+        for arch in re.split(r'[,\s]+', arch_list_string)
+        if arch.strip()
+    ]
+    if not arch_list:
+        arch_list = list(_SUPPORTED_XPU_ARCHES)
+    unsupported = [arch for arch in arch_list if arch not in _SUPPORTED_XPU_ARCHES]
+    if unsupported:
+        raise ValueError(
+            "PyTorch XPU supports only the BMG architecture; "
+            f"unsupported targets: {', '.join(unsupported)}"
+        )
     return ','.join(arch_list)
 
 
-# If arch list returned by _get_sycl_arch_list() is empty, then sycl kernels will be compiled
-# for default spir64 target and avoid device specific compilations entirely. Further, kernels
-# will be JIT compiled at runtime.
 def _append_sycl_targets_if_missing(cflags) -> None:
     if any(flag.startswith('-fsycl-targets=') for flag in cflags):
         # do nothing: user has manually specified sycl targets
         return
-    if _get_sycl_arch_list() != '':
-        # AOT (spir64_gen) + JIT (spir64)
-        cflags.append('-fsycl-targets=spir64_gen,spir64')
-    else:
-        # JIT (spir64)
-        cflags.append('-fsycl-targets=spir64')
+    _get_sycl_arch_list()
+    cflags.append('-fsycl-targets=spir64_gen')
 
 def _get_sycl_device_flags(cflags):
     # We need last occurrence of -fsycl-targets as it will be the one taking effect.
@@ -532,23 +427,10 @@ _SYCL_DLINK_FLAGS = [
 
 JIT_EXTENSION_VERSIONER = ExtensionVersioner()
 
-PLAT_TO_VCVARS = {
-    'win32' : 'x86',
-    'win-amd64' : 'x86_amd64',
-    'win-arm64' : 'arm64',
-}
-
-min_supported_cpython = "0x030A0000"  # Python 3.10 hexcode
-
-def _windows_cuda_lib_dir() -> str:
-    return os.path.join('lib', 'arm64' if sysconfig.get_platform().lower() == 'win-arm64' else 'x64')
-
+min_supported_cpython = "0x030E0000"  # Python 3.14 hexcode
 
 def get_cxx_compiler():
-    if IS_WINDOWS:
-        compiler = os.environ.get('CXX', 'cl')
-    else:
-        compiler = os.environ.get('CXX', 'c++')
+    compiler = os.environ.get('CXX', 'c++')
     return compiler
 
 def _is_binary_build() -> bool:
@@ -598,11 +480,8 @@ def check_compiler_ok_for_platform(compiler: str) -> bool:
         compiler (str): The compiler executable to check.
 
     Returns:
-        True if the compiler is gcc/g++ on Linux or clang/clang++ on macOS,
-        and always True for Windows.
+        True if the compiler is gcc/g++ on Linux or clang/clang++ on macOS.
     """
-    if IS_WINDOWS:
-        return True
     compiler_path = shutil.which(compiler)
     if compiler_path is None:
         return False
@@ -664,12 +543,8 @@ def get_compiler_abi_compatibility_and_version(compiler) -> tuple[bool, TorchVer
         # There is no particular minimum version we need for clang, so we're good here.
         return (True, TorchVersion('0.0.0'))
     try:
-        if IS_LINUX:
-            minimum_required_version = MINIMUM_GCC_VERSION
-            compiler_info = subprocess.check_output([compiler, '-dumpfullversion', '-dumpversion'])
-        else:
-            minimum_required_version = MINIMUM_MSVC_VERSION
-            compiler_info = subprocess.check_output(compiler, stderr=subprocess.STDOUT)
+        minimum_required_version = MINIMUM_GCC_VERSION
+        compiler_info = subprocess.check_output([compiler, '-dumpfullversion', '-dumpversion'])
         match = re.search(r'(\d+)\.(\d+)\.(\d+)', compiler_info.decode(*SUBPROCESS_DECODE_ARGS).strip())
         version = ['0', '0', '0'] if match is None else list(match.groups())
     except (subprocess.CalledProcessError, OSError):
@@ -689,17 +564,11 @@ def get_compiler_abi_compatibility_and_version(compiler) -> tuple[bool, TorchVer
     return (False, TorchVersion('.'.join(numeric_version)))
 
 
-def _windows_nvcc_host_preprocessor_flags() -> list[str]:
-    # Match CMake's Windows CUDA flags: nvcc forwards /Zc:preprocessor to cl.
-    # Required by CUDA 13.2+ CCCL; safe on older CUDA with VS2019+.
-    return ['-Xcompiler', '/Zc:preprocessor']
-
-
-def _check_cuda_version(compiler_name: str, compiler_version: TorchVersion) -> None:
+def _check_cuda_version() -> None:
     if not CUDA_HOME:
         raise RuntimeError(CUDA_NOT_FOUND_MESSAGE)
 
-    nvcc = os.path.join(CUDA_HOME, 'bin', 'nvcc.exe' if IS_WINDOWS else 'nvcc')
+    nvcc = os.path.join(CUDA_HOME, 'bin', 'nvcc')
     if not os.path.exists(nvcc):
         raise FileNotFoundError(f"nvcc not found at '{nvcc}'. Ensure CUDA path '{CUDA_HOME}' is correct.")
 
@@ -710,6 +579,8 @@ def _check_cuda_version(compiler_name: str, compiler_version: TorchVersion) -> N
 
     cuda_str_version = cuda_version.group(1)
     cuda_ver = Version(cuda_str_version)
+    if cuda_ver < Version("13.4"):
+        raise RuntimeError(f"PyTorch requires CUDA 13.4 or above; found {cuda_str_version}")
     if torch.version.cuda is None:
         return
 
@@ -721,38 +592,6 @@ def _check_cuda_version(compiler_name: str, compiler_version: TorchVersion) -> N
         if cuda_ver.major != torch_cuda_version.major:
             raise RuntimeError(CUDA_MISMATCH_MESSAGE, cuda_str_version, torch.version.cuda)
         logger.warning(CUDA_MISMATCH_WARN, cuda_str_version, torch.version.cuda)
-
-    if not (sys.platform.startswith('linux') and
-            os.environ.get('TORCH_DONT_CHECK_COMPILER_ABI') not in ['ON', '1', 'YES', 'TRUE', 'Y'] and
-            _is_binary_build()):
-        return
-
-    cuda_compiler_bounds: VersionMap = CUDA_CLANG_VERSIONS if compiler_name.startswith('clang') else CUDA_GCC_VERSIONS
-
-    if cuda_str_version not in cuda_compiler_bounds:
-        logger.warning('There are no %s version bounds defined for CUDA version %s', compiler_name, cuda_str_version)
-    else:
-        min_compiler_version, max_excl_compiler_version = cuda_compiler_bounds[cuda_str_version]
-        # Special case for 11.4.0, which has lower compiler bounds than 11.4.1
-        if "V11.4.48" in cuda_version_str and cuda_compiler_bounds == CUDA_GCC_VERSIONS:
-            max_excl_compiler_version = (11, 0)
-        min_compiler_version_str = '.'.join(map(str, min_compiler_version))
-        max_excl_compiler_version_str = '.'.join(map(str, max_excl_compiler_version))
-
-        version_bound_str = f'>={min_compiler_version_str}, <{max_excl_compiler_version_str}'
-
-        if compiler_version < TorchVersion(min_compiler_version_str):
-            raise RuntimeError(
-                f'The current installed version of {compiler_name} ({compiler_version}) is less '
-                f'than the minimum required version by CUDA {cuda_str_version} ({min_compiler_version_str}). '
-                f'Please make sure to use an adequate version of {compiler_name} ({version_bound_str}).'
-            )
-        if compiler_version >= TorchVersion(max_excl_compiler_version_str):
-            raise RuntimeError(
-                f'The current installed version of {compiler_name} ({compiler_version}) is greater '
-                f'than the maximum required version by CUDA {cuda_str_version}. '
-                f'Please make sure to use an adequate version of {compiler_name} ({version_bound_str}).'
-            )
 
 
 # Specify Visual Studio C runtime library for hipcc
@@ -774,36 +613,12 @@ def _append_sycl_std_if_no_std_present(cflags) -> None:
 
 
 def _wrap_sycl_host_flags(cflags):
-    host_cflags = []
     host_cxx = get_cxx_compiler()
-    if IS_WINDOWS:
-        for flag in cflags:
-            if flag.startswith("-I"):
-                flag = flag.replace("\\", "\\\\").replace("-I", "/I")
-            else:
-                flag = flag.replace("-D", "/D")
-            flag = flag.replace('"', '\\"')
-            host_cflags.append(flag)
-        joined_host_cflags = ' '.join(host_cflags)
-
-        external_include = _join_sycl_home("include").replace("\\", "\\\\")
-
-        # Some versions of DPC++ compiler pass paths to SYCL headers as user include paths (`-I`) rather
-        # than system paths (`-isystem`). This makes host compiler to report warnings encountered in the
-        # SYCL headers, such as deprecated warnings, even if warned API is not actually used in the program.
-        # We expect that this issue will be addressed in the later version of DPC++ compiler. To workaround the
-        # issue now we wrap paths to SYCL headers in `/external:I`. Warning free compilation is especially important
-        # for Windows build as `/sdl` compilation flag assumes that and we will fail compilation otherwise.
-        wrapped_host_cflags = [
-            f"-fsycl-host-compiler={host_cxx}",
-            f'-fsycl-host-compiler-options="\\"/external:I{external_include}\\" /external:W0 {joined_host_cflags}"',
-        ]
-    else:
-        joined_host_cflags = ' '.join(cflags)
-        wrapped_host_cflags = [
-            f"-fsycl-host-compiler={host_cxx}",
-            shlex.quote(f"-fsycl-host-compiler-options={joined_host_cflags}"),
-        ]
+    joined_host_cflags = ' '.join(cflags)
+    wrapped_host_cflags = [
+        f"-fsycl-host-compiler={host_cxx}",
+        shlex.quote(f"-fsycl-host-compiler-options={joined_host_cflags}"),
+    ]
     return wrapped_host_cflags
 
 
@@ -812,7 +627,7 @@ class BuildExtension(_LazyBuildExt):
     A custom :mod:`setuptools` build extension .
 
     This :class:`setuptools.build_ext` subclass takes care of passing the
-    minimum required compiler flags (e.g. ``-std=c++20``) as well as mixed
+    minimum required compiler flags (e.g. ``-std=c++23``) as well as mixed
     C++/CUDA/SYCL compilation (and support for CUDA/SYCL files in general).
 
     When using :class:`BuildExtension`, it is allowed to supply a dictionary
@@ -890,7 +705,7 @@ class BuildExtension(_LazyBuildExt):
                 raise AssertionError("ninja is required to build sycl extensions.")
 
         if cuda_ext and not IS_HIP_EXTENSION:
-            _check_cuda_version(compiler_name, compiler_version)
+            _check_cuda_version()
 
         for extension in self.extensions:
             # Ensure at least an empty list of flags for 'cxx', 'nvcc' and 'sycl' when
@@ -935,19 +750,14 @@ class BuildExtension(_LazyBuildExt):
         if torch.backends.mps.is_built():
             self.compiler.src_extensions += ['.mm']
         # Save the original _compile method for later.
-        if self.compiler.compiler_type == 'msvc':
-            self.compiler._cpp_extensions += ['.cu', '.cuh', '.hip']
-            original_compile = self.compiler.compile
-            original_spawn = self.compiler.spawn
-        else:
-            original_compile = self.compiler._compile
+        original_compile = self.compiler._compile
 
         def append_std17_if_no_std_present(cflags) -> None:
             # NVCC does not allow multiple -std to be passed, so we avoid
             # overriding the option if the user explicitly passed it.
-            cpp_format_prefix = '/{}:' if self.compiler.compiler_type == 'msvc' else '-{}='
+            cpp_format_prefix = '-{}='
             cpp_flag_prefix = cpp_format_prefix.format('std')
-            cpp_flag = cpp_flag_prefix + 'c++20'
+            cpp_flag = cpp_flag_prefix + 'c++23'
             if not any(flag.startswith(cpp_flag_prefix) for flag in cflags):
                 cflags.append(cpp_flag)
 
@@ -1121,251 +931,11 @@ class BuildExtension(_LazyBuildExt):
 
             # Return *all* object filenames, not just the ones we just built.
             return objects
-
-        def win_cuda_flags(cflags):
-            return (COMMON_NVCC_FLAGS +
-                    cflags + _get_cuda_arch_flags(cflags))
-
-        def win_hip_flags(cflags):
-            return (COMMON_HIPCC_FLAGS + COMMON_HIP_FLAGS + cflags + _get_rocm_arch_flags(cflags))
-
-        def win_filter_msvc_include_dirs(pp_opts) -> list[str]:
-            """Filter out MSVC include dirs from pp_opts for oneAPI 2025.3+."""
-            # oneAPI 2025.3+ changed include path ordering to match MSVC behavior.
-            # Filter out MSVC headers to avoid conflicting declarations with oneAPI's std headers.
-            sycl_compiler_version = int(_get_sycl_compiler_version())
-            if sycl_compiler_version >= 20250300:
-                vc_tools_dir = os.path.normcase(os.environ.get('VCToolsInstallDir', ''))
-                if vc_tools_dir:
-                    pp_opts = [
-                        path for path in pp_opts
-                        if vc_tools_dir not in os.path.normcase(path)
-                    ]
-            return pp_opts
-
-        def win_wrap_single_compile(sources,
-                                    output_dir=None,
-                                    macros=None,
-                                    include_dirs=None,
-                                    debug=0,
-                                    extra_preargs=None,
-                                    extra_postargs=None,
-                                    depends=None):
-
-            self.cflags = copy.deepcopy(extra_postargs)
-            extra_postargs = None
-
-            def spawn(cmd):
-                # Using regex to match src, obj and include files
-                src_regex = re.compile('/T(p|c)(.*)')
-                src_list = [
-                    m.group(2) for m in (src_regex.match(elem) for elem in cmd)
-                    if m
-                ]
-
-                obj_regex = re.compile('/Fo(.*)')  # codespell:ignore
-                obj_list = [
-                    m.group(1) for m in (obj_regex.match(elem) for elem in cmd)
-                    if m
-                ]
-
-                include_regex = re.compile(r'((\-|\/)I.*)')
-                include_list = [
-                    m.group(1)
-                    for m in (include_regex.match(elem) for elem in cmd) if m
-                ]
-
-                if len(src_list) >= 1 and len(obj_list) >= 1:
-                    src = src_list[0]
-                    obj = obj_list[0]
-                    if _is_cuda_file(src):
-                        if IS_HIP_EXTENSION:
-                            nvcc = _get_hipcc_path()
-                        else:
-                            nvcc = _join_cuda_home('bin', 'nvcc')
-                        if isinstance(self.cflags, dict):
-                            cflags = self.cflags['nvcc']
-                        elif isinstance(self.cflags, list):
-                            cflags = self.cflags
-                        else:
-                            cflags = []
-
-                        if IS_HIP_EXTENSION:
-                            cflags = win_hip_flags(cflags)
-                        else:
-                            cflags = win_cuda_flags(cflags) + ['-std=c++20', '--use-local-env']
-                            for ignore_warning in MSVC_IGNORE_CUDAFE_WARNINGS:
-                                cflags = ['-Xcudafe', '--diag_suppress=' + ignore_warning] + cflags
-                            cflags = _windows_nvcc_host_preprocessor_flags() + cflags
-                        for flag in COMMON_MSVC_FLAGS:
-                            cflags = ['-Xcompiler', flag] + cflags
-                        cmd = _wrap_compiler([nvcc, '-c', src, '-o', obj] + include_list + cflags)
-                    else:
-                        if isinstance(self.cflags, dict):
-                            cflags = COMMON_MSVC_FLAGS + self.cflags['cxx']
-                            append_std17_if_no_std_present(cflags)
-                            cmd += cflags
-                        elif isinstance(self.cflags, list):
-                            cflags = COMMON_MSVC_FLAGS + self.cflags
-                            append_std17_if_no_std_present(cflags)
-                            cmd += cflags
-                        cmd = _wrap_compiler(cmd)
-
-                return original_spawn(cmd)
-
-            try:
-                self.compiler.spawn = spawn
-                return original_compile(sources, output_dir, macros,
-                                        include_dirs, debug, extra_preargs,
-                                        extra_postargs, depends)
-            finally:
-                self.compiler.spawn = original_spawn
-
-        def win_wrap_ninja_compile(sources,
-                                   output_dir=None,
-                                   macros=None,
-                                   include_dirs=None,
-                                   debug=0,
-                                   extra_preargs=None,
-                                   extra_postargs=None,
-                                   depends=None,
-                                   is_standalone=False):
-            if not self.compiler.initialized:
-                self.compiler.initialize()
-            # pyrefly: ignore [no-matching-overload]
-            output_dir = os.path.abspath(output_dir)
-
-            # Note [Absolute include_dirs]
-            # Convert relative path in self.compiler.include_dirs to absolute path if any.
-            # For ninja build, the build location is not local, but instead, the build happens
-            # in a script-created build folder. Thus, relative paths lose their correctness.
-            # To be consistent with jit extension, we allow user to enter relative include_dirs
-            # in setuptools.setup, and we convert the relative path to absolute path here.
-            convert_to_absolute_paths_inplace(self.compiler.include_dirs)
-
-            _, objects, extra_postargs, pp_opts, _ = \
-                self.compiler._setup_compile(output_dir, macros,
-                                             include_dirs, sources,
-                                             depends, extra_postargs)
-            # Replace space with \ when using hipcc (hipcc passes includes to clang without ""s so clang sees space in include paths as new argument)
-            if IS_HIP_EXTENSION:
-                pp_opts = ["-I{}".format(s[2:].replace(" ", "\\")) if s.startswith('-I') else s for s in pp_opts]
-            common_cflags = extra_preargs or []
-            cflags = []
-            if debug:
-                cflags.extend(self.compiler.compile_options_debug)
-            else:
-                cflags.extend(self.compiler.compile_options)
-            cflags = cflags + common_cflags + pp_opts + COMMON_MSVC_FLAGS
-            if IS_HIP_EXTENSION:
-                _set_hipcc_runtime_lib(is_standalone, debug)
-                common_cflags.extend(COMMON_HIP_FLAGS)
-            else:
-                common_cflags.extend(COMMON_MSVC_FLAGS)
-            with_cuda = any(map(_is_cuda_file, sources))
-            with_sycl = any(map(_is_sycl_file, sources))
-            if with_sycl and with_cuda:
-                raise AssertionError(
-                    "cannot have both SYCL and CUDA files in the same extension"
-                )
-
-            # extra_postargs can be either:
-            # - a dict mapping cxx/nvcc to extra flags
-            # - a list of extra flags.
-            if isinstance(extra_postargs, dict):
-                post_cflags = extra_postargs['cxx']
-            else:
-                post_cflags = list(extra_postargs)
-            if IS_HIP_EXTENSION:
-                post_cflags = COMMON_HIP_FLAGS + post_cflags
-            append_std17_if_no_std_present(post_cflags)
-
-            cuda_post_cflags = None
-            cuda_cflags = None
-            if with_cuda:
-                cuda_cflags = ['-std=c++20']
-                for common_cflag in common_cflags:
-                    cuda_cflags.append('-Xcompiler')
-                    cuda_cflags.append(common_cflag)
-                if not IS_HIP_EXTENSION:
-                    cuda_cflags += _windows_nvcc_host_preprocessor_flags()
-                    cuda_cflags.append('--use-local-env')
-                    for ignore_warning in MSVC_IGNORE_CUDAFE_WARNINGS:
-                        cuda_cflags.append('-Xcudafe')
-                        cuda_cflags.append('--diag_suppress=' + ignore_warning)
-                cuda_cflags.extend(pp_opts)
-                if isinstance(extra_postargs, dict):
-                    cuda_post_cflags = extra_postargs['nvcc']
-                else:
-                    cuda_post_cflags = list(extra_postargs)
-                if IS_HIP_EXTENSION:
-                    cuda_post_cflags = win_hip_flags(cuda_post_cflags)
-                else:
-                    cuda_post_cflags = win_cuda_flags(cuda_post_cflags)
-            cflags = _nt_quote_args(cflags)
-            post_cflags = _nt_quote_args(post_cflags)
-            if with_cuda:
-                cuda_cflags = _nt_quote_args(cuda_cflags)
-                cuda_post_cflags = _nt_quote_args(cuda_post_cflags)
-            if isinstance(extra_postargs, dict) and 'nvcc_dlink' in extra_postargs:
-                cuda_dlink_post_cflags = win_cuda_flags(extra_postargs['nvcc_dlink'])
-            else:
-                cuda_dlink_post_cflags = None
-
-            sycl_cflags = None
-            sycl_post_cflags = None
-            sycl_dlink_post_cflags = None
-            if with_sycl:
-                sycl_cflags = common_cflags + win_filter_msvc_include_dirs(pp_opts) + _COMMON_SYCL_FLAGS
-                if isinstance(extra_postargs, dict):
-                    sycl_post_cflags = extra_postargs['sycl']
-                else:
-                    sycl_post_cflags = list(extra_postargs)
-                _append_sycl_targets_if_missing(sycl_post_cflags)
-                append_std17_if_no_std_present(sycl_cflags)
-                _append_sycl_std_if_no_std_present(sycl_cflags)
-                host_cflags = common_cflags + pp_opts + post_cflags
-                append_std17_if_no_std_present(host_cflags)
-
-                sycl_cflags = _nt_quote_args(sycl_cflags)
-                host_cflags = _nt_quote_args(host_cflags)
-
-                sycl_cflags += _wrap_sycl_host_flags(host_cflags)
-                sycl_dlink_post_cflags = _SYCL_DLINK_FLAGS.copy()
-                sycl_dlink_post_cflags += _get_sycl_device_flags(sycl_post_cflags)
-                sycl_post_cflags = _nt_quote_args(sycl_post_cflags)
-
-
-            _write_ninja_file_and_compile_objects(
-                sources=sources,
-                objects=objects,
-                cflags=cflags,
-                post_cflags=post_cflags,
-                cuda_cflags=cuda_cflags,
-                cuda_post_cflags=cuda_post_cflags,
-                cuda_dlink_post_cflags=cuda_dlink_post_cflags,
-                sycl_cflags=sycl_cflags,
-                sycl_post_cflags=sycl_post_cflags,
-                sycl_dlink_post_cflags=sycl_dlink_post_cflags,
-                build_directory=output_dir,
-                verbose=True,
-                with_cuda=with_cuda,
-                with_sycl=with_sycl)
-
-            # Return *all* object filenames, not just the ones we just built.
-            return objects
-        # Monkey-patch the _compile or compile method.
-        # https://github.com/python/cpython/blob/dc0284ee8f7a270b6005467f26d8e5773d76e959/Lib/distutils/ccompiler.py#L511  # codespell:ignore
-        if self.compiler.compiler_type == 'msvc':
-            if self.use_ninja:
-                self.compiler.compile = win_wrap_ninja_compile
-            else:
-                self.compiler.compile = win_wrap_single_compile
+        # Monkey-patch the _compile method.
+        if self.use_ninja:
+            self.compiler.compile = unix_wrap_ninja_compile
         else:
-            if self.use_ninja:
-                self.compiler.compile = unix_wrap_ninja_compile
-            else:
-                self.compiler._compile = unix_wrap_single_compile
+            self.compiler._compile = unix_wrap_single_compile
 
         if IS_HIP_EXTENSION and any(_ROCM_DLINK_MARKER in (ext.extra_link_args or []) for ext in self.extensions):
             _wrap_hip_dlink_link(self.compiler)
@@ -1391,26 +961,14 @@ class BuildExtension(_LazyBuildExt):
         return ext_filename
 
     def get_export_symbols(self, ext):
-        if IS_WINDOWS:
-            # Skips exporting the module "PyInit_" function that the
-            # distutils Extension.get_export_symbols would add to
-            # ext.export_symbols. Only relevant for Windows builds.
-            return ext.export_symbols
         return super().get_export_symbols(ext)
 
     def _check_abi(self) -> tuple[str, TorchVersion]:
-        # On some platforms, like Windows, compiler_cxx is not available.
         if hasattr(self.compiler, 'compiler_cxx'):
             compiler = self.compiler.compiler_cxx[0]
         else:
             compiler = get_cxx_compiler()
         _, version = get_compiler_abi_compatibility_and_version(compiler)
-        # Warn user if VC env is activated but `DISTUILS_USE_SDK` is not set.
-        if IS_WINDOWS and 'VSCMD_ARG_TGT_ARCH' in os.environ and 'DISTUTILS_USE_SDK' not in os.environ:
-            msg = ('It seems that the VC environment is activated but DISTUTILS_USE_SDK is not set.'
-                   'This may lead to multiple activations of the VC env.'
-                   'Please set `DISTUTILS_USE_SDK=1` and try again.')
-            raise UserWarning(msg)
         return compiler, version
 
     def _add_compile_flag(self, extension, flag) -> None:
@@ -1514,15 +1072,10 @@ def CppExtension(name, sources, *args, **kwargs):
     kwargs['library_dirs'] = library_dirs
 
     libraries = kwargs.get('libraries', [])
-    libraries.append('c10')
-    libraries.append('torch')
     libraries.append('torch_cpu')
     if not kwargs.get('py_limited_api', False):
         # torch_python uses more than the python limited api
         libraries.append('torch_python')
-    if IS_WINDOWS:
-        libraries.append("sleef")
-
     kwargs['libraries'] = libraries
 
     kwargs['language'] = 'c++'
@@ -1530,24 +1083,8 @@ def CppExtension(name, sources, *args, **kwargs):
 
 
 def _canonicalize_hip_source(source, build_dir):
-    """Return a canonical absolute path for a hipify source.
-
-    Only canonicalize sources that don't already live under ``build_dir``.
-    Realpath-ing every source would relocate a source that is legitimately
-    symlinked *into* the build dir to its real location outside it, which then
-    pushes the generated ``.hip`` file out of ``build_dir`` and breaks the
-    "paths relative to the setup.py directory" invariant. Restricting realpath
-    to sources outside ``build_dir`` still fixes the Windows ``subst`` drive /
-    symlinked-path case where a source resolves to a different spelling than
-    ``build_dir``. ``build_dir`` must already be resolved (``os.path.realpath``).
-    Only Windows needs this; on POSIX the abspath is returned unchanged, so a
-    file-level symlinked source keeps its generated ``.hip`` (and its quote
-    includes) next to the symlink rather than its target.
-    """
-    s_abs = os.path.abspath(source)
-    if not IS_WINDOWS or s_abs.startswith(build_dir + os.sep):
-        return s_abs
-    return os.path.realpath(source)
+    """Return the absolute path without relocating symlinked HIP sources."""
+    return os.path.abspath(source)
 
 
 def CUDAExtension(name, sources, *args, **kwargs):
@@ -1611,18 +1148,18 @@ def CUDAExtension(name, sources, *args, **kwargs):
     You can override the default behavior using `TORCH_CUDA_ARCH_LIST` to explicitly specify which
     CCs you want the extension to support:
 
-    ``TORCH_CUDA_ARCH_LIST="6.1 8.6" python build_my_extension.py``
-    ``TORCH_CUDA_ARCH_LIST="5.2 6.0 6.1 7.0 7.5 8.0 8.6+PTX" python build_my_extension.py``
+    ``TORCH_CUDA_ARCH_LIST="10.0 12.0" python build_my_extension.py``
+    ``TORCH_CUDA_ARCH_LIST="10.0 12.0+PTX" python build_my_extension.py``
 
     The +PTX option causes extension kernel binaries to include PTX instructions for the specified
     CC. PTX is an intermediate representation that allows kernels to runtime-compile for any CC >=
-    the specified CC (for example, 8.6+PTX generates PTX that can runtime-compile for any GPU with
-    CC >= 8.6). This improves your binary's forward compatibility. However, relying on older PTX to
-    provide forward compat by runtime-compiling for newer CCs can modestly reduce performance on
-    those newer CCs. If you know exact CC(s) of the GPUs you want to target, you're always better
-    off specifying them individually. For example, if you want your extension to run on 8.0 and 8.6,
-    "8.0+PTX" would work functionally because it includes PTX that can runtime-compile for 8.6, but
-    "8.0 8.6" would be better.
+    the specified CC (for example, 10.0+PTX generates PTX that can runtime-compile for any GPU
+    with CC >= 10.0). This improves your binary's forward compatibility. However, relying on older
+    PTX to provide forward compat by runtime-compiling for newer CCs can modestly reduce
+    performance on those newer CCs. If you know exact CC(s) of the GPUs you want to target, you're
+    always better off specifying them individually. For example, if you want your extension to run
+    on 10.0 and 12.0, "10.0+PTX" would work functionally because it includes PTX that can
+    runtime-compile for 12.0, but "10.0 12.0" would be better.
 
     Note that while it's possible to include all supported archs, the more archs get included the
     slower the building process will be, as it will build a separate kernel image for each arch.
@@ -1689,15 +1226,12 @@ def CUDAExtension(name, sources, *args, **kwargs):
     kwargs['library_dirs'] = library_dirs
 
     libraries = kwargs.get('libraries', [])
-    libraries.append('c10')
-    libraries.append('torch')
     libraries.append('torch_cpu')
     if not kwargs.get('py_limited_api', False):
         # torch_python uses more than the python limited api
         libraries.append('torch_python')
     if IS_HIP_EXTENSION:
         libraries.append('amdhip64')
-        libraries.append('c10_hip')
         libraries.append('torch_hip')
     else:
         libraries.append('cudart')
@@ -1793,8 +1327,8 @@ def CUDAExtension(name, sources, *args, **kwargs):
         extra_compile_args_dlink += [f'-L{x}' for x in library_dirs]
         extra_compile_args_dlink += [f'-l{x}' for x in dlink_libraries]
 
-        if (torch.version.cuda is not None) and TorchVersion(torch.version.cuda) >= '11.2':
-            extra_compile_args_dlink += ['-dlto']   # Device Link Time Optimization started from cuda 11.2
+        if torch.version.cuda is not None:
+            extra_compile_args_dlink += ['-dlto']
 
         extra_compile_args['nvcc_dlink'] = extra_compile_args_dlink
 
@@ -1841,7 +1375,7 @@ def SyclExtension(name, sources, *args, **kwargs):
         ...     SyclExtension(
         ...                 name='xpu_extension',
         ...                 sources=['extension.cpp', 'extension_kernel.cpp'],
-        ...                 extra_compile_args={'cxx': ['-g', '-std=c++20', '-fPIC']})
+        ...                 extra_compile_args={'cxx': ['-g', '-std=c++23', '-fPIC']})
         ...     ],
         ...     cmdclass={
         ...         'build_ext': BuildExtension
@@ -1853,7 +1387,7 @@ def SyclExtension(name, sources, *args, **kwargs):
     `TORCH_XPU_ARCH_LIST` to explicitly specify which device architectures you want the extension
     to support:
 
-    ``TORCH_XPU_ARCH_LIST="pvc,xe-lpg" python build_my_extension.py``
+    ``TORCH_XPU_ARCH_LIST="bmg,lnl-m,ptl-h" python build_my_extension.py``
 
     Note that while it's possible to include all supported archs, the more archs get included the
     slower the building process will be, as it will build a separate kernel image for each arch.
@@ -1865,9 +1399,6 @@ def SyclExtension(name, sources, *args, **kwargs):
     kwargs["library_dirs"] = library_dirs
 
     libraries = kwargs.get("libraries", [])
-    libraries.append("c10")
-    libraries.append("c10_xpu")
-    libraries.append("torch")
     libraries.append("torch_cpu")
     libraries.append("sycl")
     if not kwargs.get('py_limited_api', False):
@@ -1902,7 +1433,6 @@ def include_paths(device_type: str = "cpu", torch_include_dirs=True) -> list[str
             os.path.join(lib_include, 'torch', 'csrc', 'api', 'include'),
         ])
     if device_type == "cuda" and IS_HIP_EXTENSION:
-        paths.append(os.path.join(lib_include, 'THH'))
         rocm_home_include = _join_rocm_home('include')
         # Distros that package ROCm under /usr give /usr/include; see the CUDA branch below.
         if rocm_home_include != '/usr/include':
@@ -1933,7 +1463,7 @@ def include_paths(device_type: str = "cpu", torch_include_dirs=True) -> list[str
     return paths
 
 
-def library_paths(device_type: str = "cpu", torch_include_dirs: bool = True, cross_target_platform: str | None = None) -> list[str]:
+def library_paths(device_type: str = "cpu", torch_include_dirs: bool = True) -> list[str]:
     """
     Get the library paths required to build a C++ or CUDA extension.
 
@@ -1953,37 +1483,27 @@ def library_paths(device_type: str = "cpu", torch_include_dirs: bool = True, cro
     if device_type == "cuda" and IS_HIP_EXTENSION:
         lib_dir = 'lib'
         paths.append(_join_rocm_home(lib_dir))
+        if ROCM_DEVEL_HOME is not None:
+            paths.append(os.path.join(ROCM_DEVEL_HOME, lib_dir))
         if HIP_HOME is not None:
             paths.append(os.path.join(HIP_HOME, 'lib'))
     elif device_type == "cuda":
-        if cross_target_platform == "windows":
-            lib_dir = os.path.join('lib', 'x64')
-            if WINDOWS_CUDA_HOME is None:
-                raise RuntimeError("Need to set WINDOWS_CUDA_HOME for windows cross-compilation")
-            paths.append(os.path.join(WINDOWS_CUDA_HOME, lib_dir))
-        else:
-            if IS_WINDOWS:
-                lib_dir = _windows_cuda_lib_dir()
-            else:
-                lib_dir = 'lib64'
-                if (not os.path.exists(_join_cuda_home(lib_dir)) and
-                        os.path.exists(_join_cuda_home('lib'))):
-                    # 64-bit CUDA may be installed in 'lib' (see e.g. gh-16955)
-                    # Note that it's also possible both don't exist (see
-                    # _find_cuda_home) - in that case we stay with 'lib64'.
-                    lib_dir = 'lib'
+        lib_dir = 'lib64'
+        if (not os.path.exists(_join_cuda_home(lib_dir)) and
+                os.path.exists(_join_cuda_home('lib'))):
+            # 64-bit CUDA may be installed in 'lib' (see e.g. gh-16955)
+            # Note that it's also possible both don't exist (see
+            # _find_cuda_home) - in that case we stay with 'lib64'.
+            lib_dir = 'lib'
 
-            paths.append(_join_cuda_home(lib_dir))
-            if CUDNN_HOME is not None:
-                paths.append(os.path.join(CUDNN_HOME, lib_dir))
+        paths.append(_join_cuda_home(lib_dir))
+        if CUDNN_HOME is not None:
+            paths.append(os.path.join(CUDNN_HOME, lib_dir))
     elif device_type == "xpu":
-        if IS_WINDOWS:
-            lib_dir = os.path.join('lib', 'x64')
-        else:
-            lib_dir = 'lib64'
-            if (not os.path.exists(_join_sycl_home(lib_dir)) and
-                    os.path.exists(_join_sycl_home('lib'))):
-                lib_dir = 'lib'
+        lib_dir = 'lib64'
+        if (not os.path.exists(_join_sycl_home(lib_dir)) and
+                os.path.exists(_join_sycl_home('lib'))):
+            lib_dir = 'lib'
 
         paths.append(_join_sycl_home(lib_dir))
 
@@ -2115,10 +1635,6 @@ def load(name,
         is_standalone,
         keep_intermediates=keep_intermediates)
 
-@deprecated("PyBind11 ABI handling is internal to PyBind11; this will be removed after PyTorch 2.9.0")
-def _get_pybind11_abi_build_flags() -> list[str]:
-    return []
-
 def check_compiler_is_gcc(compiler) -> bool:
     if not IS_LINUX:
         return False
@@ -2246,7 +1762,7 @@ def _check_and_build_extension_h_precompiler_headers(
     if not is_standalone:
         common_cflags += ['-DTORCH_API_INCLUDE_EXTENSION_H']
 
-    common_cflags += ['-std=c++20', '-fPIC']
+    common_cflags += ['-std=c++23', '-fPIC']
     common_cflags_str = listToString(common_cflags)
 
     pch_cmd = format_precompiler_header_cmd(compiler, head_file, head_file_pch, common_cflags_str, torch_include_dirs_str, extra_cflags_str, extra_include_paths_str)
@@ -2548,12 +2064,7 @@ def _jit_compile(name,
                 if IS_HIP_EXTENSION and (with_cuda or with_cudnn):
                     if hipify_python is None:
                         raise AssertionError("expected hipify_python to be not None")
-                    # Canonicalize sources that don't already live under the build
-                    # directory (same reasoning as `CUDAExtension`): this fixes the
-                    # Windows `subst` drive / symlinked-path case where a caller-supplied
-                    # source resolves to a different spelling than `build_directory`,
-                    # without relocating sources symlinked into the build directory.
-                    build_dir_real = os.path.realpath(build_directory) if IS_WINDOWS else build_directory
+                    build_dir_real = build_directory
 
                     hipify_result = hipify_python.hipify(
                         project_directory=build_dir_real,
@@ -2609,14 +2120,7 @@ def _jit_compile(name,
     return _import_module_from_library(name, build_directory, is_python_module)
 
 def _get_hipcc_path():
-    if IS_WINDOWS:
-        # This selects a HIP SDK layout, so it gates on the HIP version rather
-        # than the ROCm release version. Never None here: callers are behind
-        # IS_HIP_EXTENSION, which implies torch.version.hip is set.
-        hipcc_exe = 'hipcc.exe' if HIP_VERSION >= (6, 4) else 'hipcc.bat'  # type: ignore[operator]
-        return _join_rocm_home('bin', hipcc_exe)
-    else:
-        return _join_rocm_home('bin', 'hipcc')
+    return _join_rocm_home('bin', 'hipcc')
 
 def _write_ninja_file_and_compile_objects(
         sources: list[str],
@@ -2774,57 +2278,24 @@ def verify_ninja_availability() -> None:
 
 
 def _prepare_ldflags(extra_ldflags, with_cuda, with_sycl, verbose, is_standalone):
-    if IS_WINDOWS:
-        python_lib_path = os.path.join(sys.base_exec_prefix, 'libs')
+    extra_ldflags.append(f'-L{TORCH_LIB_PATH}')
+    if with_cuda and not IS_HIP_EXTENSION:
+        extra_ldflags.append('-lc10_cuda')
+    extra_ldflags.append('-ltorch_cpu')
+    if with_cuda:
+        extra_ldflags.append('-ltorch_hip' if IS_HIP_EXTENSION else '-ltorch_cuda')
+    if with_sycl:
+        extra_ldflags.append('-ltorch_xpu')
+    if not is_standalone:
+        extra_ldflags.append('-ltorch_python')
 
-        extra_ldflags.append('c10.lib')
-        if with_cuda:
-            extra_ldflags.append('c10_hip.lib' if IS_HIP_EXTENSION else 'c10_cuda.lib')
-        if with_sycl:
-            extra_ldflags.append('c10_xpu.lib')
-        extra_ldflags.append('torch_cpu.lib')
-        if with_cuda:
-            extra_ldflags.append('torch_hip.lib' if IS_HIP_EXTENSION else 'torch_cuda.lib')
-            # /INCLUDE is used to ensure torch_cuda is linked against in a project that relies on it.
-            # Related issue: https://github.com/pytorch/pytorch/issues/31611
-            extra_ldflags.append('-INCLUDE:?warp_size@cuda@at@@YAHXZ')
-        if with_sycl:
-            extra_ldflags.append('torch_xpu.lib')
-        extra_ldflags.append('torch.lib')
-        extra_ldflags.append(f'/LIBPATH:{TORCH_LIB_PATH}')
-        if not is_standalone:
-            extra_ldflags.append('torch_python.lib')
-            extra_ldflags.append(f'/LIBPATH:{python_lib_path}')
-
-    else:
-        extra_ldflags.append(f'-L{TORCH_LIB_PATH}')
-        extra_ldflags.append('-lc10')
-        if with_cuda:
-            extra_ldflags.append('-lc10_hip' if IS_HIP_EXTENSION else '-lc10_cuda')
-        if with_sycl:
-            extra_ldflags.append('-lc10_xpu')
-        extra_ldflags.append('-ltorch_cpu')
-        if with_cuda:
-            extra_ldflags.append('-ltorch_hip' if IS_HIP_EXTENSION else '-ltorch_cuda')
-        if with_sycl:
-            extra_ldflags.append('-ltorch_xpu')
-        extra_ldflags.append('-ltorch')
-        if not is_standalone:
-            extra_ldflags.append('-ltorch_python')
-
-        if is_standalone:
-            extra_ldflags.append(f"-Wl,-rpath,{TORCH_LIB_PATH}")
+    if is_standalone:
+        extra_ldflags.append(f"-Wl,-rpath,{TORCH_LIB_PATH}")
 
     if with_cuda:
         if verbose:
             logger.info('Detected CUDA files, patching ldflags')
-        if IS_WINDOWS and not IS_HIP_EXTENSION:
-            cuda_lib_dir = _windows_cuda_lib_dir()
-            extra_ldflags.append(f'/LIBPATH:{_join_cuda_home(cuda_lib_dir)}')
-            extra_ldflags.append('cudart.lib')
-            if CUDNN_HOME is not None:
-                extra_ldflags.append(f'/LIBPATH:{os.path.join(CUDNN_HOME, _windows_cuda_lib_dir())}')
-        elif not IS_HIP_EXTENSION:
+        if not IS_HIP_EXTENSION:
             extra_lib_dir = "lib64"
             if (not os.path.exists(_join_cuda_home(extra_lib_dir)) and
                     os.path.exists(_join_cuda_home("lib"))):
@@ -2835,20 +2306,14 @@ def _prepare_ldflags(extra_ldflags, with_cuda, with_sycl, verbose, is_standalone
             extra_ldflags.append('-lcudart')
             if CUDNN_HOME is not None:
                 extra_ldflags.append(f'-L{os.path.join(CUDNN_HOME, "lib64")}')
-        elif IS_HIP_EXTENSION:
-            if IS_WINDOWS:
-                extra_ldflags.append(f'/LIBPATH:{_join_rocm_home("lib")}')
-                extra_ldflags.append('amdhip64.lib')
-            else:
-                extra_ldflags.append(f'-L{_join_rocm_home("lib")}')
-                extra_ldflags.append('-lamdhip64')
-    if with_sycl:
-        if IS_WINDOWS:
-            extra_ldflags.append(f'/LIBPATH:{_join_sycl_home("lib")}')
-            extra_ldflags.append('sycl.lib')
         else:
-            extra_ldflags.append(f'-L{_join_sycl_home("lib")}')
-            extra_ldflags.append('-lsycl')
+            extra_ldflags.append(f'-L{_join_rocm_home("lib")}')
+            if ROCM_DEVEL_HOME is not None:
+                extra_ldflags.append(f'-L{os.path.join(ROCM_DEVEL_HOME, "lib")}')
+            extra_ldflags.append('-lamdhip64')
+    if with_sycl:
+        extra_ldflags.append(f'-L{_join_sycl_home("lib")}')
+        extra_ldflags.append('-lsycl')
     return extra_ldflags
 
 
@@ -2861,8 +2326,8 @@ def _get_cuda_arch_flags(cflags: list[str] | None = None) -> list[str]:
     For an added "+PTX", an additional
     ``-gencode=arch=compute_xx,code=compute_xx`` is added.
 
-    See select_compute_arch.cmake for corresponding named and supported arches
-    when building with CMake.
+    See torch_cuda_select_nvcc_arch_flags in cmake/public/utils.cmake for the
+    corresponding named and supported arches when building with CMake.
     """
     # If cflags is given, there may already be user-provided arch flags in it
     # (from `extra_compile_args`)
@@ -2870,39 +2335,29 @@ def _get_cuda_arch_flags(cflags: list[str] | None = None) -> list[str]:
         for flag in cflags:
             if 'TORCH_EXTENSION_NAME' in flag:
                 continue
-            if 'arch' in flag:
+            if flag.startswith((
+                '-arch',
+                '-gencode',
+                '--generate-code',
+                '--gpu-architecture',
+            )):
                 return []
 
     # Note: keep combined names ("arch1+arch2") above single names, otherwise
     # string replacement may not do the right thing
     named_arches = collections.OrderedDict([
-        ('Kepler+Tesla', '3.7'),
-        ('Kepler', '3.5+PTX'),
-        ('Maxwell+Tegra', '5.3'),
-        ('Maxwell', '5.0;5.2+PTX'),
-        ('Pascal', '6.0;6.1+PTX'),
-        ('Volta+Tegra', '7.2'),
-        ('Volta', '7.0+PTX'),
-        ('Turing', '7.5+PTX'),
-        ('Ampere+Tegra', '8.7'),
-        ('Ampere', '8.0;8.6+PTX'),
-        ('Ada', '8.9+PTX'),
-        ('Hopper', '9.0+PTX'),
         ('Blackwell+Tegra', '11.0'),
         ('Blackwell', '10.0;10.3;12.0;12.1+PTX'),
         ('Rubin', '10.7+PTX'),
     ])
 
-    supported_arches = ['3.5', '3.7', '5.0', '5.2', '5.3', '6.0', '6.1', '6.2',
-                        '7.0', '7.2', '7.5', '8.0', '8.6', '8.7', '8.9', '9.0', '9.0a',
-                        '10.0', '10.0a', '11.0', '11.0a', '10.3', '10.3a', '10.7', '10.7a',
-                        '12.0', '12.0a', '12.1', '12.1a']
+    supported_arches = ['10.0', '10.0a', '11.0', '11.0a',
+                        '10.3', '10.3a', '10.7', '10.7a', '12.0', '12.0a', '12.1', '12.1a']
     valid_arch_strings = supported_arches + [s + "+PTX" for s in supported_arches]
 
-    # The default is sm_30 for CUDA 9.x and 10.x
     # First check for an env var (same as used by the main setup.py)
-    # Can be one or more architectures, e.g. "6.1" or "3.5;5.2;6.0;6.1;7.0+PTX"
-    # See cmake/Modules_CUDA_fix/upstream/FindCUDA/select_compute_arch.cmake
+    # Can be one or more architectures, e.g. "8.9" or "8.9;9.0;10.0+PTX"
+    # See torch_cuda_select_nvcc_arch_flags in cmake/public/utils.cmake
     _arch_list = os.environ.get('TORCH_CUDA_ARCH_LIST', None)
 
     # If not given or set as native, determine what's best for the GPU / CUDA version that can be found
@@ -3153,37 +2608,11 @@ def _get_num_workers(verbose: bool) -> int | None:
     return None
 
 
-def _get_vc_env(vc_arch: str) -> dict[str, str]:
-    try:
-        from setuptools import distutils  # type: ignore[attr-defined]
-
-        return distutils._msvccompiler._get_vc_env(vc_arch)
-    except AttributeError:
-        try:
-            from setuptools._distutils import _msvccompiler
-            return _msvccompiler._get_vc_env(vc_arch)  # type: ignore[attr-defined]
-        except AttributeError:
-            from setuptools._distutils.compilers.C import msvc
-            return msvc._get_vc_env(vc_arch)  # type: ignore[attr-defined]
-
 def _run_ninja_build(build_directory: str, verbose: bool, error_prefix: str) -> None:
     command = ['ninja', '-v']
     num_workers = _get_num_workers(verbose)
     if num_workers is not None:
         command.extend(['-j', str(num_workers)])
-    env = os.environ.copy()
-    # Try to activate the vc env for the users
-    if IS_WINDOWS and 'VSCMD_ARG_TGT_ARCH' not in env:
-        from setuptools import distutils  # type: ignore[attr-defined]
-
-        plat_name = distutils.util.get_platform()
-        plat_spec = PLAT_TO_VCVARS[plat_name]
-        vc_env = {k.upper(): v for k, v in _get_vc_env(plat_spec).items()}
-        for k, v in env.items():
-            uk = k.upper()
-            if uk not in vc_env:
-                vc_env[uk] = v
-        env = vc_env
     try:
         sys.stdout.flush()
         sys.stderr.flush()
@@ -3202,12 +2631,11 @@ def _run_ninja_build(build_directory: str, verbose: bool, error_prefix: str) -> 
         stdout_fileno = 1
         subprocess.run(
             command,
-            shell=IS_WINDOWS and IS_HIP_EXTENSION,
+            shell=False,
             stdout=stdout_fileno if verbose else subprocess.PIPE,
             stderr=subprocess.STDOUT,
             cwd=build_directory,
-            check=True,
-            env=env)
+            check=True)
     except subprocess.CalledProcessError as e:
         # Python 2 and 3 compatible way of getting the error object.
         _, error, _ = sys.exc_info()
@@ -3221,13 +2649,6 @@ def _run_ninja_build(build_directory: str, verbose: bool, error_prefix: str) -> 
 
 
 def _get_exec_path(module_name, path):
-    if IS_WINDOWS and TORCH_LIB_PATH not in os.getenv('PATH', '').split(';'):
-        torch_lib_in_path = any(
-            os.path.exists(p) and os.path.samefile(p, TORCH_LIB_PATH)
-            for p in os.getenv('PATH', '').split(';')
-        )
-        if not torch_lib_in_path:
-            os.environ['PATH'] = f"{TORCH_LIB_PATH};{os.getenv('PATH', '')}"
     return os.path.join(path, f'{module_name}{EXEC_EXT}')
 
 
@@ -3278,9 +2699,9 @@ def _write_ninja_file_to_build_library(path,
     else:
         system_includes = include_paths("cpu")
     # sysconfig.get_path('include') gives us the location of Python.h
-    # Explicitly specify 'posix_prefix' scheme on non-Windows platforms to workaround error on some MacOS
+    # Explicitly specify 'posix_prefix' to work around an error on some macOS
     # installations where default `get_path` points to non-existing `/Library/Python/M.m/include` folder
-    python_include_path = sysconfig.get_path('include', scheme='nt' if IS_WINDOWS else 'posix_prefix')
+    python_include_path = sysconfig.get_path('include', scheme='posix_prefix')
     if python_include_path is not None:
         system_includes.append(python_include_path)
 
@@ -3289,51 +2710,25 @@ def _write_ninja_file_to_build_library(path,
         common_cflags.append(f'-DTORCH_EXTENSION_NAME={name}')
         common_cflags.append('-DTORCH_API_INCLUDE_EXTENSION_H')
 
-    # Windows does not understand `-isystem` and quotes flags later.
-    if IS_WINDOWS:
-        common_cflags += [f'-I{include}' for include in user_includes + system_includes]
-    else:
-        common_cflags += [f'-I{shlex.quote(include)}' for include in user_includes]
-        common_cflags += [f'-isystem {shlex.quote(include)}' for include in system_includes]
+    common_cflags += [f'-I{shlex.quote(include)}' for include in user_includes]
+    common_cflags += [f'-isystem {shlex.quote(include)}' for include in system_includes]
 
-    if IS_WINDOWS:
-        COMMON_HIP_FLAGS.extend(['-fms-runtime-lib=dll'])
-        cflags = common_cflags + ['/std:c++20'] + extra_cflags
-        cflags += COMMON_MSVC_FLAGS + (COMMON_HIP_FLAGS if IS_HIP_EXTENSION else [])
-        cflags = _nt_quote_args(cflags)
-    else:
-        cflags = common_cflags + ['-fPIC', '-std=c++20'] + extra_cflags
+    cflags = common_cflags + ['-fPIC', '-std=c++23'] + extra_cflags
 
     if with_cuda and IS_HIP_EXTENSION:
-        # On Windows, extra_cflags may hold MSVC-syntax flags (/O2, /std:c++17)
-        # for cl.exe or clang-cl. hipcc's clang driver reads those as input file
-        # paths, so drop them; dash-style flags (-DFOO, -I..., -O3) still apply.
-        hip_host_cflags = [f for f in extra_cflags if not f.startswith('/')] if IS_WINDOWS else extra_cflags
-        cuda_flags = ['-DWITH_HIP'] + common_cflags + hip_host_cflags + COMMON_HIP_FLAGS + COMMON_HIPCC_FLAGS
-        cuda_flags = cuda_flags + ['-std=c++20']
+        cuda_flags = ['-DWITH_HIP'] + common_cflags + extra_cflags + COMMON_HIP_FLAGS + COMMON_HIPCC_FLAGS
+        cuda_flags = cuda_flags + ['-std=c++23']
         cuda_flags += _get_rocm_arch_flags(cuda_flags + extra_cuda_cflags)
         cuda_flags += extra_cuda_cflags
-        if IS_WINDOWS:
-            cuda_flags = _nt_quote_args(cuda_flags)
     elif with_cuda:
         cuda_flags = common_cflags + COMMON_NVCC_FLAGS + _get_cuda_arch_flags(extra_cuda_cflags)
-        if IS_WINDOWS:
-            for flag in COMMON_MSVC_FLAGS:
-                cuda_flags = ['-Xcompiler', flag] + cuda_flags
-            cuda_flags = _windows_nvcc_host_preprocessor_flags() + cuda_flags
-            for ignore_warning in MSVC_IGNORE_CUDAFE_WARNINGS:
-                cuda_flags = ['-Xcudafe', '--diag_suppress=' + ignore_warning] + cuda_flags
-            cuda_flags = cuda_flags + ['-std=c++20']
-            cuda_flags = _nt_quote_args(cuda_flags)
-            cuda_flags += _nt_quote_args(extra_cuda_cflags)
-        else:
-            cuda_flags += ['--compiler-options', "'-fPIC'"]
-            cuda_flags += extra_cuda_cflags
-            if not any(flag.startswith('-std=') for flag in cuda_flags):
-                cuda_flags.append('-std=c++20')
-            cc_env = os.getenv("CC")
-            if cc_env is not None:
-                cuda_flags = ['-ccbin', cc_env] + cuda_flags
+        cuda_flags += ['--compiler-options', "'-fPIC'"]
+        cuda_flags += extra_cuda_cflags
+        if not any(flag.startswith('-std=') for flag in cuda_flags):
+            cuda_flags.append('-std=c++23')
+        cc_env = os.getenv("CC")
+        if cc_env is not None:
+            cuda_flags = ['-ccbin', cc_env] + cuda_flags
     else:
         cuda_flags = None
 
@@ -3374,9 +2769,6 @@ def _write_ninja_file_to_build_library(path,
     # The darwin linker needs explicit consent to ignore unresolved symbols.
     if IS_MACOS:
         ldflags.append('-undefined dynamic_lookup')
-    elif IS_WINDOWS:
-        ldflags = _nt_quote_args(ldflags)
-
     ext = EXEC_EXT if is_standalone else LIB_EXT
     library_target = f'{name}{ext}'
 
@@ -3492,19 +2884,10 @@ e.
 
     # See https://ninja-build.org/build.ninja.html for reference.
     compile_rule = ['rule compile']
-    if IS_WINDOWS:
-        compiler_name = "$cxx" if IS_HIP_EXTENSION else "cl"
-        compile_rule.append(
-            f'  command = {compiler_name} '
-            '/showIncludes $cflags -c $in /Fo$out $post_cflags'  # codespell:ignore
-        )
-        if not IS_HIP_EXTENSION:
-            compile_rule.append('  deps = msvc')
-    else:
-        compile_rule.append(
-            '  command = $cxx -MMD -MF $out.d $cflags -c $in -o $out $post_cflags')
-        compile_rule.append('  depfile = $out.d')
-        compile_rule.append('  deps = gcc')
+    compile_rule.append(
+        '  command = $cxx -MMD -MF $out.d $cflags -c $in -o $out $post_cflags')
+    compile_rule.append('  depfile = $out.d')
+    compile_rule.append('  deps = gcc')
 
     if with_cuda:
         cuda_compile_rule = ['rule cuda_compile']
@@ -3539,9 +2922,6 @@ e.
             rule = 'sycl_compile'
         else:
             rule = 'compile'
-        if IS_WINDOWS:
-            source_file = source_file.replace(':', '$:')
-            object_file = object_file.replace(':', '$:')
         source_file = source_file.replace(" ", "$ ")
         object_file = object_file.replace(" ", "$ ")
         build.append(f'build {object_file}: {rule} {source_file}')
@@ -3557,13 +2937,8 @@ e.
 
     if sycl_dlink_post_cflags:
         sycl_devlink_out = os.path.join(os.path.dirname(objects[0]), "sycl_dlink.o")
-        if IS_WINDOWS:
-            sycl_devlink_objects = [obj.replace(":", "$:") for obj in objects]
-            objects += [sycl_devlink_out]
-            sycl_devlink_out = sycl_devlink_out.replace(":", "$:")
-        else:
-            sycl_devlink_objects = list(objects)
-            objects += [sycl_devlink_out]
+        sycl_devlink_objects = list(objects)
+        objects += [sycl_devlink_out]
         sycl_devlink_rule = ["rule sycl_devlink"]
         sycl_devlink_rule.append(
             "  command = $sycl $in -o $out $sycl_dlink_post_cflags"
@@ -3576,16 +2951,7 @@ e.
 
     if library_target is not None:
         link_rule = ['rule link']
-        if IS_WINDOWS:
-            cl_paths = subprocess.check_output(['where',
-                                                'cl']).decode(*SUBPROCESS_DECODE_ARGS).split('\r\n')
-            if len(cl_paths) >= 1:
-                cl_path = os.path.dirname(cl_paths[0]).replace(':', '$:')
-            else:
-                raise RuntimeError("MSVC is required to load C++ extensions")
-            link_rule.append(f'  command = "{cl_path}/link.exe" $in /nologo $ldflags /out:$out')
-        else:
-            link_rule.append('  command = $cxx $in $ldflags -o $out')
+        link_rule.append('  command = $cxx $in $ldflags -o $out')
 
         link = [f'build {library_target}: link {" ".join(objects)}']
 

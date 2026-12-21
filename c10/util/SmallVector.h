@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <concepts>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -34,6 +35,7 @@
 #include <limits>
 #include <memory>
 #include <ostream>
+#include <ranges>
 #include <type_traits>
 #include <utility>
 
@@ -69,6 +71,11 @@ class C10_API SmallVectorBase {
   /// This is an implementation of the grow() method which only works
   /// on POD-like data types and is out of line to reduce code duplication.
   /// This function will report a fatal error if it cannot increase capacity.
+  // FirstEl is only compared with BeginX, never dereferenced. Tell GCC that
+  // passing the address of uninitialized inline storage does not read it.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 10
+  __attribute__((access(none, 2)))
+#endif
   void grow_pod(const void* FirstEl, size_t MinSize, size_t TSize);
 
  public:
@@ -132,7 +139,17 @@ class SmallVectorTemplateCommon
   // Space after 'FirstEl' is clobbered, do not add any instance vars after it.
 
  protected:
+  // getFirstEl() derives a pointer from `this` while the object is still under
+  // construction, which GCC 16 reports as a possible uninitialized read of
+  // `<unknown>`. There is nothing uninitialized here: only `this` is read.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
   SmallVectorTemplateCommon(size_t Size) : Base(getFirstEl(), Size) {}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
   void grow_pod(size_t MinSize, size_t TSize) {
     Base::grow_pod(getFirstEl(), MinSize, TSize);
@@ -747,6 +764,28 @@ class SmallVectorImpl : public SmallVectorTemplateBase<T> {
     append(RHS.begin(), RHS.end());
   }
 
+  /// Add the elements of \p Range to the end. Mirrors
+  /// std::vector::append_range, so a SmallVector can stand in wherever a call
+  /// site spells the C++23 form. Sized ranges grow the buffer once.
+  template <std::ranges::input_range R>
+    requires std::convertible_to<std::ranges::range_reference_t<R>, T>
+  void append_range(R&& Range) {
+    if constexpr (
+        std::ranges::forward_range<R> && std::ranges::common_range<R> &&
+        requires {
+          this->append(std::ranges::begin(Range), std::ranges::end(Range));
+        }) {
+      append(std::ranges::begin(Range), std::ranges::end(Range));
+    } else {
+      if constexpr (std::ranges::sized_range<R> || std::ranges::forward_range<R>) {
+        this->reserve(this->size() + std::ranges::distance(Range));
+      }
+      for (auto&& Elt : Range) {
+        this->push_back(std::forward<decltype(Elt)>(Elt));
+      }
+    }
+  }
+
   void assign(size_type NumElts, ValueParamT Elt) {
     // Note that Elt could be an internal reference.
     if (NumElts > this->capacity()) {
@@ -1198,21 +1237,13 @@ struct alignas(T) SmallVectorStorage<T, 0> {};
 template <typename T, unsigned N>
 class /* LLVM_GSL_OWNER */ SmallVector;
 
-/// Helper class for calculating the default number of inline elements for
-/// `SmallVector<T>`.
-///
-/// This should be migrated to a constexpr function when our minimum
-/// compiler support is enough for multi-statement constexpr functions.
+/// The default number of inline elements for `SmallVector<T>`, chosen so that
+/// 1. there is at least one inlined element, and
+/// 2. `sizeof(SmallVector<T>) <= kPreferredSmallVectorSizeof` unless that
+///    contradicts 1.
 template <typename T>
-struct CalculateSmallVectorDefaultInlinedElements {
-  // Parameter controlling the default number of inlined elements
-  // for `SmallVector<T>`.
-  //
-  // The default number of inlined elements ensures that
-  // 1. There is at least one inlined element.
-  // 2. `sizeof(SmallVector<T>) <= kPreferredSmallVectorSizeof` unless
-  // it contradicts 1.
-  static constexpr size_t kPreferredSmallVectorSizeof = 64;
+constexpr size_t calculateSmallVectorDefaultInlinedElements() {
+  constexpr size_t kPreferredSmallVectorSizeof = 64;
 
   // static_assert that sizeof(T) is not "too big".
   //
@@ -1245,12 +1276,11 @@ struct CalculateSmallVectorDefaultInlinedElements {
 
   // Discount the size of the header itself when calculating the maximum inline
   // bytes.
-  static constexpr size_t PreferredInlineBytes =
+  constexpr size_t PreferredInlineBytes =
       kPreferredSmallVectorSizeof - sizeof(SmallVector<T, 0>);
-  static constexpr size_t NumElementsThatFit = PreferredInlineBytes / sizeof(T);
-  static constexpr size_t value =
-      NumElementsThatFit == 0 ? 1 : NumElementsThatFit;
-};
+  constexpr size_t NumElementsThatFit = PreferredInlineBytes / sizeof(T);
+  return NumElementsThatFit == 0 ? 1 : NumElementsThatFit;
+}
 
 /// This is a 'vector' (really, a variable-sized array), optimized
 /// for the case when the array is small.  It contains some number of elements
@@ -1270,7 +1300,7 @@ struct CalculateSmallVectorDefaultInlinedElements {
 /// \see https://llvm.org/docs/ProgrammersManual.html#llvm-adt-smallvector-h
 template <
     typename T,
-    unsigned N = CalculateSmallVectorDefaultInlinedElements<T>::value>
+    unsigned N = calculateSmallVectorDefaultInlinedElements<T>()>
 class /* LLVM_GSL_OWNER */ SmallVector : public SmallVectorImpl<T>,
                                          SmallVectorStorage<T, N> {
  public:
@@ -1438,8 +1468,7 @@ template <unsigned Size, typename R>
 template <typename R>
 [[nodiscard]] SmallVector<
     ValueTypeFromRangeType<R>,
-    CalculateSmallVectorDefaultInlinedElements<
-        ValueTypeFromRangeType<R>>::value>
+    calculateSmallVectorDefaultInlinedElements<ValueTypeFromRangeType<R>>()>
 // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
 to_vector(R&& Range) {
   return {std::begin(Range), std::end(Range)};

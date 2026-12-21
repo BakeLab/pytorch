@@ -12,11 +12,6 @@
 #include <torch/csrc/dynamo/framelocals_mapping.h>
 #include <torch/csrc/dynamo/guards.h>
 
-#if IS_PYTHON_3_12_PLUS
-#define _PyCode_GetExtra PyUnstable_Code_GetExtra
-#define _PyCode_SetExtra PyUnstable_Code_SetExtra
-#endif
-
 namespace {
 // Short-term fix for: https://github.com/pytorch/pytorch/issues/166926
 #ifdef Py_GIL_DISABLED
@@ -64,12 +59,6 @@ class CodeLock {
 // hands the old state back instead of deleting it there.
 thread_local ExtraState** deferred_destroy = nullptr;
 
-ExtraState* get_extra_state(PyCodeObject* code) {
-  ExtraState* extra = nullptr;
-  _PyCode_GetExtra((PyObject*)code, extra_index, (void**)&extra);
-  return extra;
-}
-
 ExtraState* get_or_init_extra_state(PyCodeObject* code) {
   ExtraState* extra_state = get_extra_state(code);
   if (extra_state != nullptr) {
@@ -77,7 +66,7 @@ ExtraState* get_or_init_extra_state(PyCodeObject* code) {
   }
   extra_state = new ExtraState();
   NULL_CHECK(extra_state);
-  _PyCode_SetExtra((PyObject*)code, extra_index, extra_state);
+  set_extra_state(code, extra_state);
   // freed by destroy_extra_state (since we need to pass these objects to C)
   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
   return extra_state;
@@ -153,7 +142,7 @@ void set_region_exec_strategy(
   }
 }
 
-bool backend_match(PyObject* saved_backend, PyObject* backend) {
+static bool backend_match(PyObject* saved_backend, PyObject* backend) {
   // Pointer equality check for common case
   if (saved_backend != backend) {
     int result = PyObject_RichCompareBool(saved_backend, backend, Py_EQ);
@@ -273,6 +262,12 @@ std::vector<CacheEntry*> find_entries(
 
 } // namespace
 
+ExtraState* get_extra_state(PyCodeObject* code) {
+  ExtraState* extra = nullptr;
+  PyUnstable_Code_GetExtra((PyObject*)code, extra_index, (void**)&extra);
+  return extra;
+}
+
 Py_ssize_t extra_index = -1;
 
 std::list<CacheEntry>& ExtraState::cache_entry_list(
@@ -348,7 +343,7 @@ void destroy_extra_state(void* obj) {
 }
 
 void set_extra_state(PyCodeObject* code, ExtraState* extra_state) {
-  // Python 3.12 frees the old value before it stores the new one, and freeing
+  // Python 3.12+ frees the old value before it stores the new one, and freeing
   // cache entries runs Python, so another thread could otherwise find a state
   // being torn down still in the slot.  Clear the slot first, then delete.
   ExtraState* old_extra_state = nullptr;
@@ -356,7 +351,7 @@ void set_extra_state(PyCodeObject* code, ExtraState* extra_state) {
     CodeLock lock(code);
     CHECK(extra_state == nullptr || get_extra_state(code) != extra_state);
     deferred_destroy = &old_extra_state;
-    _PyCode_SetExtra((PyObject*)code, extra_index, extra_state);
+    PyUnstable_Code_SetExtra((PyObject*)code, extra_index, extra_state);
     deferred_destroy = nullptr;
   }
   delete old_extra_state;
@@ -594,7 +589,7 @@ py::list _debug_get_cache_entry_list(const py::handle& code_obj) {
       for (auto& kv : extra->cache_entry_map) {
         ids.push_back(kv.first);
       }
-      std::sort(ids.begin(), ids.end());
+      std::ranges::sort(ids);
       for (int64_t id : ids) {
         for (const CacheEntry& e : extra->cache_entry_map[id]) {
           copies.push_back(e.copy_for_python());

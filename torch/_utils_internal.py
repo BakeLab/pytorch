@@ -1,35 +1,15 @@
 # mypy: allow-untyped-defs
 import functools
-import importlib.util
 import logging
 import os
 import sys
 import tempfile
-import typing_extensions
-import warnings
-from collections.abc import Callable
-from typing import Any, TypeVar
-from typing_extensions import ParamSpec
+from typing import Any
 
 import torch
-from torch._strobelight.compile_time_profiler import StrobelightCompileTimeProfiler
 
-
-_T = TypeVar("_T")
-_P = ParamSpec("_P")
 
 log = logging.getLogger(__name__)
-
-if os.environ.get("TORCH_COMPILE_STROBELIGHT", False):
-    import shutil
-
-    if not shutil.which("strobeclient"):
-        log.info(
-            "TORCH_COMPILE_STROBELIGHT is true, but seems like you are not on a FB machine."
-        )
-    else:
-        log.info("Strobelight profiler is enabled via environment variable")
-        StrobelightCompileTimeProfiler.enable()
 
 # this arbitrary-looking assortment of functionality is provided here
 # to have a central place for overridable behavior. The motivating
@@ -37,77 +17,24 @@ if os.environ.get("TORCH_COMPILE_STROBELIGHT", False):
 # by an equivalent.
 
 
-def _stale_checkout_artifacts(checkout_torch_dir: str) -> list[str]:
-    """Build outputs left inside a source checkout's torch/ by an in-tree build
-    or an old setup.py install, which coexist badly with an editable install."""
-    found = []
-    for name in sorted(os.listdir(checkout_torch_dir)):
-        if name.startswith("_C.") and name.endswith((".so", ".pyd")):
-            found.append(os.path.join(checkout_torch_dir, name))
-    for sub in ("bin", "include", "share"):
-        path = os.path.join(checkout_torch_dir, sub)
-        if os.path.isdir(path):
-            found.append(path)
-    lib = os.path.join(checkout_torch_dir, "lib")
-    if os.path.isdir(lib):
-        for name in sorted(os.listdir(lib)):
-            if name.endswith((".so", ".dylib", ".dll")) or ".so." in name:
-                found.append(os.path.join(lib, name))
-    egg_info = os.path.join(os.path.dirname(checkout_torch_dir), "torch.egg-info")
-    if os.path.isdir(egg_info):
-        found.append(egg_info)
-    return found
-
-
-def _installed_torch_dir(torch_dir: str) -> str | None:
-    """The torch/ directory holding the compiled extension and the CMake-installed
-    lib/, include/, share/ and bin/. Under a redirect-mode editable install that is
-    beside the installed distribution, not torch_dir (the source checkout); for a
-    wheel or an in-tree build both are the same directory. None means no importable
-    extension, i.e. a libtorch wheel build (BUILD_LIBTORCH_WHL) or a frozen
-    interpreter."""
-    # scikit-build-core exposes a package's search locations as __loader__.paths
-    # (scikit-build/scikit-build-core#1567); the attribute is absent on older
-    # releases and in wheel installs. Their order is not guaranteed before
-    # scikit-build/scikit-build-core#1566, so the checkout is excluded by
-    # identity. lib/ cannot tell the trees apart (torch/lib is tracked); it only
-    # rejects an entry that is neither.
-    checkout = os.path.normcase(os.path.realpath(torch_dir))
-    for path in getattr(torch.__loader__, "paths", None) or []:
-        if os.path.normcase(os.path.realpath(path)) == checkout:
-            continue
-        if os.path.isdir(os.path.join(path, "lib")):
-            return os.path.abspath(path)
-    # A third-party meta path finder may raise here; this runs during
-    # `import torch`, so degrade to __file__ rather than fail the import.
-    try:
-        spec = importlib.util.find_spec("torch._C")
-    except Exception:
-        return None
-    if spec is None or not spec.origin:
-        return None
-    return os.path.dirname(spec.origin)
-
-
 def _compute_torch_parent() -> str:
     torch_dir = os.path.dirname(os.path.abspath(__file__))
     if os.path.basename(torch_dir) == "shared":
         return os.path.dirname(os.path.dirname(torch_dir))
-    installed_dir = _installed_torch_dir(torch_dir)
-    if installed_dir is None:
-        return os.path.dirname(torch_dir)
-    is_checkout = os.path.isfile(os.path.join(torch_dir, "CMakeLists.txt"))
-    if installed_dir != torch_dir and is_checkout:
-        stale = _stale_checkout_artifacts(torch_dir)
-        if stale:
-            listing = "\n  ".join(stale)
-            warnings.warn(
-                f"torch is installed at {installed_dir}, but the source checkout "
-                f"at {torch_dir} still holds build artifacts that tooling may "
-                f"pick up instead:\n  {listing}\nRemove them with `spin clean`.",
-                stacklevel=2,
-            )
-    return os.path.dirname(installed_dir)
+    # In scikit-build-core editable installs with redirect mode, binary
+    # artifacts (bin/, lib/) are installed to the dist package directory
+    # rather than the source tree. Fall back to the installed package
+    # location for get_file_path.
+    if not os.path.isdir(os.path.join(torch_dir, "bin")):
+        try:
+            from importlib.metadata import distribution
+
+            installed = str(distribution("torch").locate_file("torch"))
+            if os.path.isdir(os.path.join(installed, "bin")):
+                return os.path.dirname(installed)
+        except Exception:
+            pass
+    return os.path.dirname(torch_dir)
 
 
 torch_parent = _compute_torch_parent()
@@ -147,34 +74,6 @@ def throw_abstract_impl_not_imported_error(opname, module, context):
             f"Python module to load the fake impl. {context}"
         )
 
-
-# NB!  This treats "skip" kwarg specially!!
-def compile_time_strobelight_meta(
-    phase_name: str,
-) -> Callable[[Callable[_P, _T]], Callable[_P, _T]]:
-    def compile_time_strobelight_meta_inner(
-        function: Callable[_P, _T],
-    ) -> Callable[_P, _T]:
-        @functools.wraps(function)
-        def wrapper_function(*args: _P.args, **kwargs: _P.kwargs) -> _T:
-            if "skip" in kwargs and isinstance(
-                skip := kwargs["skip"],
-                int,
-            ):
-                kwargs["skip"] = skip + 1
-
-            # This is not needed but we have it here to avoid having profile_compile_time
-            # in stack traces when profiling is not enabled.
-            if not StrobelightCompileTimeProfiler.enabled:
-                return function(*args, **kwargs)
-
-            return StrobelightCompileTimeProfiler.profile_compile_time(
-                function, phase_name, *args, **kwargs
-            )
-
-        return wrapper_function
-
-    return compile_time_strobelight_meta_inner
 
 
 # Meta only, see
@@ -316,7 +215,17 @@ def max_clock_rate(device: int | None = None):
                 pynvml.nvmlShutdown()
     else:
         device = torch.cuda.current_device() if device is None else device
-        return torch.cuda.get_device_properties(device).clock_rate // 1000
+        gcn_arch = str(
+            torch.cuda.get_device_properties(device).gcnArchName.split(":", 1)[0]
+        )
+        if "gfx12" in gcn_arch:
+            return 1700
+        elif "gfx11" in gcn_arch:
+            return 1700
+        elif "gfx95" in gcn_arch:
+            return 1700  # TODO: placeholder, get actual value
+        else:
+            return 1100
 
 
 def get_mast_job_name_version() -> tuple[str, int] | None:
@@ -325,11 +234,8 @@ def get_mast_job_name_version() -> tuple[str, int] | None:
 
 TEST_MASTER_ADDR = "127.0.0.1"
 TEST_MASTER_PORT = 29500
-# USE_GLOBAL_DEPS controls whether __init__.py tries to load
-# libtorch_global_deps, see Note [Global dependencies]
-USE_GLOBAL_DEPS = True
-# USE_RTLD_GLOBAL_WITH_LIBTORCH controls whether __init__.py tries to load
-# _C.so with RTLD_GLOBAL during the call to dlopen.
+# Controls whether __init__.py loads _C.so and its PyTorch dependencies with
+# RTLD_GLOBAL.
 USE_RTLD_GLOBAL_WITH_LIBTORCH = False
 # If an op was defined in C++ and extended from Python using the
 # torch.library.register_fake, returns if we require that there be a
@@ -356,64 +262,6 @@ def record_chromium_event_internal(
     event: dict[str, Any],
 ):
     return None
-
-
-def profiler_allow_cudagraph_cupti_lazy_reinit_cuda12():
-    return True
-
-
-def deprecated():
-    """
-    When we deprecate a function that might still be in use, we make it internal
-    by adding a leading underscore. This decorator is used with a private function,
-    and creates a public alias without the leading underscore, but has a deprecation
-    warning. This tells users "THIS FUNCTION IS DEPRECATED, please use something else"
-    without breaking them, however, if they still really really want to use the
-    deprecated function without the warning, they can do so by using the internal
-    function name.
-    """
-
-    def decorator(func: Callable[_P, _T]) -> Callable[_P, _T]:
-        # Validate naming convention - single leading underscore, not dunder
-        if not (func.__name__.startswith("_")):
-            raise ValueError(
-                "@deprecate must decorate a function whose name "
-                "starts with a single leading underscore (e.g. '_foo') as the api should be considered internal for deprecation."
-            )
-
-        public_name = func.__name__[1:]  # drop exactly one leading underscore
-        module = sys.modules[func.__module__]
-
-        # Don't clobber an existing symbol accidentally.
-        if hasattr(module, public_name):
-            raise RuntimeError(
-                f"Cannot create alias '{public_name}' -> symbol already exists in {module.__name__}. \
-                 Please rename it or consult a pytorch developer on what to do"
-            )
-
-        warning_msg = f"{func.__name__[1:]} is DEPRECATED, please consider using an alternative API(s). "
-
-        # public deprecated alias
-        alias = typing_extensions.deprecated(
-            # pyrefly: ignore [bad-argument-type]
-            warning_msg,
-            category=UserWarning,
-            stacklevel=1,
-        )(func)
-
-        alias.__name__ = public_name
-
-        # Adjust qualname if nested inside a class or another function
-        if "." in func.__qualname__:
-            alias.__qualname__ = func.__qualname__.rsplit(".", 1)[0] + "." + public_name
-        else:
-            alias.__qualname__ = public_name
-
-        setattr(module, public_name, alias)
-
-        return func
-
-    return decorator
 
 
 def get_default_numa_options():

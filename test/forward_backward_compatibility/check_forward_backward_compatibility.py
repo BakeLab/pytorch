@@ -73,6 +73,10 @@ ALLOW_LIST = [
     ("profiler::_record_function_enter", datetime.date(9999, 1, 1)),
     ("aten::cholesky", datetime.date(9999, 1, 1), None, True),
     ("aten::cholesky.out", datetime.date(9999, 1, 1), None, True),
+    ("aten::_convolution\\.deprecated", datetime.date(9999, 1, 1)),
+    ("profiler::_record_function_enter\\(", datetime.date(9999, 1, 1)),
+    ("profiler::_record_function_exit\\(Tensor", datetime.date(9999, 1, 1)),
+    ("profiler::_call_end_callbacks_on_jit_fut\\(Tensor", datetime.date(9999, 1, 1)),
     ("aten::_cholesky_helper", datetime.date(9999, 1, 1)),
     ("aten::_cslt_sparse_mm", datetime.date(9999, 1, 1)),
     ("aten::_lstsq_helper", datetime.date(9999, 1, 1)),
@@ -192,7 +196,6 @@ dont_parse_list = [
     ("test_backend", datetime.date(2099, 9, 17)),
     ("dist_c10d", datetime.date(2099, 9, 17)),
     ("__backends__.nnc", datetime.date(2099, 9, 17)),
-    ("xnnpack", datetime.date(2099, 9, 17)),
 ]
 
 

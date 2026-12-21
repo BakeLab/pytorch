@@ -3,8 +3,8 @@
 #include <c10/macros/Export.h>
 #include <c10/macros/Macros.h>
 #include <c10/util/Exception.h>
-#include <c10/util/Metaprogramming.h>
-#include <c10/util/TypeList.h>
+#include <torch/headeronly/util/Metaprogramming.h>
+#include <torch/headeronly/util/TypeList.h>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -15,7 +15,6 @@
 #include <string>
 #include <type_traits>
 
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-enum")
 
 namespace c10 {
 
@@ -444,39 +443,6 @@ class DispatchKeySet final {
     return static_cast<uint8_t>(std::bit_width(repr_));
   }
 
-#if defined(C10_MOBILE_TRIM_DISPATCH_KEYS)
-  // [Note: Trimmed Mobile Dispatch Keys]
-  /**
-   * The method below maps the dispatch key in the enum DispatchKey to an
-   * integer index in the dispatchTable_ array in OperatorEntry. The array
-   * is trimmed for mobile to reduce peak memory usage since it's
-   * unnecessary to reserve additional space for dispatch keys that will
-   * never be used on mobile.
-   */
-  [[nodiscard]] int getDispatchTableIndexForDispatchKeySet() const {
-    auto dk = highestPriorityTypeId();
-    switch (dk) {
-      case DispatchKey::Undefined:
-        return 0;
-      case DispatchKey::CPU:
-        return 1;
-      case DispatchKey::QuantizedCPU:
-        return 2;
-      case DispatchKey::SparseCPU:
-        return 3;
-      case DispatchKey::BackendSelect:
-        return 4;
-      case DispatchKey::ADInplaceOrView:
-        return 5;
-      case DispatchKey::AutogradOther:
-        return 6;
-      case DispatchKey::AutogradCPU:
-        return 7;
-      default:
-        return -1;
-    }
-  }
-#else
   // returns the index in the operator table of highest priority key in the the
   // keyset Note that we could in theory implement this using
   // highestPriorityTypeId(), but this code is very hotpath and we can do it
@@ -493,7 +459,6 @@ class DispatchKeySet final {
         DispatchKeySet((repr_ & offset_and_mask.mask) >> 1).indexOfHighestBit();
     return offset_and_mask.offset + backend_idx;
   }
-#endif
 
   // returns the "index" of the highest priority backend in the keyset.
   // This is pretty similar to getBackendKey(), but:
@@ -706,14 +671,7 @@ constexpr DispatchKeySet mkldnn_ks = DispatchKeySet(DispatchKey::MkldnnCPU);
 // NB: keys in this set also get associated with CompositeImplicitAutograd
 constexpr DispatchKeySet autogradother_backends =
     DispatchKeySet(
-        // HIP and VE aren't in this list: they now have their own backend bits
-        // which means that they can now have their own Autograd keys.
-        // Technically, HIP will now redispatch to its own custom AutogradHIP
-        // slot in the runtime table.
-        {DispatchKey::FPGA,
-         DispatchKey::Vulkan,
-         DispatchKey::Metal,
-         DispatchKey::CustomRNGKeyId,
+        {DispatchKey::CustomRNGKeyId,
          DispatchKey::MkldnnCPU,
          // Sparse and Quantized backends also live here.
          DispatchKey::Sparse,
@@ -758,16 +716,10 @@ constexpr DispatchKeySet backend_bitset_mask =
 constexpr auto inplace_or_view_ks =
     DispatchKeySet(DispatchKey::ADInplaceOrView);
 constexpr auto autograd_cpu_ks = DispatchKeySet(DispatchKey::AutogradCPU);
-constexpr auto autograd_ipu_ks = DispatchKeySet(DispatchKey::AutogradIPU);
-constexpr auto autograd_mtia_ks = DispatchKeySet(DispatchKey::AutogradMTIA);
-constexpr auto autograd_maia_ks = DispatchKeySet(DispatchKey::AutogradMAIA);
 constexpr auto autograd_xpu_ks = DispatchKeySet(DispatchKey::AutogradXPU);
 constexpr auto autograd_cuda_ks = DispatchKeySet(DispatchKey::AutogradCUDA);
-constexpr auto autograd_xla_ks = DispatchKeySet(DispatchKey::AutogradXLA);
-constexpr auto autograd_lazy_ks = DispatchKeySet(DispatchKey::AutogradLazy);
 constexpr auto autograd_meta_ks = DispatchKeySet(DispatchKey::AutogradMeta);
 constexpr auto autograd_mps_ks = DispatchKeySet(DispatchKey::AutogradMPS);
-constexpr auto autograd_hpu_ks = DispatchKeySet(DispatchKey::AutogradHPU);
 constexpr auto autograd_privateuse1_ks =
     DispatchKeySet(DispatchKey::AutogradPrivateUse1);
 constexpr auto autograd_privateuse2_ks =
@@ -836,32 +788,23 @@ inline DispatchKeySet getAutogradRelatedKeySetFromBackend(BackendComponent t) {
   switch (t) {
     case BackendComponent::CPUBit:
       return inplace_or_view_ks | autograd_cpu_ks;
-    case BackendComponent::IPUBit:
-      return inplace_or_view_ks | autograd_ipu_ks;
-    case BackendComponent::MTIABit:
-      return inplace_or_view_ks | autograd_mtia_ks;
-    case BackendComponent::MAIABit:
-      return inplace_or_view_ks | autograd_maia_ks;
     case BackendComponent::XPUBit:
       return inplace_or_view_ks | autograd_xpu_ks;
     case BackendComponent::CUDABit:
       return inplace_or_view_ks | autograd_cuda_ks;
-    case BackendComponent::XLABit:
-      return inplace_or_view_ks | autograd_xla_ks;
-    case BackendComponent::LazyBit:
-      return inplace_or_view_ks | autograd_lazy_ks;
     case BackendComponent::MetaBit:
       return inplace_or_view_ks | autograd_meta_ks;
     case BackendComponent::MPSBit:
       return inplace_or_view_ks | autograd_mps_ks;
-    case BackendComponent::HPUBit:
-      return inplace_or_view_ks | autograd_hpu_ks;
     case BackendComponent::PrivateUse1Bit:
       return inplace_or_view_ks | autograd_privateuse1_ks;
     case BackendComponent::PrivateUse2Bit:
       return inplace_or_view_ks | autograd_privateuse2_ks;
     case BackendComponent::PrivateUse3Bit:
       return inplace_or_view_ks | autograd_privateuse3_ks;
+    case BackendComponent::HIPBit:
+    case BackendComponent::InvalidBit:
+    case BackendComponent::VEBit:
     default:
       return inplace_or_view_ks | autograd_other_ks;
   }
@@ -870,33 +813,18 @@ inline DispatchKeySet getAutogradRelatedKeySetFromBackend(BackendComponent t) {
 // Returns a DispatchKeySet of autocast related keys mapped to backend.
 inline DispatchKeySet getAutocastRelatedKeySetFromBackend(BackendComponent t) {
   constexpr auto autocast_cpu_ks = DispatchKeySet(DispatchKey::AutocastCPU);
-  constexpr auto autocast_mtia_ks = DispatchKeySet(DispatchKey::AutocastMTIA);
-  constexpr auto autocast_maia_ks = DispatchKeySet(DispatchKey::AutocastMAIA);
   constexpr auto autocast_xpu_ks = DispatchKeySet(DispatchKey::AutocastXPU);
-  constexpr auto autocast_ipu_ks = DispatchKeySet(DispatchKey::AutocastIPU);
-  constexpr auto autocast_hpu_ks = DispatchKeySet(DispatchKey::AutocastHPU);
   constexpr auto autocast_cuda_ks = DispatchKeySet(DispatchKey::AutocastCUDA);
-  constexpr auto autocast_xla_ks = DispatchKeySet(DispatchKey::AutocastXLA);
   constexpr auto autocast_privateuse1_ks =
       DispatchKeySet(DispatchKey::AutocastPrivateUse1);
   constexpr auto autocast_mps_ks = DispatchKeySet(DispatchKey::AutocastMPS);
   switch (t) {
     case BackendComponent::CPUBit:
       return autocast_cpu_ks;
-    case BackendComponent::MTIABit:
-      return autocast_mtia_ks;
-    case BackendComponent::MAIABit:
-      return autocast_maia_ks;
     case BackendComponent::XPUBit:
       return autocast_xpu_ks;
-    case BackendComponent::IPUBit:
-      return autocast_ipu_ks;
-    case BackendComponent::HPUBit:
-      return autocast_hpu_ks;
     case BackendComponent::CUDABit:
       return autocast_cuda_ks;
-    case BackendComponent::XLABit:
-      return autocast_xla_ks;
     case BackendComponent::PrivateUse1Bit:
       return autocast_privateuse1_ks;
     case BackendComponent::MPSBit:
@@ -971,5 +899,3 @@ using remove_DispatchKeySet_arg_from_func = guts::make_function_traits_t<
             1>,
         typename guts::infer_function_traits_t<FuncType>::parameter_types>>;
 } // namespace c10
-
-C10_DIAGNOSTIC_POP()

@@ -22,19 +22,12 @@
 #include <unordered_map>
 #include <utility>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_like.h>
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/zeros_like.h>
-#endif
 
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wdeprecated-declarations")
 #include <MetalPerformanceShaders/MetalPerformanceShaders.h>
-C10_DIAGNOSTIC_POP()
 
 using namespace at::mps;
 
@@ -723,6 +716,12 @@ inline bool supportedFloatingOrComplexType(const TensorBase& t) {
   return supportedFloatingOrComplexType(t.scalar_type());
 }
 
+inline bool needsGather(const TensorBase&) {
+  // The gather was only needed below macOS 15, which is below this backend's
+  // macOS 26 floor.
+  return false;
+}
+
 template <typename T>
 void MetalShaderLibrary::exec_unary_kernel_with_params(TensorIteratorBase& iter,
                                                        const std::string& name,
@@ -910,3 +909,4 @@ static bool is_dense_broadcastable(const Tensor& from, const Tensor& into) {
 }
 
 } // namespace at::native::mps
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            

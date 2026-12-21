@@ -127,7 +127,7 @@ XpuActivityRequest splitXpuRequest(
   XpuActivityRequest out;
   for (const auto& name : requested) {
     const auto it =
-        std::find_if(defaults.begin(), defaults.end(), [&](const auto& entry) {
+        std::ranges::find_if(defaults, [&](const auto& entry) {
           return entry.second == name;
         });
     if (it != defaults.end()) {
@@ -163,7 +163,8 @@ std::string buildXpuScopeConfig(const std::vector<std::string>& metrics) {
 #endif // USE_KINETO
 
 static_assert(
-    std::is_trivial_v<DeviceAndResource>,
+    std::is_trivially_default_constructible_v<DeviceAndResource> &&
+        std::is_trivially_copyable_v<DeviceAndResource>,
     "Kineto specific details should be in `kineto_ids`.");
 
 const DeviceAndResource kineto_ids() {
@@ -420,26 +421,22 @@ void prepareTrace(
           torch::autograd::profiler::ActivityType::MTIA, kMtiaTypes);
     } else {
       k_activities.insert(libkineto::ActivityType::COLLECTIVE_COMM);
-      if (config.custom_profiler_config.find("disable_runtime_events") ==
-          std::string::npos) {
+      if (!config.custom_profiler_config.contains("disable_runtime_events")) {
         k_activities.insert(libkineto::ActivityType::MTIA_RUNTIME);
       } else {
         LOG(INFO) << "Disabling MTIA runtime events";
       }
-      if (config.custom_profiler_config.find("disable_ccp_events") ==
-          std::string::npos) {
+      if (!config.custom_profiler_config.contains("disable_ccp_events")) {
         k_activities.insert(libkineto::ActivityType::MTIA_CCP_EVENTS);
       } else {
         LOG(INFO) << "Disabling MTIA CCP events";
       }
-      if (config.custom_profiler_config.find("disable_insight_events") ==
-          std::string::npos) {
+      if (!config.custom_profiler_config.contains("disable_insight_events")) {
         k_activities.insert(libkineto::ActivityType::MTIA_INSIGHT);
       } else {
         LOG(INFO) << "Disabling MTIA insight events";
       }
-      if (config.custom_profiler_config.find("disable_counter_events") ==
-          std::string::npos) {
+      if (!config.custom_profiler_config.contains("disable_counter_events")) {
         k_activities.insert(libkineto::ActivityType::MTIA_COUNTERS);
       } else {
         LOG(INFO) << "Disabling MTIA counter events";
@@ -596,16 +593,9 @@ c10::DeviceType deviceTypeFromActivity(libkineto::ActivityType activity_type) {
     case libkineto::ActivityType::CUDA_PROFILER_RANGE:
     case libkineto::ActivityType::HARDWARE_COUNTERS:
       return device_type_privateuse1_or(c10::DeviceType::CUDA);
-    // TODO: T151322015
-    case libkineto::ActivityType::MTIA_CCP_EVENTS:
-    case libkineto::ActivityType::MTIA_INSIGHT:
-    case libkineto::ActivityType::MTIA_COUNTERS:
-      return device_type_privateuse1_or(c10::DeviceType::MTIA);
     case libkineto::ActivityType::XPU_SCOPE_PROFILER:
     case libkineto::ActivityType::XPU_SYNC:
       return c10::DeviceType::XPU;
-    case libkineto::ActivityType::HPU_OP:
-      return c10::DeviceType::HPU;
     case libkineto::ActivityType::CPU_OP:
     case libkineto::ActivityType::USER_ANNOTATION:
     case libkineto::ActivityType::EXTERNAL_CORRELATION:
@@ -614,7 +604,6 @@ c10::DeviceType deviceTypeFromActivity(libkineto::ActivityType activity_type) {
     case libkineto::ActivityType::XPU_DRIVER:
     case libkineto::ActivityType::CPU_INSTANT_EVENT:
     case libkineto::ActivityType::GLOW_RUNTIME:
-    case libkineto::ActivityType::MTIA_RUNTIME:
     case libkineto::ActivityType::PYTHON_FUNCTION:
     case libkineto::ActivityType::CUDA_DRIVER:
     case libkineto::ActivityType::PRIVATEUSE1_RUNTIME:

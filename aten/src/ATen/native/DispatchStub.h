@@ -42,9 +42,7 @@
 //   - CUDA: NVIDIA GPUs
 //   - HIP: AMD GPUs
 //   - MPS: Apple Silicon GPUs (Metal Performance Shaders)
-//   - MTIA: Meta Training and Inference Devices
 //   - XPU: Intel GPUs
-//   - HPU: Reserved for HPU (Intel Gaudi) device types
 //   - PrivateUse1: Reserved for private/custom device types
 //
 // If you want to update the list of supported devices, add a new dispatch_ptr
@@ -52,25 +50,15 @@
 // As well you will need to update the inlined list in 'is_device_supported`
 //
 //
-// ignore warnings about DispatchStub::DEFAULT, AVX, AVX2 defined elsewhere
-C10_CLANG_DIAGNOSTIC_PUSH()
-C10_CLANG_DIAGNOSTIC_IGNORE("-Wundefined-var-template")
-
 namespace at::native {
 
 enum class CPUCapability {
   DEFAULT = 0,
-#if defined(HAVE_VSX_CPU_DEFINITION)
-  VSX = 1,
-#elif defined(HAVE_ZVECTOR_CPU_DEFINITION)
-  ZVECTOR = 1,
-#elif defined(HAVE_SVE_CPU_DEFINITION)
-  SVE256 = 1,
-  SVE128 = 2,
-#else
+  // No kernels are compiled for this tier any more -- the x86 baseline is
+  // x86-64-v3, so DEFAULT already is the AVX2 tier -- but the value is part of
+  // the reported capability and of ATEN_CPU_CAPABILITY.
   AVX2 = 1,
   AVX512 = 2,
-#endif
   NUM_OPTIONS
 };
 
@@ -107,19 +95,6 @@ struct TORCH_API DispatchStubImpl {
 #ifdef HAVE_AVX512_CPU_DEFINITION
       , void *AVX512
 #endif
-#ifdef HAVE_AVX2_CPU_DEFINITION
-      , void *AVX2
-#endif
-#ifdef HAVE_VSX_CPU_DEFINITION
-      , void *VSX
-#endif
-#ifdef HAVE_ZVECTOR_CPU_DEFINITION
-      , void *ZVECTOR
-#endif
-#ifdef HAVE_SVE_CPU_DEFINITION
-      , void *SVE128
-      , void *SVE256
-#endif
   );
 
   // Analogous to try_get_call_ptr(), but it will return the ErrorType and not
@@ -129,19 +104,6 @@ struct TORCH_API DispatchStubImpl {
 #ifdef HAVE_AVX512_CPU_DEFINITION
     , void *AVX512
 #endif
-#ifdef HAVE_AVX2_CPU_DEFINITION
-    , void *AVX2
-#endif
-#ifdef HAVE_VSX_CPU_DEFINITION
-    , void *VSX
-#endif
-#ifdef HAVE_ZVECTOR_CPU_DEFINITION
-    , void *ZVECTOR
-#endif
-#ifdef HAVE_SVE_CPU_DEFINITION
-    , void *SVE128
-    , void *SVE256
-#endif
   );
 
 
@@ -150,19 +112,6 @@ struct TORCH_API DispatchStubImpl {
     , void *DEFAULT
 #ifdef HAVE_AVX512_CPU_DEFINITION
       , void *AVX512
-#endif
-#ifdef HAVE_AVX2_CPU_DEFINITION
-      , void *AVX2
-#endif
-#ifdef HAVE_VSX_CPU_DEFINITION
-      , void *VSX
-#endif
-#ifdef HAVE_ZVECTOR_CPU_DEFINITION
-      , void *ZVECTOR
-#endif
-#ifdef HAVE_SVE_CPU_DEFINITION
-      , void *SVE128
-      , void *SVE256
 #endif
   );
 
@@ -176,42 +125,18 @@ struct TORCH_API DispatchStubImpl {
 #ifdef HAVE_AVX512_CPU_DEFINITION
     , void *AVX512
 #endif
-#ifdef HAVE_AVX2_CPU_DEFINITION
-    , void *AVX2
-#endif
-#ifdef HAVE_VSX_CPU_DEFINITION
-    , void *VSX
-#endif
-#ifdef HAVE_ZVECTOR_CPU_DEFINITION
-    , void *ZVECTOR
-#endif
-#ifdef HAVE_SVE_CPU_DEFINITION
-    , void *SVE128
-    , void *SVE256
-#endif
   );
 
   // Fixing dispatch error in Windows debug builds.
   // See https://github.com/pytorch/pytorch/issues/22681 for more details.
-  #if defined(_MSC_VER) && defined(_DEBUG)
-    std::atomic<void*> cpu_dispatch_ptr;
-    void* cuda_dispatch_ptr;
-    void* hip_dispatch_ptr;
-    void* mps_dispatch_ptr;
-    void* mtia_dispatch_ptr;
-    void* xpu_dispatch_ptr;
-    void* hpu_dispatch_ptr;
-    void* privateuse1_dispatch_ptr;
-  #else
     std::atomic<void*> cpu_dispatch_ptr{nullptr};
     void* cuda_dispatch_ptr = nullptr;
     void* hip_dispatch_ptr = nullptr;
     void* mps_dispatch_ptr = nullptr;
-    void* mtia_dispatch_ptr = nullptr;
+  #if defined(USE_XPU)
     void* xpu_dispatch_ptr = nullptr;
-    void* hpu_dispatch_ptr = nullptr;
-    void* privateuse1_dispatch_ptr = nullptr;
   #endif
+    void* privateuse1_dispatch_ptr = nullptr;
 };
 
 template <typename rT, typename T, typename... Args>
@@ -238,22 +163,9 @@ private:
     }
     return reinterpret_cast<FnPtr>(
       impl.get_call_ptr(device_type
-      , reinterpret_cast<void*>(DEFAULT)
+      , reinterpret_cast<void*>(T::DEFAULT)
 #ifdef HAVE_AVX512_CPU_DEFINITION
-      , reinterpret_cast<void*>(AVX512)
-#endif
-#ifdef HAVE_AVX2_CPU_DEFINITION
-      , reinterpret_cast<void*>(AVX2)
-#endif
-#ifdef HAVE_VSX_CPU_DEFINITION
-      , reinterpret_cast<void*>(VSX)
-#endif
-#ifdef HAVE_ZVECTOR_CPU_DEFINITION
-      , reinterpret_cast<void*>(ZVECTOR)
-#endif
-#ifdef HAVE_SVE_CPU_DEFINITION
-      , reinterpret_cast<void*>(SVE128)
-      , reinterpret_cast<void*>(SVE256)
+      , reinterpret_cast<void*>(T::AVX512)
 #endif
       )
     );
@@ -274,20 +186,12 @@ public:
     impl.xpu_dispatch_ptr = reinterpret_cast<void*>(fn_ptr);
   }
 
-  void set_hpu_dispatch_ptr(FnPtr fn_ptr) {
-    impl.hpu_dispatch_ptr = reinterpret_cast<void*>(fn_ptr);
-  }
-
   void set_hip_dispatch_ptr(FnPtr fn_ptr) {
     impl.hip_dispatch_ptr = reinterpret_cast<void*>(fn_ptr);
   }
 
   void set_mps_dispatch_ptr(FnPtr fn_ptr) {
     impl.mps_dispatch_ptr = reinterpret_cast<void*>(fn_ptr);
-  }
-
-    void set_mtia_dispatch_ptr(FnPtr fn_ptr) {
-    impl.mtia_dispatch_ptr = reinterpret_cast<void*>(fn_ptr);
   }
 
   void set_privateuse1_dispatch_ptr(FnPtr fn_ptr) {
@@ -298,22 +202,9 @@ public:
   // type.
   bool is_device_supported(const c10::DeviceType device_type) {
     auto result = impl.try_get_call_ptr(device_type
-      , reinterpret_cast<void*>(DEFAULT)
+      , reinterpret_cast<void*>(T::DEFAULT)
 #ifdef HAVE_AVX512_CPU_DEFINITION
-      , reinterpret_cast<void*>(AVX512)
-#endif
-#ifdef HAVE_AVX2_CPU_DEFINITION
-      , reinterpret_cast<void*>(AVX2)
-#endif
-#ifdef HAVE_VSX_CPU_DEFINITION
-      , reinterpret_cast<void*>(VSX)
-#endif
-#ifdef HAVE_ZVECTOR_CPU_DEFINITION
-      , reinterpret_cast<void*>(ZVECTOR)
-#endif
-#ifdef HAVE_SVE_CPU_DEFINITION
-      , reinterpret_cast<void*>(SVE128)
-      , reinterpret_cast<void*>(SVE256)
+      , reinterpret_cast<void*>(T::AVX512)
 #endif
       );
     if (std::holds_alternative<ErrorType>(result)){
@@ -322,23 +213,6 @@ public:
     return true;
   }
 
-  static TORCH_API FnPtr DEFAULT;
-#ifdef HAVE_AVX512_CPU_DEFINITION
-  static TORCH_API FnPtr AVX512;
-#endif
-#ifdef HAVE_AVX2_CPU_DEFINITION
-  static TORCH_API FnPtr AVX2;
-#endif
-#ifdef HAVE_VSX_CPU_DEFINITION
-  static TORCH_API FnPtr VSX;
-#endif
-#ifdef HAVE_ZVECTOR_CPU_DEFINITION
-  static TORCH_API FnPtr ZVECTOR;
-#endif
-#ifdef HAVE_SVE_CPU_DEFINITION
-  static TORCH_API FnPtr SVE128;
-  static TORCH_API FnPtr SVE256;
-#endif
 private:
   DispatchStubImpl impl;
 };
@@ -359,13 +233,6 @@ struct RegisterXPUDispatch {
 };
 
 template <typename DispatchStub>
-struct RegisterHPUDispatch {
-  RegisterHPUDispatch(DispatchStub &stub, typename DispatchStub::FnPtr value){
-    stub.set_hpu_dispatch_ptr(value);
-  }
-};
-
-template <typename DispatchStub>
 struct RegisterMPSDispatch {
   RegisterMPSDispatch(DispatchStub &stub, typename DispatchStub::FnPtr value) {
     stub.set_mps_dispatch_ptr(value);
@@ -377,13 +244,6 @@ struct RegisterHIPDispatch {
   RegisterHIPDispatch(DispatchStub &stub, typename DispatchStub::FnPtr value) {
     // TODO: make this point at hip_dispatch_ptr
     stub.set_cuda_dispatch_ptr(value);
-  }
-};
-
-template <typename DispatchStub>
-struct RegisterMTIADispatch {
-  RegisterMTIADispatch(DispatchStub &stub, typename DispatchStub::FnPtr value) {
-    stub.set_mtia_dispatch_ptr(value);
   }
 };
 
@@ -400,6 +260,17 @@ struct RegisterPRIVATEUSE1Dispatch {
 // adding parentheses and using helper struct to get rid of the parentheses, do
 // not work with MSVC. So do a `using`-declaration if you need to pass in such
 // `fn`, e.g., grid_sampler_2d_backward_cpu_kernel in GridSampleKernel.h.
+// The arch members belong to the stub's own type, not to DispatchStub, so that
+// the per-capability translation units define them as ordinary static data
+// members. As members of DispatchStub they would need an explicit
+// specialization, which [temp.expl.spec] only permits in a namespace enclosing
+// DispatchStub -- unavailable to the stubs declared in at::native::cpublas.
+#ifdef HAVE_AVX512_CPU_DEFINITION
+#define _DECLARE_DISPATCH_AVX512() static TORCH_API FnPtr AVX512;
+#else
+#define _DECLARE_DISPATCH_AVX512()
+#endif
+
 #define DECLARE_DISPATCH(fn, name)                                                         \
   struct name##_DECLARE_DISPATCH_type : DispatchStub<fn, name##_DECLARE_DISPATCH_type> {   \
     name##_DECLARE_DISPATCH_type() = default;                                              \
@@ -408,13 +279,18 @@ struct RegisterPRIVATEUSE1Dispatch {
     name##_DECLARE_DISPATCH_type(name##_DECLARE_DISPATCH_type&&) = delete;                 \
     name##_DECLARE_DISPATCH_type& operator=(name##_DECLARE_DISPATCH_type&&) = delete;      \
     ~name##_DECLARE_DISPATCH_type() = default;                                             \
+    static TORCH_API FnPtr DEFAULT;                                                        \
+    _DECLARE_DISPATCH_AVX512()                                                             \
   };                                                                                       \
   extern TORCH_API struct name##_DECLARE_DISPATCH_type name;
 
 #define DEFINE_DISPATCH(name) struct name##_DECLARE_DISPATCH_type name
 
+// constinit: these are read during static initialization, so they must be
+// ready before any dynamic initialization runs rather than merely happening to
+// be. The compiler now enforces it.
 #define REGISTER_ARCH_DISPATCH(name, arch, fn) \
-  template <> name##_DECLARE_DISPATCH_type::FnPtr TORCH_API DispatchStub<name##_DECLARE_DISPATCH_type::FnPtr, struct name##_DECLARE_DISPATCH_type>::arch = fn;
+  constinit name##_DECLARE_DISPATCH_type::FnPtr name##_DECLARE_DISPATCH_type::arch = fn;
 
 #ifdef HAVE_AVX512_CPU_DEFINITION
 #define REGISTER_AVX512_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, AVX512, fn)
@@ -422,42 +298,12 @@ struct RegisterPRIVATEUSE1Dispatch {
 #define REGISTER_AVX512_DISPATCH(name, fn)
 #endif
 
-#ifdef HAVE_AVX2_CPU_DEFINITION
-#define REGISTER_AVX2_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, AVX2, fn)
-#else
-#define REGISTER_AVX2_DISPATCH(name, fn)
-#endif
-
-#ifdef HAVE_VSX_CPU_DEFINITION
-#define REGISTER_VSX_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, VSX, fn)
-#else
-#define REGISTER_VSX_DISPATCH(name, fn)
-#endif
-
-#ifdef HAVE_ZVECTOR_CPU_DEFINITION
-#define REGISTER_ZVECTOR_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, ZVECTOR, fn)
-#else
-#define REGISTER_ZVECTOR_DISPATCH(name, fn)
-#endif
-
-#ifdef HAVE_SVE_CPU_DEFINITION
-#define REGISTER_SVE128_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, SVE128, fn)
-#define REGISTER_SVE256_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, SVE256, fn)
-#else
-#define REGISTER_SVE128_DISPATCH(name, fn)
-#define REGISTER_SVE256_DISPATCH(name, fn)
-#endif
 
 // Macro to register the same kernel for all CPU arch types. This is useful
 // if a kernel does not benefit from being recompiled across different arch types.
 #define REGISTER_ALL_CPU_DISPATCH(name, fn)                                    \
   REGISTER_ARCH_DISPATCH(name, DEFAULT, fn)                                    \
-  REGISTER_AVX512_DISPATCH(name, fn)                                           \
-  REGISTER_AVX2_DISPATCH(name, fn)                                             \
-  REGISTER_VSX_DISPATCH(name, fn)                                              \
-  REGISTER_ZVECTOR_DISPATCH(name, fn)                                          \
-  REGISTER_SVE128_DISPATCH(name, fn)                                           \
-  REGISTER_SVE256_DISPATCH(name, fn)
+  REGISTER_AVX512_DISPATCH(name, fn)
 
 #define REGISTER_NO_CPU_DISPATCH(name)                                         \
   REGISTER_ALL_CPU_DISPATCH(name, nullptr)
@@ -468,17 +314,11 @@ struct RegisterPRIVATEUSE1Dispatch {
 #define REGISTER_XPU_DISPATCH(name, fn) \
   static RegisterXPUDispatch<struct name##_DECLARE_DISPATCH_type> name ## __register(name, fn);
 
-#define REGISTER_HPU_DISPATCH(name, fn) \
-  static RegisterHPUDispatch<struct name##_DECLARE_DISPATCH_type> name ## __register(name, fn);
-
 #define REGISTER_HIP_DISPATCH(name, fn) \
   static RegisterHIPDispatch<struct name##_DECLARE_DISPATCH_type> name ## __register(name, fn);
 
 #define REGISTER_MPS_DISPATCH(name, fn) \
   static RegisterMPSDispatch<struct name##_DECLARE_DISPATCH_type> name ## __register(name, fn);
-
-#define REGISTER_MTIA_DISPATCH(name, fn) \
-  static RegisterMTIADispatch<struct name##_DECLARE_DISPATCH_type> name ## __register(name, fn);
 
 #define REGISTER_PRIVATEUSE1_DISPATCH(name, fn) \
   static RegisterPRIVATEUSE1Dispatch<struct name##_DECLARE_DISPATCH_type> name ## __register(name, fn);
@@ -498,16 +338,11 @@ struct RegisterPRIVATEUSE1Dispatch {
 #elif defined(CPU_CAPABILITY)
 // REGISTER_DISPATCH now dispatches an AVX512 kernel to nullptr but registers other dispatches.
 // ALSO_REGISTER_AVX512_DISPATCH should be used for ensuring AVX512 dispatch, among others.
-// ALSO_REGISTER_SVE256_DISPATCH should be used for ensuring SVE256 dispatch, among others.
 #ifdef CPU_CAPABILITY_AVX512
-#define REGISTER_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, CPU_CAPABILITY, ((void*)(fn) ? nullptr : nullptr))
+#define REGISTER_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, CPU_CAPABILITY, ((name##_DECLARE_DISPATCH_type::FnPtr)(fn) ? nullptr : nullptr))
 #else
 #define REGISTER_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, CPU_CAPABILITY, fn)
 #endif
 #define ALSO_REGISTER_AVX512_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, CPU_CAPABILITY, fn)
-#define ALSO_REGISTER_SVE128_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, CPU_CAPABILITY, fn)
-#define ALSO_REGISTER_SVE256_DISPATCH(name, fn) REGISTER_ARCH_DISPATCH(name, CPU_CAPABILITY, fn)
 #endif
 } // namespace at::native
-
-C10_CLANG_DIAGNOSTIC_POP()

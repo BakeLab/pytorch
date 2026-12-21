@@ -16,10 +16,6 @@
 #include <string>
 #include <vector>
 
-namespace at {
-  struct Quantizer;
-}
-
 namespace torch { namespace autograd {
 
 using Variable = at::Tensor;
@@ -35,15 +31,9 @@ using at::Storage;
 using at::Tensor;
 using at::TensorList;
 using at::TensorOptions;
-using at::Quantizer;
 using std::optional;
 
 namespace VariableType {
-  TORCH_API std::vector<at::DeprecatedTypeProperties*> allCUDATypes();
-  TORCH_API std::vector<at::DeprecatedTypeProperties*> allXPUTypes();
-  TORCH_API std::vector<at::DeprecatedTypeProperties*> allCPUTypes();
-  TORCH_API std::vector<at::DeprecatedTypeProperties*> allPrivateUser1Types();
-
   at::Tensor & unpack(Tensor & t, const char * name, int pos);
   const at::Tensor & unpack(const Tensor & t, const char * name, int pos);
   at::Tensor unpack_opt(const Tensor & t, const char * name, int pos);

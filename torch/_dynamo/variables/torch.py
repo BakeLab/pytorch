@@ -33,8 +33,8 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import nullcontext
-from typing import Any, cast, NoReturn, TYPE_CHECKING, TypeVar, Union
-from typing_extensions import TypeIs
+from typing import Any, cast, NoReturn, TYPE_CHECKING, TypeVar
+from typing import TypeIs
 
 import torch._C
 import torch._prims_common
@@ -207,8 +207,6 @@ supported_ctx_manager_classes = dict.fromkeys(
         torch.autograd.grad_mode.no_grad,
         torch.autograd.grad_mode.set_grad_enabled,
         torch.autograd.graph.disable_saved_tensors_hooks,
-        torch.cpu.amp.autocast_mode.autocast,
-        torch.cuda.amp.autocast_mode.autocast,
         torch.cuda.use_mem_pool,
         torch.fx.traceback.annotate,
         torch.fx.traceback.annotate.__wrapped__,  # type: ignore[attr-defined]
@@ -257,10 +255,8 @@ constant_fold_functions = [
     torch.cuda.is_available,
     torch.distributed.is_available,
     torch.get_autocast_dtype,
-    torch.get_autocast_gpu_dtype,
     torch.get_default_dtype,
     torch.is_autocast_cache_enabled,
-    torch.is_autocast_cpu_enabled,
     torch.is_autocast_enabled,
     torch.is_complex,
     torch.is_floating_point,
@@ -269,7 +265,6 @@ constant_fold_functions = [
     torch._C._get_privateuse1_backend_name,
     torch.autograd._is_checkpoint_valid,
     torch.mps.is_available,
-    torch.mtia.is_available,
     torch.xpu.get_device_properties,
     torch.xpu.is_available,
 ] + constant_fold_functions_need_guards
@@ -348,19 +343,10 @@ methods_consuming_unbacked_scalars: frozenset[str] = frozenset(
 
 @functools.cache
 def tracing_state_functions() -> dict[Callable[[], Any], bool | None]:
-    # Defined as a function to avoid circular import like torch.onnx
+    # Defined as a function to avoid circular imports
     return {
-        torch.jit.is_scripting: False,
-        torch.jit.is_tracing: False,
-        torch._C._get_tracing_state: None,
-        torch._C._is_tracing: False,
         torch.fx._symbolic_trace.is_fx_tracing: False,
         torch.fx._symbolic_trace.is_fx_symbolic_tracing: False,
-        torch.onnx.is_in_onnx_export: False,
-        # pyrefly: ignore [deprecated]
-        torch._dynamo.external_utils.is_compiling: True,
-        # pyrefly: ignore [deprecated]
-        torch._utils.is_compiling: True,
         torch.compiler.is_compiling: True,
         torch.compiler.is_dynamo_compiling: True,
         torch.compiler.is_exporting: True,
@@ -905,11 +891,7 @@ class TorchCtxManagerClassVariable(BaseTorchVariable):
                     {},
                 ),
             )
-        elif self.value in (
-            torch.amp.autocast_mode.autocast,
-            torch.cuda.amp.autocast,
-            torch.cpu.amp.autocast,
-        ):
+        elif self.value is torch.amp.autocast_mode.autocast:
             # pyrefly: ignore [bad-argument-type]
             return AutocastModeVariable.create(self.value, args, kwargs)
         elif self.value in (
@@ -1137,10 +1119,6 @@ class TorchInGraphFunctionVariable(BaseTorchVariable):
                 )
             # See: https://github.com/pytorch/pytorch/issues/110765
             if self.value in (
-                # pyrefly: ignore [deprecated]
-                torch._utils.is_compiling,
-                # pyrefly: ignore [deprecated]
-                torch._dynamo.external_utils.is_compiling,
                 torch.compiler.is_compiling,
                 torch.compiler.is_dynamo_compiling,
                 torch.compiler.is_exporting,
@@ -1373,49 +1351,45 @@ class TorchInGraphFunctionVariable(BaseTorchVariable):
                     kwargs,
                 )
 
-        if hasattr(math, "sumprod"):  # Python 3.12+
-
-            @register(math.sumprod)
-            def handle_sumprod(
-                self,
-                tx: "InstructionTranslatorBase",
-                *args: VariableTracker,
-                **kwargs: VariableTracker,
-            ) -> VariableTracker | None:
-                no_keywords(tx, "math.sumprod", kwargs)
-                check_positional(tx, "sumprod", len(args), 2, 2)
-                if check_unspec_or_constant_args(args, kwargs):
-                    return None
-                # Lists/tuples with any non-constant element use plain accumulation
-                # for the whole call. Other iterables are materialized first so
-                # lists of constants still fold with CPython's float path.
-                if all(isinstance(a, (ListVariable, TupleVariable)) for a in args):
-                    fn = polyfills.sumprod_generic
-                else:
-                    fn = polyfills.sumprod
-                return tx.inline_user_function_return(
-                    VariableTracker.build(tx, fn), list(args), {}
-                )
-
-        if hasattr(math, "fma"):  # Python 3.13+
-
-            @register(math.fma)
-            def handle_fma(
-                self,
-                tx: "InstructionTranslatorBase",
-                *args: VariableTracker,
-                **kwargs: VariableTracker,
-            ) -> VariableTracker | None:
-                if len(args) != 3 or kwargs:
-                    return None
-
-                if all(arg.is_tensor() for arg in args):
-                    x, y, z = args
-                    addcmul_fn = _create_internal_torch_function(torch.addcmul)
-                    return addcmul_fn.call_function(tx, [z, x, y], {})
-
-                # Use math.fma if constants
+        @register(math.sumprod)
+        def handle_sumprod(
+            self,
+            tx: "InstructionTranslatorBase",
+            *args: VariableTracker,
+            **kwargs: VariableTracker,
+        ) -> VariableTracker | None:
+            no_keywords(tx, "math.sumprod", kwargs)
+            check_positional(tx, "sumprod", len(args), 2, 2)
+            if check_unspec_or_constant_args(args, kwargs):
                 return None
+            # Lists/tuples with any non-constant element use plain accumulation
+            # for the whole call. Other iterables are materialized first so
+            # lists of constants still fold with CPython's float path.
+            if all(isinstance(a, (ListVariable, TupleVariable)) for a in args):
+                fn = polyfills.sumprod_generic
+            else:
+                fn = polyfills.sumprod
+            return tx.inline_user_function_return(
+                VariableTracker.build(tx, fn), list(args), {}
+            )
+
+        @register(math.fma)
+        def handle_fma(
+            self,
+            tx: "InstructionTranslatorBase",
+            *args: VariableTracker,
+            **kwargs: VariableTracker,
+        ) -> VariableTracker | None:
+            if len(args) != 3 or kwargs:
+                return None
+
+            if all(arg.is_tensor() for arg in args):
+                x, y, z = args
+                addcmul_fn = _create_internal_torch_function(torch.addcmul)
+                return addcmul_fn.call_function(tx, [z, x, y], {})
+
+            # Let Python evaluate math.fma when its arguments are constants.
+            return None
 
         @register(math.gcd)
         def handle_gcd(
@@ -2088,12 +2062,6 @@ class TorchInGraphFunctionVariable(BaseTorchVariable):
                 ),
                 example_value=None,
             )
-
-        @register(torch.jit.annotate)
-        def handle_jit_annotate(
-            self, tx: "InstructionTranslatorBase", the_type: Any, the_value: V
-        ) -> V:
-            return the_value
 
         @register(torch.backends.cudnn.is_acceptable)
         def handle_cudnn_is_acceptable(
@@ -3051,7 +3019,6 @@ class TorchInGraphFunctionVariable(BaseTorchVariable):
         @register(
             torch.accelerator.current_stream,
             torch.cuda.current_stream,
-            torch.mtia.current_stream,
             torch.xpu.current_stream,
         )
         def handle_current_stream(
@@ -3144,7 +3111,6 @@ class TorchInGraphFunctionVariable(BaseTorchVariable):
 
         _synchronize_fn_to_device_type = {
             torch.cuda.synchronize: "cuda",
-            torch.mtia.synchronize: "mtia",
             torch.xpu.synchronize: "xpu",
             torch.mps.synchronize: "mps",
             torch.cpu.synchronize: "cpu",
@@ -3153,7 +3119,6 @@ class TorchInGraphFunctionVariable(BaseTorchVariable):
         @register(
             torch.accelerator.synchronize,
             torch.cuda.synchronize,
-            torch.mtia.synchronize,
             torch.xpu.synchronize,
             torch.mps.synchronize,
             torch.cpu.synchronize,
@@ -4621,7 +4586,7 @@ For now, dynamo will explicitly graph break when it encounters user code with th
 
         def is_module_variable(
             var: VariableTracker,
-        ) -> TypeIs[Union["NNModuleVariable", "UnspecializedNNModuleVariable"]]:
+        ) -> TypeIs["NNModuleVariable" | "UnspecializedNNModuleVariable"]:
             return isinstance(var, (NNModuleVariable, UnspecializedNNModuleVariable))
 
         flat_args_var, tree_spec_var = unpack_iterable(

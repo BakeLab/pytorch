@@ -11,14 +11,13 @@
 #include <c10/util/Unroll.h>
 #include <c10/util/irange.h>
 
-#if defined(__aarch64__) && !defined(C10_MOBILE)
+#if defined(__aarch64__)
 #include <arm_neon.h>
 #include <cpuinfo.h>
 #endif
 
 namespace at::native {
 inline namespace CPU_CAPABILITY {
-#if !defined(C10_MOBILE)
 
 constexpr auto kF32RegisterPairsPerIteration = 4;
 constexpr auto kF32RegistersPerIteration = kF32RegisterPairsPerIteration * 2;
@@ -150,16 +149,12 @@ float reduce(vec::VectorizedN<float, kF32RegistersPerIteration>& x) {
 // BFDOT. Deferring that for now to get the NEON/ASIMD BFDOT path
 // working.
 #if __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
-#if defined(__aarch64__) && !defined(CPU_CAPABILITY_SVE256) && defined(__clang__) && __clang_major__ > 15
-// https://godbolt.org/z/z8P4Yncra
+// clang: https://godbolt.org/z/z8P4Yncra  gcc: https://godbolt.org/z/cdGG7vn8o
+#if defined(__aarch64__)
 #define COMPILER_SUPPORTS_BF16_TARGET 1
-#elif defined(__aarch64__) && !defined(CPU_CAPABILITY_SVE256) && !defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 10
-// https://gcc.gnu.org/gcc-10/changes.html
-// https://godbolt.org/z/cdGG7vn8o
-#define COMPILER_SUPPORTS_BF16_TARGET 1
-#else // defined(__aarch64__) && !defined(CPU_CAPABILITY_SVE256) && defined(__clang__) && __clang_major__ > 15
+#else // defined(__aarch64__)
 #define COMPILER_SUPPORTS_BF16_TARGET 0
-#endif // defined(__aarch64__) && !defined(CPU_CAPABILITY_SVE256) && defined(__clang__) && __clang_major__ > 15
+#endif // defined(__aarch64__)
 #else // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
 #define COMPILER_SUPPORTS_BF16_TARGET 0
 #endif // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
@@ -213,7 +208,7 @@ std::pair<vec::Vectorized<float>, vec::Vectorized<float>> fmadd(
     const vec::Vectorized<c10::Half>& b,
     const vec::Vectorized<float>& acc_low,
     const vec::Vectorized<float>& acc_high) {
-#if defined(__ARM_FEATURE_FP16_FML) && !defined(CPU_CAPABILITY_SVE256)
+#if defined(__ARM_FEATURE_FP16_FML)
   return std::make_pair(vfmlalq_low_f16(acc_low, a, b), vfmlalq_high_f16(acc_high, a, b));
 #else
   const auto [a_float_low, a_float_high] = convert_half_float(a);
@@ -234,7 +229,7 @@ std::pair<vec::Vectorized<float>, vec::Vectorized<float>> fmadd(
 
 // Return a + b_low * c_low + b_high * c_high
 vec::Vectorized<float> fmadd(vec::Vectorized<float> a, vec::Vectorized<Half> b, vec::Vectorized<Half> c) {
-#if defined(__aarch64__) && defined(__ARM_FEATURE_FP16_FML) && !defined(__ARM_FEATURE_SVE256)
+#if defined(__aarch64__) && defined(__ARM_FEATURE_FP16_FML)
   // NOTE: this instruction is an optional instruction in ARM v8.2 and
   // v8.3, but mandatory in v8.4 per
   // https://developer.arm.com/documentation/ddi0596/2021-03/SIMD-FP-Instructions/FMLAL--FMLAL2--vector---Floating-point-fused-Multiply-Add-Long-to-accumulator--vector--?lang=en
@@ -490,14 +485,11 @@ float bf16_dot(
   return bf16_dot_with_fp32_arith(x, y, n);
 }
 
-#endif // !defined(C10_MOBILE)
 } // namespace CPU_CAPABILITY
 
-#if !defined(C10_MOBILE)
 REGISTER_DISPATCH(fp16_gemv_trans_stub, &fp16_gemv_trans)
 REGISTER_DISPATCH(bf16_gemv_trans_stub, &bf16_gemv_trans)
 REGISTER_DISPATCH(fp16_dot_stub, &fp16_dot)
 REGISTER_DISPATCH(bf16_dot_stub, &bf16_dot)
-#endif //!defined(C10_MOBILE)
 
 } // namespace at::native

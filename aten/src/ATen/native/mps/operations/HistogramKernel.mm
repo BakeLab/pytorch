@@ -5,14 +5,9 @@
 #include <ATen/native/mps/OperationUtils.h>
 #include <c10/util/safe_conv.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/aminmax.h>
 #include <ATen/ops/cat.h>
 #include <ATen/ops/sum.h>
-#endif
 #include <c10/util/irange.h>
 
 namespace at::native {

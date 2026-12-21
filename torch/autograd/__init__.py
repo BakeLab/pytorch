@@ -711,9 +711,7 @@ if not torch._C._autograd_init():
 from torch._C._autograd import (
     _add_metadata_json,
     _disable_profiler,
-    _disable_profiler_legacy,
     _enable_profiler,
-    _enable_profiler_legacy,
     _enable_record_function,
     _get_sequence_nr,
     _is_kineto_stopped,
@@ -732,18 +730,11 @@ from torch._C._autograd import (
     _toggle_collection_dynamic,
     DeviceType,
     kineto_available,
-    ProfilerEvent,
     SavedTensor,
 )
 from torch._C._profiler import ProfilerActivity, ProfilerConfig, ProfilerState
 
 from . import profiler
-
-
-def _register_py_tensor_class_for_device(device, cls):
-    if not isinstance(cls, type):
-        raise RuntimeError("cls isn't a typeinfo object")
-    torch._C._register_py_class_for_device(device, cls)
 
 
 is_multithreading_enabled = torch._C._is_multithreading_enabled

@@ -428,7 +428,6 @@ class BackendEntryPointTest(TestCase):
         )
         self._custom_backend_attrs = {
             "ENTRYPOINT_TEST": hasattr(dist.Backend, "ENTRYPOINT_TEST"),
-            "NCCL-LEGACY": hasattr(dist.Backend, "NCCL-LEGACY"),
         }
         self._fr_self_recording = c10d._FR_SELF_RECORDING_BACKENDS.copy()
 
@@ -664,8 +663,6 @@ class DefaultBackendTypeTest(TestCase):
             "cpu:gloo,xpu:xccl",
             "cuda:nccl",
             "xpu:xccl",
-            "cuda:ucc",
-            "cpu:gloo,cuda:ucc",
         ],
     )
     @parametrize("accelerator", [None, "cuda", "xpu"])
@@ -694,7 +691,6 @@ class DefaultBackendTypeTest(TestCase):
             # Accelerator-only groups must not fall back to a gloo backend that
             # was never registered.
             ("xpu:xccl", "xpu", "XCCL"),
-            ("cuda:ucc", "cuda", "UCC"),
             # No device for the reported accelerator: any non-host device still
             # outranks cpu.
             ("cpu:gloo,xpu:xccl", "cuda", "XCCL"),
@@ -2849,7 +2845,6 @@ class PythonProcessGroupExtensionTest(MultiProcessTestCase):
         )
 
     def test_is_backend_available(self):
-        self.assertEqual(dist.is_ucc_available(), dist.is_backend_available("ucc"))
         self.assertFalse(dist.is_backend_available("dummy"))
         dist.Backend.register_backend(
             "dummy", PythonProcessGroupExtensionTest.create_dummy
@@ -2869,8 +2864,6 @@ class PythonProcessGroupExtensionTest(MultiProcessTestCase):
             (dist.Backend.GLOO, "cpu:gloo,cuda:gloo"),
             (dist.Backend.XCCL, "xpu:xccl"),
             (dist.Backend.NCCL, "cuda:nccl"),
-            (dist.Backend.MPI, "cpu:mpi,cuda:mpi"),
-            (dist.Backend.UCC, "cpu:ucc,cuda:ucc"),
             (dist.Backend.DUMMY, dummy_backend_config),
             ("DUMMY", dummy_backend_config),
             ("dummy", dummy_backend_config),
@@ -3342,17 +3335,11 @@ class ProcessGroupWithDispatchedCollectivesTests(MultiProcessTestCase):
             # skip if the backend is not available on the system
             if backend == dist.Backend.UNDEFINED:
                 continue
-            elif backend == dist.Backend.MPI:
-                if not dist.is_mpi_available():
-                    continue
             elif backend == dist.Backend.NCCL:
                 if not dist.is_nccl_available() or not torch.cuda.is_available():
                     continue
             elif backend == dist.Backend.GLOO:
                 if not dist.is_gloo_available():
-                    continue
-            elif backend == dist.Backend.UCC:
-                if not dist.is_ucc_available():
                     continue
             elif backend == dist.Backend.XCCL:
                 if not dist.is_xccl_available():

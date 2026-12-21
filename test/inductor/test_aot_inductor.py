@@ -67,13 +67,10 @@ from torch.nn.attention import (
 from torch.testing import FileCheck
 from torch.testing._internal import common_utils
 from torch.testing._internal.common_cuda import (
-    CDNA2OrLater,
     PLATFORM_SUPPORTS_FLASH_ATTENTION,
     PLATFORM_SUPPORTS_FP8,
     PLATFORM_SUPPORTS_FP8_GROUPED_GEMM,
     PLATFORM_SUPPORTS_MEM_EFF_ATTENTION,
-    RDNA3OrLater,
-    requires_triton_ptxas_compat,
     SM80OrLater,
     SM90OrLater,
     tf32_on_and_off,
@@ -97,11 +94,9 @@ from torch.testing._internal.common_utils import (
     decorateIf,
     DeterministicGuard,
     HardwareClassification,
-    IS_CI,
     IS_FBCODE,
     IS_LINUX,
     IS_MACOS,
-    IS_WINDOWS,
     IS_X86,
     parametrize,
     random_matrix_with_scaled_reduction_dim,
@@ -113,7 +108,6 @@ from torch.testing._internal.common_utils import (
     skipIfWindowsXPU,
     skipIfXpu,
     TEST_MPS,
-    TEST_WITH_ROCM,
     TEST_XPU,
     xfailIfROCm,
 )
@@ -133,6 +127,7 @@ from torch.utils._triton import (
     has_triton_experimental_host_tma,
     has_triton_tensor_descriptor_host_tma,
 )
+from torch.testing._internal.common_utils import TEST_WITH_ROCM
 
 
 requires_cuda_tma = unittest.skipIf(
@@ -209,14 +204,6 @@ if HAS_GPU:
         sub_kernel_autotuned,
     )
 
-if IS_WINDOWS and IS_CI:
-    sys.stderr.write(
-        "Windows CI does not have necessary dependencies for test_torchinductor yet\n"
-    )
-    if __name__ == "__main__":
-        sys.exit(0)
-    raise unittest.SkipTest("requires sympy/functorch/filelock")
-
 try:
     try:
         from .test_aot_inductor_utils import (
@@ -267,10 +254,7 @@ except (unittest.SkipTest, ImportError):
 
 
 def get_module_ext_type():
-    if IS_WINDOWS:
-        return "pyd"
-    else:
-        return "so"
+    return "so"
 
 
 def get_triton_grid_info(kernel, total_elements, src_code):
@@ -704,7 +688,6 @@ class AOTInductorTestsTemplate:
     # Skip embed_kernel_binary == True for now as it shows random
     # failure on CI
     @common_utils.parametrize("embed_kernel_binary", [False])
-    @requires_triton_ptxas_compat
     def test_simple_multi_arch(self, embed_kernel_binary):
         if self.device != GPU_TYPE or self.device == "mps":
             raise unittest.SkipTest("requires GPU_TYPE")
@@ -1948,8 +1931,6 @@ class AOTInductorTestsTemplate:
     @tf32_on_and_off(0.005)
     def test_deconv_freezing(self):
         dtypes = [torch.float]
-        if torch._C._has_mkldnn and torch.ops.mkldnn._is_mkldnn_bf16_supported():
-            dtypes.append(torch.bfloat16)
         for dtype, groups in itertools.product(dtypes, [2, 1]):
             iC = 4
             oC = 2
@@ -11015,10 +10996,6 @@ class AOTInductorTestsTemplate:
         if self.device != GPU_TYPE or self.device == "mps":
             raise unittest.SkipTest("requires GPU")
 
-        if TEST_WITH_ROCM:
-            if not (CDNA2OrLater() or RDNA3OrLater()):
-                self.skipTest("_int4_mm needs CDNA2 or later, or RDNA3 or later")
-
         class Model(torch.nn.Module):
             def __init__(self, weight, scale_and_zeros) -> None:
                 super().__init__()
@@ -11052,10 +11029,6 @@ class AOTInductorTestsTemplate:
     def test__weight_int4pack_mm_with_scales_and_zeros(self, m, n, q_group, num_groups):
         if "xpu" not in self.device:
             raise unittest.SkipTest("requires Intel GPU")
-
-        if TEST_WITH_ROCM:
-            if not (CDNA2OrLater() or RDNA3OrLater()):
-                self.skipTest("_int4_mm needs CDNA2 or later, or RDNA3 or later")
 
         class Model(torch.nn.Module):
             def __init__(self, weight, scale, zeros) -> None:
@@ -13314,15 +13287,6 @@ class TestAOTInductorConfig(TestCase):
             }
             with self.assertRaises(RuntimeError):
                 maybe_aoti_standalone_config(patches)
-
-    def test_compile_standalone_cross_compile_windows_package_format(self):
-        patches = {
-            "aot_inductor.cross_target_platform": "windows",
-            "aot_inductor.package_constants_in_so": True,
-        }
-        with self.assertRaises(RuntimeError):
-            maybe_aoti_standalone_config(patches)
-
 
 common_utils.instantiate_parametrized_tests(AOTInductorTestsTemplate)
 

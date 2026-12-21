@@ -1,17 +1,11 @@
 // Returns unique elements of input tensor.
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 
-#include <ATen/core/Tensor.h>
 #include <ATen/Dispatch_v2.h>
 #include <ATen/Parallel.h>
 #include <ATen/native/TensorIterator.h>
 #include <c10/util/irange.h>
-#include <c10/util/Load.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_unique2_native.h>
 #include <ATen/ops/_unique_native.h>
 #include <ATen/ops/empty.h>
@@ -25,7 +19,8 @@
 #include <ATen/ops/unique_dim_consecutive_native.h>
 #include <ATen/ops/unique_dim_native.h>
 #include <ATen/ops/zeros.h>
-#endif
+
+#include <numeric>
 
 namespace at::native {
 
@@ -330,7 +325,7 @@ std::tuple<Tensor, Tensor, Tensor> unique_consecutive_cpu_template(
 
 template<class ForwardIt>
 ForwardIt _unique_dim_cpu_impl(ForwardIt first, ForwardIt last,
-  std::vector<int64_t>& indices, Tensor inverse_indices_vec, Tensor counts) {
+  std::vector<int64_t>& indices, const Tensor& inverse_indices_vec, const Tensor& counts) {
     if (first == last) {
       return last;
     }
@@ -395,7 +390,7 @@ std::tuple<Tensor, Tensor, Tensor> _unique_dim_cpu_template(
   input_flat = input_flat.contiguous().view({input_flat.size(0), -1});
 
   std::vector<int64_t> indices(input_flat.size(0));
-  std::iota(indices.begin(), indices.end(), 0);
+  std::ranges::iota(indices, 0);
   int64_t numel = input_flat.size(1);
   const scalar_t* input_flat_ptr = ((const scalar_t*)input_flat.const_data_ptr());
 

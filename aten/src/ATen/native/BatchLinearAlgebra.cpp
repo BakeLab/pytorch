@@ -1,5 +1,4 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/core/grad_mode.h>
 #include <ATen/Dispatch.h>
 #include <ATen/TensorMeta.h>
@@ -13,13 +12,10 @@
 #include <c10/util/accumulate.h>
 #include <c10/util/irange.h>
 
+#include <algorithm>
 #include <utility>
 #include <vector>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_spsolve.h>
 #include <ATen/ops/_cholesky_solve_helper.h>
 #include <ATen/ops/_cholesky_solve_helper_native.h>
@@ -36,7 +32,6 @@
 #include <ATen/ops/_linalg_svd.h>
 #include <ATen/ops/_linalg_svd_meta.h>
 #include <ATen/ops/_linalg_svd_native.h>
-#include <ATen/ops/_lu_with_info_native.h>
 #include <ATen/ops/all.h>
 #include <ATen/ops/arange.h>
 #include <ATen/ops/cat.h>
@@ -101,7 +96,6 @@
 #include <ATen/ops/linalg_svdvals_native.h>
 #include <ATen/ops/linalg_vander_native.h>
 #include <ATen/ops/linalg_vecdot_native.h>
-#include <ATen/ops/lu_solve_native.h>
 #include <ATen/ops/lu_unpack.h>
 #include <ATen/ops/lu_unpack_meta.h>
 #include <ATen/ops/lu_unpack_native.h>
@@ -110,14 +104,12 @@
 #include <ATen/ops/real.h>
 #include <ATen/ops/resize_as_native.h>
 #include <ATen/ops/sum.h>
-#include <ATen/ops/svd_native.h>
 #include <ATen/ops/triangular_solve_meta.h>
 #include <ATen/ops/triangular_solve_native.h>
 #include <ATen/ops/tril.h>
 #include <ATen/ops/triu.h>
 #include <ATen/ops/vdot.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 // First the required LAPACK implementations are registered here.
 // A comment above the registered LAPACK routine suggest which batched
@@ -132,50 +124,13 @@ extern "C" void dgetrf_(int *m, int *n, double *a, int *lda, int *ipiv, int *inf
 extern "C" void sgetrf_(int *m, int *n, float *a, int *lda, int *ipiv, int *info);
 #endif
 
-// potrs
-#if defined(_WIN32) && defined(_M_ARM64)
-
-// The functions zpotrs, cpotrs, dpotrs, and spotrs are not directly available in LAPACKE on Windows on ARM,
-// so we need to have wrapper functions to call them.
-// The issue on ARM platform can be found below:
-// https://community.arm.com/support-forums/f/high-performance-computing-forum/56512/unable-to-use-lapack---potrs-functions
-
-#define LAPACK_COL_MAJOR 102
-#define LAPACK_ROW_MAJOR 101
-
-extern "C" int LAPACKE_zpotrs(int matrix_layout, char uplo, int n, int nrhs, const std::complex<double> *a, int lda, std::complex<double> *b, int ldb);
-extern "C" int LAPACKE_cpotrs(int matrix_layout, char uplo, int n, int nrhs, const std::complex<float> *a, int lda, std::complex<float> *b, int ldb);
-extern "C" int LAPACKE_dpotrs(int matrix_layout, char uplo, int n, int nrhs, const double *a, int lda, double *b, int ldb);
-extern "C" int LAPACKE_spotrs(int matrix_layout, char uplo, int n, int nrhs, const float *a, int lda, float *b, int ldb);
-
-static inline void zpotrs_(char *uplo, int *n, int *nrhs, std::complex<double> *a, int *lda, std::complex<double> *b, int *ldb, int *info) {
-  *info = LAPACKE_zpotrs(LAPACK_COL_MAJOR, *uplo, *n, *nrhs, a, *lda, b, *ldb);
-}
-
-static inline void cpotrs_(char *uplo, int *n, int *nrhs, std::complex<float> *a, int *lda, std::complex<float> *b, int *ldb, int *info) {
-  *info = LAPACKE_cpotrs(LAPACK_COL_MAJOR, *uplo, *n, *nrhs, a, *lda, b, *ldb);
-}
-
-static inline void dpotrs_(char *uplo, int *n, int *nrhs, double *a, int *lda, double *b, int *ldb, int *info){
-  *info = LAPACKE_dpotrs(LAPACK_COL_MAJOR, *uplo, *n, *nrhs, a, *lda, b, *ldb);
-}
-
-static inline void spotrs_(char *uplo, int *n, int *nrhs, float *a, int *lda, float *b, int *ldb, int *info) {
-  *info = LAPACKE_spotrs(LAPACK_COL_MAJOR, *uplo, *n, *nrhs, a, *lda, b, *ldb);
-}
-
-#else
-
 #ifndef _ARMPL_H  // ArmPL's `cblas.h` pulls in these prototypes.
+// potrs
 extern "C" void zpotrs_(char *uplo, int *n, int *nrhs, std::complex<double> *a, int *lda, std::complex<double> *b, int *ldb, int *info);
 extern "C" void cpotrs_(char *uplo, int *n, int *nrhs, std::complex<float> *a, int *lda, std::complex<float> *b, int *ldb, int *info);
 extern "C" void dpotrs_(char *uplo, int *n, int *nrhs, double *a, int *lda, double *b, int *ldb, int *info);
 extern "C" void spotrs_(char *uplo, int *n, int *nrhs, float *a, int *lda, float *b, int *ldb, int *info);
-#endif
 
-#endif
-
-#ifndef _ARMPL_H  // ArmPL's `cblas.h` pulls in these prototypes.
 // potrf
 extern "C" void zpotrf_(char *uplo, int *n, std::complex<double> *a, int *lda, int *info);
 extern "C" void cpotrf_(char *uplo, int *n, std::complex<float> *a, int *lda, int *info);
@@ -323,43 +278,13 @@ extern "C" void dorgqr_(int *m, int *n, int *k, double *a, int *lda, double *tau
 extern "C" void sorgqr_(int *m, int *n, int *k, float *a, int *lda, float *tau, float *work, int *lwork, int *info);
 #endif
 
-// ormqr
-#if defined(_WIN32) && defined(_M_ARM64)
-
-// The functions zunmqr, cunmqr, dormqr, and sormqr are not directly available in LAPACKE on Windows on ARM,
-// so we need to have wrapper functions to call them.
-// The issue on ARM platform can be found below:
-// https://community.arm.com/support-forums/f/high-performance-computing-forum/56512/unable-to-use-lapack---potrs-functions
-
-extern "C" int LAPACKE_zunmqr_work(int matrix_layout, char side, char trans, int m, int n, int k, const std::complex<double> *a, int lda, const std::complex<double> *tau, std::complex<double> *c, int ldc, std::complex<double> *work, int lwork);
-extern "C" int LAPACKE_cunmqr_work(int matrix_layout, char side, char trans, int m, int n, int k, const std::complex<float> *a, int lda, const std::complex<float> *tau, std::complex<float> *c, int ldc, std::complex<float> *work, int lwork);
-extern "C" int LAPACKE_dormqr_work(int matrix_layout, char side, char trans, int m, int n, int k, const double *a, int lda, const double *tau, double *c, int ldc, double *work, int lwork);
-extern "C" int LAPACKE_sormqr_work(int matrix_layout, char side, char trans, int m, int n, int k, const float *a, int lda, const float *tau, float *c, int ldc, float *work, int lwork);
-
-static inline void zunmqr_(char *side, char *trans, int *m, int *n, int *k, std::complex<double> *a, int *lda, std::complex<double> *tau, std::complex<double> *c, int *ldc, std::complex<double> *work, int *lwork, int *info) {
-    *info = LAPACKE_zunmqr_work(LAPACK_COL_MAJOR, *side, *trans, *m, *n, *k, a, *lda, tau, c, *ldc, work, *lwork);
-}
-
-static inline void cunmqr_(char *side, char *trans, int *m, int *n, int *k, std::complex<float> *a, int *lda, std::complex<float> *tau, std::complex<float> *c, int *ldc, std::complex<float> *work, int *lwork, int *info) {
-    *info = LAPACKE_cunmqr_work(LAPACK_COL_MAJOR, *side, *trans, *m, *n, *k, a, *lda, tau, c, *ldc, work, *lwork);
-}
-
-static inline void dormqr_(char *side, char *trans, int *m, int *n, int *k, double *a, int *lda, double *tau, double *c, int *ldc, double *work, int *lwork, int *info) {
-    *info = LAPACKE_dormqr_work(LAPACK_COL_MAJOR, *side, *trans, *m, *n, *k, a, *lda, tau, c, *ldc, work, *lwork);
-}
-
-static inline void sormqr_(char *side, char *trans, int *m, int *n, int *k, float *a, int *lda, float *tau, float *c, int *ldc, float *work, int *lwork, int *info) {
-    *info = LAPACKE_sormqr_work(LAPACK_COL_MAJOR, *side, *trans, *m, *n, *k, a, *lda, tau, c, *ldc, work, *lwork);
-}
-#else
 #ifndef _ARMPL_H  // ArmPL's `cblas.h` pulls in these prototypes.
+// ormqr
 extern "C" void zunmqr_(char *side, char *trans, int *m, int *n, int *k, std::complex<double> *a, int *lda, std::complex<double> *tau, std::complex<double> *c, int *ldc, std::complex<double> *work, int *lwork, int *info);
 extern "C" void cunmqr_(char *side, char *trans, int *m, int *n, int *k, std::complex<float> *a, int *lda, std::complex<float> *tau, std::complex<float> *c, int *ldc, std::complex<float> *work, int *lwork, int *info);
 extern "C" void dormqr_(char *side, char *trans, int *m, int *n, int *k, double *a, int *lda, double *tau, double *c, int *ldc, double *work, int *lwork, int *info);
 extern "C" void sormqr_(char *side, char *trans, int *m, int *n, int *k, float *a, int *lda, float *tau, float *c, int *ldc, float *work, int *lwork, int *info);
-#endif
-#endif
-#ifndef _ARMPL_H  // ArmPL's `cblas.h` pulls in these prototypes.
+
 // syevd
 extern "C" void zheevd_(char *jobz, char *uplo, int *n, std::complex<double> *a, int *lda, double *w, std::complex<double> *work, int *lwork, double *rwork, int *lrwork, int *iwork, int *liwork, int *info);
 extern "C" void cheevd_(char *jobz, char *uplo, int *n, std::complex<float> *a, int *lda, float *w, std::complex<float> *work, int *lwork, float *rwork, int *lrwork, int *iwork, int *liwork, int *info);
@@ -2054,22 +1979,6 @@ std::tuple<Tensor, Tensor> linalg_lu_factor(const Tensor& A, bool pivot) {
   return std::make_tuple(std::move(LU), std::move(pivots));
 }
 
-// TODO Deprecate this function in favour of linalg_lu_factor_ex
-std::tuple<Tensor, Tensor, Tensor> _lu_with_info(const Tensor& self, bool compute_pivots, bool /*unused*/) {
-   TORCH_WARN_ONCE(
-    "torch.lu is deprecated in favor of torch.linalg.lu_factor / torch.linalg.lu_factor_ex and will be ",
-    "removed in a future PyTorch release.\n",
-    "LU, pivots = torch.lu(A, compute_pivots)\n",
-    "should be replaced with\n",
-    "LU, pivots = torch.linalg.lu_factor(A, compute_pivots)\n",
-    "and\n",
-    "LU, pivots, info = torch.lu(A, compute_pivots, get_infos=True)\n",
-    "should be replaced with\n",
-    "LU, pivots, info = torch.linalg.lu_factor_ex(A, compute_pivots)"
-  );
-  return at::linalg_lu_factor_ex(self, compute_pivots, false);
-}
-
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ linalg_lu ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 DEFINE_DISPATCH(unpack_pivots_stub);
@@ -2210,30 +2119,6 @@ TORCH_IMPL_FUNC(linalg_lu_solve_out)(const Tensor& LU,
       result._set_conj(!result.is_conj());
     }
   }
-}
-
-Tensor lu_solve(const Tensor& self, const Tensor& LU_data, const Tensor& LU_pivots) {
-  TORCH_WARN_ONCE(
-    "torch.lu_solve is deprecated in favor of torch.linalg.lu_solve",
-    "and will be removed in a future PyTorch release.\n",
-    "Note that torch.linalg.lu_solve has its arguments reversed.\n",
-    "X = torch.lu_solve(B, LU, pivots)\n",
-    "should be replaced with\n",
-    "X = torch.linalg.lu_solve(LU, pivots, B)"
-  );
-  return at::linalg_lu_solve(LU_data, LU_pivots, self);
-}
-
-Tensor& lu_solve_out(const Tensor& self, const Tensor& LU_data, const Tensor& LU_pivots, Tensor& result) {
-  TORCH_WARN_ONCE(
-    "torch.lu_solve is deprecated in favor of torch.linalg.lu_solve",
-    "and will be removed in a future PyTorch release.\n",
-    "Note that torch.linalg.lu_solve has its arguments reversed.\n",
-    "X = torch.lu_solve(B, LU, pivots)\n",
-    "should be replaced with\n",
-    "X = torch.linalg.lu_solve(LU, pivots, B)"
-  );
-  return at::linalg_lu_solve_out(result, LU_data, LU_pivots, self);
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ triangular_solve ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3239,80 +3124,6 @@ Tensor linalg_svdvals(const Tensor& A, std::optional<std::string_view> driver) {
                      /*driver=*/driver));
 }
 
-std::tuple<Tensor&, Tensor&, Tensor&> svd_out(const Tensor& self, bool some, bool compute_uv,
-    Tensor& U, Tensor& S, Tensor& V) {
-
-  if (compute_uv) {
-    if (V.dim() >= 2) {
-      V.transpose_(-2, -1);
-    }
-    at::linalg_svd_out(U, S, V, self, /*full_matrices=*/!some);
-    V.transpose_(-2, -1);
-    if (V.is_complex()) {
-      // We cannot use `_set_conj` as it does not play well with backwards
-      V.conj_physical_();
-    }
-  } else {
-    TORCH_CHECK(self.scalar_type() == U.scalar_type(),
-    "torch.svd: Expected out tensor to have dtype ", self.scalar_type(), " but got ", U.scalar_type(), " instead");
-
-    TORCH_CHECK(self.scalar_type() == V.scalar_type(),
-    "torch.svd: Expected out tensor to have dtype ", self.scalar_type(), " but got ", V.scalar_type(), " instead");
-
-    at::linalg_svdvals_out(S, self);
-    // some == false returns U, Vh of size (m, m), (n, n) full of zeros
-    const auto m = self.size(-2);
-    const auto n = self.size(-1);
-    auto sizes = self.sizes().vec();
-
-    sizes.end()[-1] = m;
-    at::native::resize_output(U, sizes);
-    U.zero_();
-
-    sizes.end()[-2] = n;
-    sizes.end()[-1] = n;
-    at::native::resize_output(V, sizes);
-    V.zero_();
-  }
-
-  return std::tie(U, S, V);
-}
-
-std::tuple<Tensor, Tensor, Tensor> svd(const Tensor& self, bool some, bool compute_uv) {
-  // TODO: uncomment the following when svd is deprecated not only in docs
-  // torch/xla is blocking the transition from at::svd to at::linalg_svd in at::linalg_pinv code
-  // see https://github.com/pytorch/xla/issues/2755
-  // TORCH_WARN_ONCE(
-  //     "torch.svd is deprecated in favor of torch.linalg.svd and will be ",
-  //     "removed in a future PyTorch release.\n",
-  //     "U, S, V = torch.svd(A, some=some, compute_uv=True) (default)\n",
-  //     "should be replaced with\n",
-  //     "U, S, Vh = torch.linalg.svd(A, full_matrices=not some)\n",
-  //     "V = Vh.mH\n",
-  //     "and\n",
-  //     "_, S, _ = torch.svd(A, some=some, compute_uv=False)\n",
-  //     "should be replaced with\n",
-  //     "S = torch.linalg.svdvals(A)");
-  TORCH_CHECK(self.dim() >= 2, "linalg.svd: input should have at least 2 dimensions, but has ", self.dim(), " dimensions instead");
-  Tensor U, S, Vh;
-  if (compute_uv) {
-    std::tie(U, S, Vh) = at::linalg_svd(self, /*full_matrices=*/!some);
-  } else {
-    S = at::linalg_svdvals(self);
-    // some == false returns U, Vh of size (m, m), (n, n) full of zeros
-    const auto m = self.size(-2);
-    const auto n = self.size(-1);
-
-    auto sizes = self.sizes().vec();
-    sizes.end()[-1] = m;
-    U = at::zeros(sizes, self.options());
-    sizes.end()[-2] = n;
-    sizes.end()[-1] = n;
-    Vh = at::zeros(sizes, self.options());
-  }
-  return std::make_tuple(std::move(U), std::move(S), Vh.mH());
-}
-
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ lstsq ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 DEFINE_DISPATCH(lstsq_stub);
@@ -3526,7 +3337,7 @@ static std::string get_default_lstsq_driver(std::optional<std::string_view> driv
   if (driver.has_value()) {
     driver_str = std::string(driver.value());
     // convert `driver_str` to lower case inplace.
-    std::transform(driver_str.begin(), driver_str.end(), driver_str.begin(),
+    std::ranges::transform(driver_str, driver_str.begin(),
       [](unsigned char c) { return std::tolower(c); });
     static std::unordered_set<std::string_view> allowed_drivers = {
       "gels", "gelsy", "gelsd", "gelss"

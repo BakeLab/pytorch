@@ -13,11 +13,10 @@ It includes functionality for:
 import collections
 import dataclasses
 import re
-import sys
 import types
 from collections import Counter, deque
 from collections.abc import Callable, Iterable
-from typing import Any, TYPE_CHECKING, Union
+from typing import Any, TYPE_CHECKING
 
 import torch.nn
 from torch._library.opaque_object import is_opaque_constant_type
@@ -170,7 +169,7 @@ class PyCodegen:
         return [x.variable for x in self.graph_outputs.values()]
 
     def call_reconstruct(
-        self, value: Union[VariableTracker, Source, "GraphArg"]
+        self, value: VariableTracker | Source | "GraphArg"
     ) -> None:
         res = value.reconstruct(self)
         if res is not None:
@@ -190,11 +189,6 @@ class PyCodegen:
         with such bits (LOAD_GLOBAL 3.11+, LOAD_ATTR 3.12+, LOAD_SUPER_ATTR).
         """
         old_len = len(self._output)
-        if sys.version_info < (3, 13):
-            # gen_fn may DUP_TOP instead if TOS is not cleared.
-            # Will cause problems since NULL will be pushed right
-            # before the generated instructions in <= 3.12
-            self.clear_tos()
         gen_fn()
         # inplace modify self._output
         added_insts = self._output[old_len:]
@@ -203,9 +197,8 @@ class PyCodegen:
             self._output.extend(add_push_null_call_function_ex(added_insts))
         else:
             self._output.extend(add_push_null(added_insts))
-        if sys.version_info >= (3, 13):
-            # NULL will be at top of stack
-            self.clear_tos()
+        # NULL will be at top of stack
+        self.clear_tos()
 
     def __call__(
         self, value: VariableTracker | Source | None, allow_cache: bool = True
@@ -557,7 +550,7 @@ class PyCodegen:
     def create_load_closure(self, name: str) -> Instruction:
         if name not in self.cell_and_freevars():
             raise AssertionError(f"{name!r} not in cell_and_freevars")
-        inst_name = "LOAD_FAST" if sys.version_info >= (3, 13) else "LOAD_CLOSURE"
+        inst_name = 'LOAD_FAST'
         return create_instruction(inst_name, argval=name)
 
     def create_load_deref(self, name: str) -> Instruction:
@@ -660,9 +653,7 @@ class PyCodegen:
             self.create_load_const_unchecked(lambda: None),
             # 3.13 swapped NULL and callable
             *(
-                (create_instruction("SWAP", arg=2),)
-                if sys.version_info >= (3, 13)
-                else ()
+                (create_instruction('SWAP', arg=2),)
             ),
             *create_call_function(0, False),
             create_instruction("POP_TOP"),
@@ -700,15 +691,12 @@ class PyCodegen:
         output = self._output
 
         output.append(self.create_load_const(code))
-        if sys.version_info >= (3, 13):
-            output.extend(
-                [
-                    create_instruction("MAKE_FUNCTION"),
-                    create_instruction("SET_FUNCTION_ATTRIBUTE", arg=0x08),
-                ]
-            )
-        else:
-            output.append(create_instruction("MAKE_FUNCTION", arg=0x08))
+        output.extend(
+            [
+                create_instruction("MAKE_FUNCTION"),
+                create_instruction("SET_FUNCTION_ATTRIBUTE", arg=0x08),
+            ]
+        )
 
         self.clear_tos()
 
@@ -874,29 +862,13 @@ class PyCodegen:
     def create_call_function_kw(
         self, nargs: int, kw_names: Iterable[str], push_null: bool
     ) -> list[Instruction]:
-        if sys.version_info >= (3, 13):
-            output = create_call_function(nargs, push_null)
-            if output[-1].opname != "CALL":
-                raise AssertionError(
-                    f"expected last instruction to be CALL, got {output[-1].opname}"
-                )
-            output.insert(-1, self.create_load_const(kw_names))
-            output[-1] = create_instruction("CALL_KW", arg=nargs)
-            return output
         output = create_call_function(nargs, push_null)
-        if sys.version_info >= (3, 12):
-            idx = -1
-            expected_inst = "CALL"
-        else:
-            idx = -2
-            expected_inst = "PRECALL"
-        if output[idx].opname != expected_inst:
+        if output[-1].opname != "CALL":
             raise AssertionError(
-                f"expected instruction at index {idx} to be {expected_inst}, "
-                f"got {output[idx].opname}"
+                f"expected last instruction to be CALL, got {output[-1].opname}"
             )
-        kw_names_inst = create_instruction("KW_NAMES", argval=kw_names)
-        output.insert(idx, kw_names_inst)
+        output.insert(-1, self.create_load_const(kw_names))
+        output[-1] = create_instruction("CALL_KW", arg=nargs)
         return output
 
     def create_delete(self, value: object) -> Instruction:

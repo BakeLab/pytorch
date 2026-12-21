@@ -155,9 +155,6 @@ Library& Library::_def(c10::FunctionSchema&& schema, c10::OperatorName* out_name
   }
   switch (rv) {
     case _RegisterOrVerify::REGISTER:
-// Workaround for https://github.com/pytorch/pytorch/issues/140272 on mobile.
-// Since Python isn't available at all we can noop registerPythonModule
-#ifndef C10_MOBILE
       if (python_module_.has_value()) {
         registrars_.emplace_back(
           c10::Dispatcher::singleton().registerPythonModule(
@@ -166,7 +163,6 @@ Library& Library::_def(c10::FunctionSchema&& schema, c10::OperatorName* out_name
             python_module_->second)
         );
       }
-#endif
       registrars_.emplace_back(
         c10::Dispatcher::singleton().registerDef(
           std::move(schema),
@@ -209,7 +205,7 @@ Library& Library::_def(std::variant<c10::OperatorName, c10::FunctionSchema>&& na
   auto dispatch_key = f.dispatch_key_.has_value() ? f.dispatch_key_ : dispatch_key_;
   registrars_.emplace_back(
     c10::Dispatcher::singleton().registerImpl(
-      std::move(name),
+      name,
       dispatch_key,
       std::move(f.func_),
       f.cpp_signature_,
@@ -262,7 +258,7 @@ Library& Library::_impl(const char* name_str, CppFunction&& f, _RegisterOrVerify
     case _RegisterOrVerify::REGISTER:
       registrars_.emplace_back(
         c10::Dispatcher::singleton().registerImpl(
-          std::move(name),
+          name,
           dispatch_key,
           std::move(f.func_),
           f.cpp_signature_,
@@ -313,6 +309,5 @@ Library& Library::_fallback(CppFunction&& f) & {
   }
   return *this;
 }
-
 
 } // namespace torch

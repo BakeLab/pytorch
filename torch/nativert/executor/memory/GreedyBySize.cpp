@@ -2,7 +2,7 @@
 #include <limits>
 #include <optional>
 
-#include <c10/util/Enumerate.h>
+#include <ranges>
 #include <c10/util/Logging.h>
 #include <c10/util/irange.h>
 
@@ -59,8 +59,8 @@ std::vector<AllocationSpecWithIndex> prepare_allocation_specs(
   std::vector<AllocationSpecWithIndex> specs;
   specs.reserve(allocation_specs.size());
 
-  for (const auto i : c10::irange(allocation_specs.size())) {
-    specs.push_back({&allocation_specs[i], i});
+  for (auto&& [i, allocation_spec] : std::views::enumerate(allocation_specs)) {
+    specs.push_back({&allocation_spec, i});
   }
 
   std::sort(specs.begin(), specs.end(), [](auto& lhs, auto& rhs) {
@@ -112,7 +112,7 @@ LayoutPlan GreedyBySizeAllocationPlanner(
 
   size_t total_allocation_size = 0;
   for (const auto&& [allocation_index, spec_with_original_index] :
-       c10::enumerate(descending_allocation_specs)) {
+       std::views::enumerate(descending_allocation_specs)) {
     auto& spec = spec_with_original_index.spec;
 
     auto new_allocation = GreedyAllocation(

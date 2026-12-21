@@ -1,5 +1,4 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/Dispatch.h>
 #include <ATen/TensorUtils.h>
 #include <ATen/native/ConvUtils.h>
@@ -9,16 +8,12 @@
 #include <ATen/native/vol2col.h>
 #include <c10/util/accumulate.h>
 #include <c10/util/irange.h>
+#include <numeric>
 #include <tuple>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/empty.h>
 #include <ATen/ops/slow_conv_dilated2d_native.h>
 #include <ATen/ops/slow_conv_dilated3d_native.h>
-#endif
 
 namespace at::native {
 namespace {
@@ -217,7 +212,7 @@ void slow_conv_dilated_all_cpu_template(
   // Helpers
   Tensor grad_output_n;
   std::vector<int64_t> dims(dim);
-  std::iota(dims.begin(), dims.end(), 1);
+  std::ranges::iota(dims, 1);
 
     AT_DISPATCH_FLOATING_TYPES_AND3(
         at::ScalarType::Long, at::ScalarType::BFloat16, at::ScalarType::Half, input.scalar_type(), "slow_conv_dilated<>", [&] {

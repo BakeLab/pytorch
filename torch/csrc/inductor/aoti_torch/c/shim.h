@@ -2,7 +2,6 @@
 #define AOTI_TORCH_SHIM
 
 #include <torch/csrc/inductor/aoti_torch/c/macros.h>
-#include <torch/csrc/inductor/aoti_torch/c/shim_deprecated.h>
 #include <torch/csrc/stable/version.h>
 #include <torch/headeronly/util/Exception.h>
 
@@ -72,10 +71,8 @@ AOTI_TORCH_EXPORT int32_t aoti_torch_dtype_float8_e5m2();
 AOTI_TORCH_EXPORT int32_t aoti_torch_dtype_float8_e4m3fn();
 AOTI_TORCH_EXPORT int32_t aoti_torch_dtype_float8_e5m2fnuz();
 AOTI_TORCH_EXPORT int32_t aoti_torch_dtype_float8_e4m3fnuz();
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_12_0
 AOTI_TORCH_EXPORT int32_t aoti_torch_dtype_float8_e8m0fnu();
 AOTI_TORCH_EXPORT int32_t aoti_torch_dtype_float4_e2m1fn_x2();
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_12_0
 AOTI_TORCH_EXPORT int32_t aoti_torch_dtype_bfloat16();
 AOTI_TORCH_EXPORT int32_t aoti_torch_dtype_float16();
 AOTI_TORCH_EXPORT int32_t aoti_torch_dtype_float32();
@@ -407,42 +404,9 @@ AOTI_TORCH_EXPORT AOTITorchError aoti_torch__mm_plus_mm_out(
 
 // This will soon be deprecated after ao_quantization is complete.
 // Please refrain from using this or increasing callsites.
-AOTI_TORCH_EXPORT AOTITorchError
-aoti_torch_cpu_wrapped_fbgemm_pack_gemm_matrix_fp16(
-    AtenTensorHandle weight,
-    AtenTensorHandle* out);
 
 // This will soon be deprecated after ao_quantization is complete.
 // Please refrain from using this or increasing callsites.
-AOTI_TORCH_EXPORT AOTITorchError aoti_torch_cpu__wrapped_linear_prepack(
-    AtenTensorHandle weight,
-    AtenTensorHandle weight_scale,
-    AtenTensorHandle weight_zero_point,
-    AtenTensorHandle bias,
-    AtenTensorHandle* out);
-
-// This will soon be deprecated after ao_quantization is complete.
-// Please refrain from using this or increasing callsites.
-AOTI_TORCH_EXPORT AOTITorchError
-aoti_torch_cpu_wrapped_fbgemm_linear_fp16_weight(
-    AtenTensorHandle input,
-    AtenTensorHandle weight,
-    AtenTensorHandle bias, // optional argument
-    int64_t out_channel,
-    AtenTensorHandle* out);
-
-// This will soon be deprecated after ao_quantization is complete.
-// Please refrain from using this or increasing callsites.
-AOTI_TORCH_EXPORT AOTITorchError
-aoti_torch_cpu__wrapped_quantized_linear_prepacked(
-    AtenTensorHandle input,
-    AtenTensorHandle input_scale,
-    AtenTensorHandle input_zero_point,
-    AtenTensorHandle weight,
-    AtenTensorHandle out_scale,
-    AtenTensorHandle out_zeropoint,
-    int64_t out_channel,
-    AtenTensorHandle* out);
 
 AOTI_TORCH_EXPORT AOTITorchError aoti_torch_zero_(AtenTensorHandle self);
 
@@ -777,7 +741,7 @@ AOTI_TORCH_EXPORT void aoti_torch_check(
         __func__,                                      \
         __FILE__,                                      \
         static_cast<uint32_t>(__LINE__),               \
-        STD_TORCH_CHECK_MSG(cond, "", ##__VA_ARGS__)); \
+        STD_TORCH_CHECK_MSG(cond, "" __VA_OPT__(,) __VA_ARGS__)); \
   }
 #endif
 

@@ -19,8 +19,7 @@ from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 from pathlib import Path
-from typing import Any, IO, Never, TypeVar
-from typing_extensions import ParamSpec
+from typing import Any, IO, Never, ParamSpec, TypeVar
 
 # _thread_safe_fork is needed because the subprocesses in the pool can read
 # justknobs, e.g., in the Triton compiler. For internal, the import installs
@@ -37,7 +36,7 @@ from torch._inductor.compile_worker.utils import _async_compile_initializer
 from torch._inductor.utils import get_ld_library_path, python_subprocess_env
 from torch._logging import trace_structured
 from torch._utils_internal import find_compile_subproc_binary
-from torch.monitor import _WaitCounter, _WaitCounterTracker
+from torch._monitor import _WaitCounter, _WaitCounterTracker
 
 
 log = logging.getLogger(__name__)

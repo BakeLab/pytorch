@@ -2,7 +2,6 @@
 #include <c10/util/env.h>
 #include <libkineto.h>
 #include <torch/csrc/autograd/profiler_kineto.h>
-#include <torch/csrc/mtia/profiler/MTIAMemoryProfiler.h>
 #include <torch/csrc/profiler/kineto_client_interface.h>
 #include <torch/csrc/profiler/kineto_shim.h>
 
@@ -53,6 +52,8 @@ class LibKinetoClient : public libkineto::ClientInterface {
     scopes.insert(at::RecordScope::BACKWARD_FUNCTION);
     enableProfiler(cfg, activities, scopes);
   }
+
+  void init() override {}
 
   void stop() override {
     (void)disableProfiler();

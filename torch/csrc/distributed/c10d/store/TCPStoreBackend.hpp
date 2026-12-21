@@ -5,13 +5,8 @@
 #include <torch/csrc/distributed/c10d/TCPStore.hpp>
 #include <torch/csrc/distributed/c10d/socket.h>
 
-#ifdef _WIN32
-#include <io.h>
-#include <winsock2.h>
-#else
 #include <poll.h>
 #include <unistd.h>
-#endif
 
 namespace c10d::detail {
 
@@ -70,6 +65,5 @@ class BackgroundThread {
 
 std::unique_ptr<BackgroundThread> create_libuv_tcpstore_backend(
     const TCPStoreOptions& opts);
-bool is_libuv_tcpstore_backend_available();
 
 } // namespace c10d::detail

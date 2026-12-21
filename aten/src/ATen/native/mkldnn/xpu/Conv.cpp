@@ -5,10 +5,10 @@
 #include <ATen/native/mkldnn/xpu/FusionUtils.h>
 #include <ATen/native/mkldnn/xpu/detail/oneDNN.h>
 #include <ATen/native/utils/ParamUtils.h>
-#include <ATen/ops/empty.h>
 #include <c10/util/Exception.h>
 #include <torch/library.h>
 #include <optional>
+#include <ATen/ops/empty.h>
 
 using namespace dnnl;
 using namespace at::native;

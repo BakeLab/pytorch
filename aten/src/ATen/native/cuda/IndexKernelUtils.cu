@@ -5,7 +5,7 @@
 #include <c10/macros/Macros.h>
 #include <c10/util/Exception.h>
 #include <c10/util/Half.h>
-#include <c10/util/BFloat16.h>
+#include <torch/headeronly/util/BFloat16.h>
 #include <ATen/native/cuda/Loops.cuh>
 #include <ATen/ceil_div.h>
 
@@ -88,7 +88,7 @@ __device__ __forceinline__ void atomicAddVec(
       atomicAdd(dst + i, vals[i]);
     }
   } else if constexpr (std::is_same_v<scalar_t, c10::Half>) {
-#if defined(USE_ROCM) || (defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 700))
+#if defined(USE_ROCM)
     const c10::Half* vals = reinterpret_cast<const c10::Half*>(&vec);
     #pragma unroll
     for (int i = 0; i < N; i++) {
@@ -103,7 +103,7 @@ __device__ __forceinline__ void atomicAddVec(
     }
 #endif
   } else if constexpr (std::is_same_v<scalar_t, c10::BFloat16>) {
-#if defined(USE_ROCM) || (defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 800))
+#if defined(USE_ROCM)
     const c10::BFloat16* vals = reinterpret_cast<const c10::BFloat16*>(&vec);
     #pragma unroll
     for (int i = 0; i < N; i++) {

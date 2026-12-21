@@ -60,7 +60,7 @@ set(C10_CUDA_HEADERS
 )
 
 if(NOT BUILD_LIBTORCHLESS)
-  torch_cuda_based_add_library(c10_cuda ${C10_CUDA_SRCS} ${C10_CUDA_HEADERS})
+  torch_cuda_based_add_library(c10_cuda STATIC ${C10_CUDA_SRCS} ${C10_CUDA_HEADERS})
   torch_compile_options(c10_cuda)
   torch_optimize_layout_if_enabled(c10_cuda)
   # If building shared library, set dllimport/dllexport proper.
@@ -71,13 +71,12 @@ if(NOT BUILD_LIBTORCHLESS)
   endif()
 
   # ---[ Dependency of c10_cuda
-  target_link_libraries(c10_cuda PUBLIC ${C10_LIB} torch::cudart)
-
-  if(NOT WIN32)
-  target_link_libraries(c10_cuda PRIVATE dl)
-  else()
-  target_link_libraries(c10_cuda PRIVATE fmt::fmt)
+  target_link_libraries(c10_cuda PUBLIC torch::cudart)
+  if(NOT BUILD_SHARED_LIBS)
+    target_link_libraries(c10_cuda PUBLIC ${C10_LIB})
   endif()
+
+  target_link_libraries(c10_cuda PRIVATE dl)
   target_compile_definitions(c10_cuda PRIVATE PYTORCH_C10_DRIVER_API_SUPPORTED)
 
   target_include_directories(
@@ -86,11 +85,19 @@ if(NOT BUILD_LIBTORCHLESS)
       $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}>
       $<INSTALL_INTERFACE:include>)
 
+if(NOT BUILD_LIBTORCHLESS)
+  # A shared build reaches these objects through the runtime DSO that
+  # whole-archives them, so the archive itself is not shipped. A static one has
+  # no such DSO and its consumers link the archive directly.
+  if(NOT BUILD_SHARED_LIBS)
+    install(TARGETS c10_cuda EXPORT Caffe2Targets DESTINATION lib)
+  endif()
+endif()
+
 # ---[ Installation
 # Note: for now, we will put all export path into one single Caffe2Targets group
 # to deal with the cmake deployment need. Inside the Caffe2Targets set, the
 # individual libraries like libc10.so and libcaffe2.so are still self-contained.
-install(TARGETS c10_cuda EXPORT Caffe2Targets DESTINATION lib)
 
 endif()
 
@@ -102,7 +109,3 @@ foreach(file ${C10_CUDA_HEADERS})
 endforeach()
 install(FILES ${CMAKE_BINARY_DIR}/c10/cuda/impl/cuda_cmake_macros.h
   DESTINATION include/c10/cuda/impl)
-
-if(MSVC AND C10_CUDA_BUILD_SHARED_LIBS)
-  install(FILES $<TARGET_PDB_FILE:c10_cuda> DESTINATION lib OPTIONAL)
-endif()

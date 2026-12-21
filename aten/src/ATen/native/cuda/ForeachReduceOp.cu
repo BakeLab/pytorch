@@ -14,10 +14,6 @@
 #include <ATen/native/cuda/MultiTensorApply.cuh>
 #include <ATen/native/cuda/block_reduce.cuh>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_foreach_max_native.h>
 #include <ATen/ops/_foreach_norm_native.h>
 #include <ATen/ops/_foreach_powsum_native.h>
@@ -25,7 +21,6 @@
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_native.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 namespace at::native {
 
@@ -43,7 +38,7 @@ enum class NormType { L0, L1, L2, LInf };
 //
 // IF YOU USE THIS STRUCT, PLEASE ADD A ONE-OFF TEST IN test_foreach.py AS THIS
 // IS CURRENTLY ONLY TESTED FOR _foreach_norm.
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 13000 && !defined(USE_ROCM)
+#if !defined(USE_ROCM)
 static constexpr size_t MAX_TENSORS_PER_KERNEL = 3200;
 #else
 static constexpr size_t MAX_TENSORS_PER_KERNEL = 400;
@@ -168,7 +163,7 @@ struct LpMaxFunctor {
 };
 
 template <typename T>
-__global__ void lpmax_cleanup(
+static __global__ void lpmax_cleanup(
     const T* output_per_tensor,
     TensorListAddresses addr_struct,
     const int64_t* chunk_offsets,
@@ -396,7 +391,7 @@ template <
     typename out_t,
     bool apply_root = true,
     typename out_opmath_t = at::opmath_type<out_t>>
-__global__ void lpnorm_cleanup(
+static __global__ void lpnorm_cleanup(
     const out_opmath_t* output_per_tensor,
     TensorListAddresses addr_struct,
     const int64_t* chunk_offsets,
@@ -494,7 +489,7 @@ struct ForeachNormDispatchName<false> {
 // false, returns raw sum support_infinity: if true, includes L-infinity norm
 // handling
 template <bool apply_root, bool support_infinity>
-std::vector<Tensor> foreach_tensor_norm_cuda_internal(
+static std::vector<Tensor> foreach_tensor_norm_cuda_internal(
     TensorList tensors,
     double p,
     std::optional<ScalarType> dtype) {

@@ -49,10 +49,6 @@ def _should_generate_scaled_grouped_mm_configs() -> bool:
     if torch.version.hip is not None:
         return bool(PLATFORM_SUPPORTS_FP8_GROUPED_GEMM)
 
-    # CUDA build: some scale modes require CUDA 12.8+ (see `aten/src/ATen/cuda/CUDABlas.cpp:get_scale_mode`).
-    if TorchVersion(torch.version.cuda or "0.0") < "12.8":
-        return False
-
     return bool(IS_SM90) or bool(IS_SM100)
 
 
@@ -226,7 +222,7 @@ scaled_grouped_mm_configs_long = []
 
 if _should_generate_scaled_grouped_mm_configs():
     # FP8 tensorwise and rowwise: works on both CUDA and ROCm
-    # Requires PLATFORM_SUPPORTS_FP8_GROUPED_GEMM (SM90/H100, not SM100/B200)
+    # Requires PLATFORM_SUPPORTS_FP8_GROUPED_GEMM (ROCm gfx1201 in this build)
     if PLATFORM_SUPPORTS_FP8_GROUPED_GEMM:
         scaled_grouped_mm_configs_long += op_bench.config_list(
             attr_names=["M", "N", "K", "G"],

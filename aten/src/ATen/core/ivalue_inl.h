@@ -44,7 +44,8 @@
 #include <c10/util/intrusive_ptr.h>
 #include <c10/util/irange.h>
 
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-default")
+
+#include <ranges>
 
 namespace torch {
 namespace jit {
@@ -127,14 +128,6 @@ inline c10::intrusive_ptr<c10::RRefInterface> IValue::toRRef() && {
 inline c10::intrusive_ptr<c10::RRefInterface> IValue::toRRef() const& {
   AT_ASSERT(isRRef(), "Expected RRef but got ", tagKind());
   return toIntrusivePtr<c10::RRefInterface>();
-}
-inline c10::intrusive_ptr<at::Quantizer> IValue::toQuantizer() && {
-  AT_ASSERT(isQuantizer(), "Expected Quantizer but got ", tagKind());
-  return moveToIntrusivePtr<at::Quantizer>();
-}
-inline c10::intrusive_ptr<at::Quantizer> IValue::toQuantizer() const& {
-  AT_ASSERT(isQuantizer(), "Expected Quantizer but got ", tagKind());
-  return toIntrusivePtr<at::Quantizer>();
 }
 inline c10::intrusive_ptr<ivalue::ConstantString> IValue::toString() && {
   AT_ASSERT(isString(), "Expected String but got ", tagKind());
@@ -226,15 +219,6 @@ inline c10::Stream IValue::toStream() const& {
   return c10::Stream::unpack3((*ptr).val.stream_id,
                               (*ptr).val.device_index,
                               (*ptr).val.device_type);
-}
-inline c10::intrusive_ptr<caffe2::Blob> IValue::toBlob() && {
-  AT_ASSERT(isBlob(), "Expected Blob but got ", tagKind());
-  return moveToIntrusivePtr<caffe2::Blob>();
-}
-inline c10::intrusive_ptr<caffe2::Blob> IValue::toBlob() const& {
-  AT_ASSERT(isBlob(), "Expected Blob but got ", tagKind());
-  return toIntrusivePtr<caffe2::Blob>();
-  ;
 }
 inline c10::intrusive_ptr<torch::CustomClassHolder> IValue::toCapsule() && {
   TORCH_INTERNAL_ASSERT(isCapsule());
@@ -1317,21 +1301,21 @@ struct C10_EXPORT ivalue::Future final : c10::intrusive_ptr_target {
   static std::vector<c10::Device> sortAndDeduplicateDevices(
       const c10::impl::VirtualGuardImpl& /*impl*/,
       std::vector<c10::Device> devices) {
-    std::sort(
-      devices.begin(), devices.end(),
+    std::ranges::sort(
+      devices,
       [](const c10::Device& a, const c10::Device& b) { return a.index() < b.index(); });
     // Deduplicate by compacting.
-    size_t targetIdx = 0;
-    for (const auto sourceIdx : c10::irange(devices.size())) {
+    std::ptrdiff_t targetIdx = 0;
+    for (auto&& [sourceIdx, device] : std::views::enumerate(devices)) {
       TORCH_CHECK_VALUE(
-          devices[sourceIdx].has_index(),
-          "Expected devices to have indices, got ", devices[sourceIdx]);
-      if (targetIdx > 0 && devices[targetIdx - 1].index() == devices[sourceIdx].index()) {
+          device.has_index(),
+          "Expected devices to have indices, got ", device);
+      if (targetIdx > 0 && devices[targetIdx - 1].index() == device.index()) {
         // It's a duplicate, skip it.
         continue;
       }
       if (sourceIdx != targetIdx) {
-        devices[targetIdx] = devices[sourceIdx];
+        devices[targetIdx] = device;
       }
       targetIdx++;
     }
@@ -1350,11 +1334,9 @@ struct C10_EXPORT ivalue::Future final : c10::intrusive_ptr_target {
     // their indices are unique and sorted.
     std::vector<c10::Device> excessDevices;
     excessDevices.reserve(subset.size());
-    std::set_difference(
-        subset.begin(),
-        subset.end(),
-        superset.begin(),
-        superset.end(),
+    std::ranges::set_difference(
+        subset,
+        superset,
         std::back_inserter(excessDevices),
         [](const c10::Device& a, const c10::Device& b) { return a.index() < b.index(); });
     TORCH_CHECK_VALUE(
@@ -1483,9 +1465,6 @@ TORCH_API intrusive_ptr<ivalue::Future> collectAll(
     const c10::List<c10::intrusive_ptr<ivalue::Future>>& srcs);
 // Input is a List of Futures with the same target type.
 // Output is a Future that will be updated with a seen value.
-TORCH_API intrusive_ptr<ivalue::Future> collectAny(
-    const c10::List<c10::intrusive_ptr<ivalue::Future>>& srcs);
-
 // User-defined object.
 struct C10_EXPORT ivalue::Object final : c10::intrusive_ptr_target {
  public:
@@ -1896,7 +1875,6 @@ std::tuple<Args...> generic_to(const IValue& ivalue, _fake_type<std::tuple<Args.
   _(unsigned long, toInt)                                                      \
   _(int64_t, toInt)                                                            \
   _(bool, toBool)                                                              \
-  _(c10::intrusive_ptr<caffe2::Blob>, toBlob)                                  \
   _(c10::intrusive_ptr<ivalue::ConstantString>, toString)                      \
   _(c10::intrusive_ptr<ivalue::Object>, toObject)                              \
   _(at::Scalar, toScalar)                                                      \
@@ -1915,7 +1893,6 @@ std::tuple<Args...> generic_to(const IValue& ivalue, _fake_type<std::tuple<Args.
   _(c10::intrusive_ptr<ivalue::Future>, toFuture)                              \
   _(c10::intrusive_ptr<ivalue::Await>, toAwait)                                \
   _(c10::intrusive_ptr<c10::RRefInterface>, toRRef)                            \
-  _(c10::intrusive_ptr<at::Quantizer>, toQuantizer)                            \
   _(IValue, toIValue)                                                          \
   _(c10::Device, toDevice)                                                     \
   _(at::ScalarType, toScalarType)                                              \
@@ -1933,6 +1910,10 @@ inline T IValue::to() && {
   if constexpr (std::is_same_v<T, type>) {                                     \
     return static_cast<T>(std::move(*this).converter());                       \
   } else
+  // TORCH_FORALL_CONVERSIONS expands to one if-constexpr per IValue type; the
+  // branches differ only by macro argument, which is what makes them look
+  // cloned after expansion.
+  // NOLINTNEXTLINE(bugprone-branch-clone)
   TORCH_FORALL_CONVERSIONS(DEFINE_BRANCH)
   /* else */ if constexpr (std::is_same_v<T, std::optional<std::string_view>>) {
     // In the default implementation, the IValue is destroyed with std::move.
@@ -1953,6 +1934,10 @@ inline typename c10::detail::ivalue_to_const_ref_overload_return<T>::type IValue
   if constexpr (std::is_same_v<T, type>) {                                     \
     return static_cast<return_type>(this->converter());                        \
   } else
+  // TORCH_FORALL_CONVERSIONS expands to one if-constexpr per IValue type; the
+  // branches differ only by macro argument, which is what makes them look
+  // cloned after expansion.
+  // NOLINTNEXTLINE(bugprone-branch-clone)
   TORCH_FORALL_CONVERSIONS(DEFINE_BRANCH)
   /* else */ {
     return generic_to(*this, _fake_type<T>{});
@@ -2311,10 +2296,10 @@ inline IValue IValue::make_capsule(
   return iv;
 }
 
-template <
-    typename T,
-    std::enable_if_t<std::is_base_of_v<torch::CustomClassHolder, T>, int>>
-IValue::IValue(c10::intrusive_ptr<T> custom_class) : tag(Tag::Object) {
+template <typename T>
+IValue::IValue(c10::intrusive_ptr<T> custom_class)
+  requires(std::is_base_of_v<torch::CustomClassHolder, T>)
+    : tag(Tag::Object) {
   auto classType = []() {
     try {
       return c10::getCustomClassType<c10::intrusive_ptr<T>>();
@@ -2346,10 +2331,6 @@ inline IValue::IValue(c10::intrusive_ptr<c10::RRefInterface> v)
   payload.u.as_intrusive_ptr = null_to_undefined_tensor(v.release());
 }
 
-inline IValue::IValue(c10::intrusive_ptr<at::Quantizer> v)
-    : tag(Tag::Quantizer) {
-  payload.u.as_intrusive_ptr = null_to_undefined_tensor(v.release());
-}
 
 template <typename T>
 inline IValue::IValue(c10::complex<T> c)
@@ -2531,5 +2512,3 @@ TypePtr IValue::type() const {
 }
 
 } // namespace c10
-
-C10_DIAGNOSTIC_POP()

@@ -16,11 +16,6 @@
 #include <ATen/native/sparse/cuda/SparseCUDABlas.h>
 #include <utility>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/CUDAFunctions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_masked_softmax_native.h>
 #include <ATen/ops/_log_softmax_cuda_dispatch.h>
 #include <ATen/ops/_log_softmax_backward_data_cuda_dispatch.h>
@@ -29,7 +24,6 @@
 #include <ATen/ops/equal_native.h>
 #include <ATen/ops/full.h>
 #include <ATen/ops/softmax.h>
-#endif
 
 #include <thrust/binary_search.h>
 #include <thrust/device_ptr.h>
@@ -581,9 +575,7 @@ Tensor softmax_sparse_cuda(
     const Tensor& input_,
     const int64_t dim_,
     const bool half_to_float) {
-  Tensor input, output;
-  int64_t dim;
-  std::tie(input, output, dim) = softmax_sparse_input_preprocessing(
+  auto [input, output, dim] = softmax_sparse_input_preprocessing(
       input_, dim_, half_to_float, "softmax");
   if (input.numel() == 0) {
     return output;
@@ -598,9 +590,7 @@ Tensor log_softmax_sparse_cuda(
     const Tensor& input_,
     const int64_t dim_,
     const bool half_to_float) {
-  Tensor input, output;
-  int64_t dim;
-  std::tie(input, output, dim) = softmax_sparse_input_preprocessing(
+  auto [input, output, dim] = softmax_sparse_input_preprocessing(
       input_, dim_, half_to_float, "log_softmax");
   if (input.numel() == 0) {
     return output;
@@ -616,9 +606,7 @@ Tensor softmax_backward_sparse_cuda(
     const Tensor& output_,
     int64_t dim_,
     const Tensor& input_) {
-  Tensor grad_input, grad, output;
-  int64_t dim;
-  std::tie(grad_input, grad, output, dim) =
+  auto [grad_input, grad, output, dim] =
       softmax_backward_sparse_input_preprocessing(
           grad_, output_, dim_, input_, "softmax_backward");
   if (output.numel() == 0) {
@@ -636,9 +624,7 @@ Tensor log_softmax_backward_sparse_cuda(
     const Tensor& output_,
     int64_t dim_,
     const Tensor& input_) {
-  Tensor grad_input, grad, output;
-  int64_t dim;
-  std::tie(grad_input, grad, output, dim) =
+  auto [grad_input, grad, output, dim] =
       softmax_backward_sparse_input_preprocessing(
           grad_, output_, dim_, input_, "log_softmax_backward");
   if (output.numel() == 0) {

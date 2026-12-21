@@ -2,6 +2,7 @@
 
 #ifdef USE_C10D_NCCL
 
+#include <algorithm>
 #include <torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.hpp>
 
 #include <c10/cuda/CUDACachingAllocator.h>
@@ -13,9 +14,9 @@
 #include <torch/csrc/distributed/c10d/nccl2/Logging.hpp>
 #include <torch/csrc/distributed/c10d/nccl2/NCCLCachingAllocatorHook.hpp>
 #include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <variant>
 #include <vector>
@@ -225,10 +226,8 @@ ProcessGroupNCCL::RedOpRAII::~RedOpRAII() {
 size_t ProcessGroupNCCL::wordSize(ncclDataType_t type) const {
   switch (type) {
     case ncclChar:
-#if NCCL_MAJOR >= 2
     // case ncclInt8:
     case ncclUint8:
-#endif
 #ifdef NCCL_SUPPORTS_FP8
     case ncclFloat8e4m3:
     case ncclFloat8e5m2:
@@ -240,11 +239,9 @@ size_t ProcessGroupNCCL::wordSize(ncclDataType_t type) const {
       return 2;
     case ncclInt:
     case ncclFloat:
-#if NCCL_MAJOR >= 2
     // case ncclInt32:
     case ncclUint32:
       // case ncclFloat32:
-#endif
       return 4;
     case ncclInt64:
     case ncclUint64:
@@ -856,9 +853,8 @@ namespace {
 std::vector<c10::cuda::CUDACachingAllocator::SegmentInfo> poolSegments(
     const c10::cuda::MempoolId_t& id) {
   auto snapshot = c10::cuda::CUDACachingAllocator::snapshot(id);
-  std::sort(
-      snapshot.segments.begin(),
-      snapshot.segments.end(),
+  std::ranges::sort(
+      snapshot.segments,
       [](const auto& a, const auto& b) {
         return a.registration_counter < b.registration_counter;
       });
@@ -925,7 +921,7 @@ void ProcessGroupNCCL::registerMemPool(at::cuda::MemPool* pool, bool symm) {
       // The allocator hook normally registered this segment already; only the
       // ones it could not reach (allocated while the comm was down, or
       // deregistered by an earlier deregisterMemPool) are left to do here.
-      if (!memoryRegistrationHandles_.count(addr)) {
+      if (!memoryRegistrationHandles_.contains(addr)) {
         registerAddressLocked(addr, segment.total_size);
       }
     }

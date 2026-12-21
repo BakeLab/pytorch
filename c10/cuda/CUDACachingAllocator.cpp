@@ -9,7 +9,6 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/PeerToPeerAccess.h>
 #include <c10/cuda/impl/CUDAGraphMemory.h>
-#include <c10/util/Gauge.h>
 #include <c10/util/Logging.h>
 #include <c10/util/ScopeExit.h>
 #include <c10/util/SmallVector.h>
@@ -19,18 +18,14 @@
 #include <c10/util/flat_hash_map.h>
 #include <c10/util/hash.h>
 #include <c10/util/static_tracepoint.h>
+#include <bit>
 
 #if defined(PYTORCH_C10_DRIVER_API_SUPPORTED) || defined(USE_ROCM)
 #if defined(PYTORCH_C10_DRIVER_API_SUPPORTED)
 #include <c10/cuda/driver_api.h>
 #endif
-#ifndef _WIN32
 #include <sys/syscall.h>
-#include <sys/types.h>
 #include <unistd.h>
-#else
-#include <process.h>
-#endif
 #endif
 
 #include <c10/util/Exception.h>
@@ -60,10 +55,10 @@
 TORCH_SDT_DEFINE_SEMAPHORE(malloc)
 TORCH_SDT_DEFINE_SEMAPHORE(free)
 
-// add these definitions so that we can compile with CUDA < 12.3
+// Add these definitions for ROCm.
 // borrowed from
 // https://github.com/NVIDIA/nccl/blob/3ea7eedf3b9b94f1d9f99f4e55536dfcbd23c1ca/src/include/p2p.h#L20
-#if CUDA_VERSION < 12030
+#if defined(USE_ROCM)
 #define CU_MEM_HANDLE_TYPE_FABRIC ((CUmemAllocationHandleType)0x8ULL)
 #define CU_IPC_HANDLE_SIZE 64
 typedef struct CUmemFabricHandle_st {
@@ -99,11 +94,7 @@ std::atomic<size_t> g_expandable_segments_count{0};
 
 #if defined(PYTORCH_C10_DRIVER_API_SUPPORTED) || defined(USE_ROCM)
 static int get_self_pid() {
-#ifdef _WIN32
-  return _getpid();
-#else
   return getpid();
-#endif // _WIN32
 }
 #endif // defined(PYTORCH_C10_DRIVER_API_SUPPORTED) || defined(USE_ROCM)
 
@@ -177,13 +168,14 @@ namespace Native {
 // counter to track order for Mempool Registration
 static std::atomic<int32_t> registration_counter_global{-1};
 
-static char SHAREABLE_HANDLE_VERSION = 3;
+namespace {
+
+char SHAREABLE_HANDLE_VERSION = 3;
+
 enum ShareableHandleType : char {
   SHAREABLE_CUDA_MALLOC = 'c',
   SHAREABLE_CUDA_EXPANDABLE_SEGMENT = 'e'
 };
-
-namespace {
 
 using stream_set = ska::flat_hash_set<cuda::CUDAStream>;
 
@@ -797,19 +789,13 @@ struct ExpandableSegment {
             Expandable_Segments_Handle_Type::FABRIC_HANDLE);
 // older build setups (e.g. multiwheels) do not have this syscall, added 2020
 // but the kernel on the system might still support it.
-#ifndef _WIN32
 #ifndef SYS_pidfd_open
 #define SYS_pidfd_open 434
 #endif
 #ifndef SYS_pidfd_getfd
 #define SYS_pidfd_getfd 438
 #endif
-#endif // !_WIN32
     if (header.handle_type != Expandable_Segments_Handle_Type::FABRIC_HANDLE) {
-#ifdef _WIN32
-      TORCH_CHECK(
-          false, "IPC expandable segments are not supported on Windows");
-#else
       auto pidfd = syscall(SYS_pidfd_open, header.pid, 0);
       TORCH_CHECK(
           pidfd != -1 || errno != ENOSYS,
@@ -855,14 +841,10 @@ struct ExpandableSegment {
         LOG(INFO) << "use posix fd to import expandable segments.";
         segment->handles_.emplace_back(handle);
       }
-#endif // !_WIN32
     } else {
 #if defined(USE_ROCM) && ROCM_VERSION < 100000
       TORCH_INTERNAL_ASSERT(
           false, "expandable segment with fabric handle not supported");
-#elif defined(_WIN32)
-      TORCH_CHECK(
-          false, "IPC expandable segments are not supported on Windows");
 #else
       for (auto i : c10::irange(header.num_handles)) {
         (void)i;
@@ -985,7 +967,7 @@ struct ExpandableSegment {
 
  private:
   void setAccess(c10::DeviceIndex device, size_t begin, size_t end) {
-#if defined(USE_ROCM) && (ROCM_VERSION >= 70200)
+#if defined(USE_ROCM)
     std::array<CUmemAccessDesc, 2> desc{};
     // HIP rejects host access on memory imported from fabric handles (seen on
     // ROCm 10.1 through 10.3). Only fabric imports go without it: POSIX fd
@@ -1074,13 +1056,11 @@ struct ExpandableSegment {
 #endif
       }
       if (h.shareable_handle) {
-#ifndef _WIN32
         // shareable_handle also holds CUmemFabricHandle for fabric segments;
         // std::get_if skips those (no fd to close) instead of throwing.
         if (auto* fd = std::get_if<int>(&*h.shareable_handle)) {
           close(*fd);
         }
-#endif
       }
 #ifdef USE_ROCM
       C10_CUDA_CHECK(hipMemRelease(h.handle));
@@ -1131,13 +1111,16 @@ struct ExpandableSegment {
   bool host_access_ = true;
   struct Handle {
     CUmemGenericAllocationHandle handle;
-    std::optional<std::variant<int, CUmemFabricHandle>> shareable_handle;
+    std::optional<std::variant<int, CUmemFabricHandle>> shareable_handle =
+        std::nullopt;
     // False for handles imported via fromShared but not yet cuMemMap'd, so
     // unmapHandles can skip cuMemUnmap on ranges that were never mapped.
     bool mapped = false;
   };
   struct ShareHeader {
     // Explicit padding preserves the v3 layout and stable byte-string keys.
+    // All fields have in-class default initializers so ShareHeader header{}
+    // cannot leak indeterminate bytes over IPC.
     int32_t pid = 0;
     uint32_t padding = 0;
     size_t segment_size = 0;
@@ -2426,12 +2409,6 @@ class DeviceCachingAllocator {
     if (block->size >= AcceleratorAllocatorConfig::max_split_size())
       stats.oversize_allocations.increase(1);
 
-    auto allocated_bytes_gauge =
-        STATIC_GAUGE(pytorch.CUDACachingAllocator.allocated_bytes);
-    allocated_bytes_gauge.record(
-        stats.allocated_bytes[static_cast<int64_t>(StatType::AGGREGATE)]
-            .current);
-
     c10::reportMemoryUsageToProfiler(
         block->ptr,
         static_cast<int64_t>(block->size),
@@ -2452,7 +2429,15 @@ class DeviceCachingAllocator {
 
   CaptureInfo stream_get_capture_info(cudaStream_t stream) const {
     CaptureInfo info{};
-#if (defined(CUDA_VERSION) && CUDA_VERSION >= 13000)
+#if defined(USE_ROCM)
+    C10_CUDA_CHECK(cudaStreamGetCaptureInfo_v2(
+        stream,
+        &info.status,
+        &info.capture_id,
+        &info.graph,
+        &info.terminals,
+        &info.num_terminals));
+#else
     C10_CUDA_CHECK(cudaStreamGetCaptureInfo(
         stream,
         &info.status,
@@ -2460,14 +2445,6 @@ class DeviceCachingAllocator {
         &info.graph,
         &info.terminals,
         nullptr,
-        &info.num_terminals));
-#else
-    C10_CUDA_CHECK(cudaStreamGetCaptureInfo_v2(
-        stream,
-        &info.status,
-        &info.capture_id,
-        &info.graph,
-        &info.terminals,
         &info.num_terminals));
 #endif
     return info;
@@ -2533,7 +2510,9 @@ class DeviceCachingAllocator {
     // This is the versioned cudaGraphNodeGetDependencies helper function.
     auto node_get_dependencies =
         [](cudaGraphNode_t n, cudaGraphNode_t* deps, size_t* count) -> void {
-#if (defined(CUDA_VERSION) && CUDA_VERSION >= 13000)
+#if defined(USE_ROCM)
+      C10_CUDA_CHECK(cudaGraphNodeGetDependencies(n, deps, count));
+#else
       if (deps == nullptr) {
         C10_CUDA_CHECK(cudaGraphNodeGetDependencies(n, deps, nullptr, count));
       } else {
@@ -2542,8 +2521,6 @@ class DeviceCachingAllocator {
         C10_CUDA_CHECK(
             cudaGraphNodeGetDependencies(n, deps, edgeData.data(), count));
       }
-#else
-      C10_CUDA_CHECK(cudaGraphNodeGetDependencies(n, deps, count));
 #endif
     };
 
@@ -2683,11 +2660,6 @@ class DeviceCachingAllocator {
       stats.allocation[stat_type].decrease(1);
       stats.allocated_bytes[stat_type].decrease(block->size);
     });
-    auto allocated_bytes_gauge =
-        STATIC_GAUGE(pytorch.CUDACachingAllocator.allocated_bytes);
-    allocated_bytes_gauge.record(
-        stats.allocated_bytes[static_cast<int64_t>(StatType::AGGREGATE)]
-            .current);
 
     record_trace(
         TraceEntry::FREE_REQUESTED,
@@ -3773,22 +3745,21 @@ class DeviceCachingAllocator {
   // All private methods do not acquire the allocator mutex.
 
   std::vector<Block*> get_all_blocks() const {
-    std::vector<Block*> blocks;
-    blocks.insert(
-        blocks.end(), small_blocks.blocks.begin(), small_blocks.blocks.end());
-    blocks.insert(
-        blocks.end(), large_blocks.blocks.begin(), large_blocks.blocks.end());
+    size_t total = small_blocks.blocks.size() + large_blocks.blocks.size() +
+        active_blocks.size();
     for (const auto& gp : graph_pools) {
-      blocks.insert(
-          blocks.end(),
-          gp.second->small_blocks.blocks.begin(),
-          gp.second->small_blocks.blocks.end());
-      blocks.insert(
-          blocks.end(),
-          gp.second->large_blocks.blocks.begin(),
-          gp.second->large_blocks.blocks.end());
+      total += gp.second->small_blocks.blocks.size() +
+          gp.second->large_blocks.blocks.size();
     }
-    blocks.insert(blocks.end(), active_blocks.begin(), active_blocks.end());
+    std::vector<Block*> blocks;
+    blocks.reserve(total);
+    blocks.append_range(small_blocks.blocks);
+    blocks.append_range(large_blocks.blocks);
+    for (const auto& gp : graph_pools) {
+      blocks.append_range(gp.second->small_blocks.blocks);
+      blocks.append_range(gp.second->large_blocks.blocks);
+    }
+    blocks.append_range(active_blocks);
     return blocks;
   }
 
@@ -3962,11 +3933,6 @@ class DeviceCachingAllocator {
             mapped_range.size);
       }
     });
-    auto reserved_bytes_gauge =
-        STATIC_GAUGE(pytorch.CUDACachingAllocator.reserved_bytes);
-    reserved_bytes_gauge.record(
-        stats.reserved_bytes[static_cast<int64_t>(StatType::AGGREGATE)]
-            .current);
 
     stats.num_device_alloc++;
     record_trace(
@@ -4530,11 +4496,6 @@ class DeviceCachingAllocator {
     });
     if (size >= AcceleratorAllocatorConfig::max_split_size())
       stats.oversize_segments.increase(1);
-    auto reserved_bytes_gauge =
-        STATIC_GAUGE(pytorch.CUDACachingAllocator.reserved_bytes);
-    reserved_bytes_gauge.record(
-        stats.reserved_bytes[static_cast<int64_t>(StatType::AGGREGATE)]
-            .current);
 
     // p.block came from new, not cudaMalloc. It should not be nullptr here.
     TORCH_INTERNAL_ASSERT(p.block != nullptr && p.block->ptr != nullptr);
@@ -4726,11 +4687,6 @@ class DeviceCachingAllocator {
             block->size);
       }
     });
-    auto reserved_bytes_gauge =
-        STATIC_GAUGE(pytorch.CUDACachingAllocator.reserved_bytes);
-    reserved_bytes_gauge.record(
-        stats.reserved_bytes[static_cast<int64_t>(StatType::AGGREGATE)]
-            .current);
 
     if (block->size >= AcceleratorAllocatorConfig::max_split_size())
       stats.oversize_segments.decrease(1);
@@ -4793,11 +4749,6 @@ class DeviceCachingAllocator {
             unmapped.size);
       }
     });
-    auto reserved_bytes_gauge =
-        STATIC_GAUGE(pytorch.CUDACachingAllocator.reserved_bytes);
-    reserved_bytes_gauge.record(
-        stats.reserved_bytes[static_cast<int64_t>(StatType::AGGREGATE)]
-            .current);
 
     if (block->pool->owner_PrivatePool) {
       // The cudaFreed block belonged to a CUDA graph's PrivatePool.
@@ -5996,6 +5947,8 @@ CUDAAllocator* allocator();
 
 } // namespace CudaMallocAsync
 
+// Only backend_static_initializer below names this.
+namespace {
 struct BackendStaticInitializer {
   // Parses the environment configuration for CUDA/ROCm allocator backend at
   // load time. This duplicates some logic from CUDAAllocatorConfig to ensure
@@ -6060,6 +6013,7 @@ struct BackendStaticInitializer {
 #undef HIP_MASQUERADING_AS_CUDA
   }
 };
+} // namespace
 
 std::atomic<CUDAAllocator*> allocator;
 static BackendStaticInitializer backend_static_initializer;

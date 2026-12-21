@@ -1,11 +1,8 @@
 #include <ATen/core/TensorBase.h>
 #include <ATen/core/TensorBody.h>
-#include <c10/util/OptionalArrayRef.h>
 #include <c10/util/Exception.h>
 
-#ifdef AT_PER_OPERATOR_HEADERS
 #include <ATen/ops/_assert_tensor_metadata_native.h>
-#endif
 
 namespace at {
 

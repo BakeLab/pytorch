@@ -2,25 +2,17 @@
 
 #include <atomic>
 
-#include <ATen/ATen.h>
 #include <ATen/SequenceNumber.h>
 #include <c10/util/SmallVector.h>
 #include <c10/util/irange.h>
 #include <pybind11/pybind11.h>
-#include <structmember.h>
 #include <torch/csrc/PyInterpreter.h>
-#include <torch/csrc/python_headers.h>
-#include <torch/csrc/utils/pybind.h>
 
 #include <ATen/FuncTorchTLS.h>
-#include <ATen/functorch/DynamicLayer.h>
 #include <torch/csrc/Dtype.h>
 #include <torch/csrc/DynamicTypes.h>
 #include <torch/csrc/Exceptions.h>
 #include <torch/csrc/THP.h>
-#include <torch/csrc/autograd/functions/accumulate_grad.h>
-#include <torch/csrc/autograd/functions/basic_ops.h>
-#include <torch/csrc/autograd/functions/utils.h>
 #include <torch/csrc/autograd/grad_mode.h>
 #include <torch/csrc/autograd/graph_task.h>
 #include <torch/csrc/autograd/python_anomaly_mode.h>
@@ -30,23 +22,21 @@
 #include <torch/csrc/autograd/utils/wrap_outputs.h>
 #include <torch/csrc/dynamo/compiled_autograd.h>
 #include <torch/csrc/functorch/init.h>
-#include <torch/csrc/jit/frontend/tracer.h>
-#include <torch/csrc/jit/ir/ir.h>
 #include <torch/csrc/jit/python/pybind_utils.h>
-#include <torch/csrc/jit/python/python_tracer.h>
 #include <torch/csrc/profiler/api.h>
 #include <torch/csrc/utils/pycfunction_helpers.h>
 #include <torch/csrc/utils/pyobject_preservation.h>
 #include <torch/csrc/utils/python_numbers.h>
 #include <torch/csrc/utils/python_strings.h>
 
-#include <torch/csrc/autograd/function.h>
 #include <functional>
 #include <memory>
 #include <string>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include <ranges>
 
 using namespace torch;
 using namespace torch::autograd;
@@ -95,11 +85,11 @@ PyObject* materialize_needs_input_grad(THPFunction* self) {
   if (!result) {
     return nullptr;
   }
-  for (const auto i : c10::irange(needs_input_grad_bits.size())) {
+  for (auto&& [i, needs_input_grad_bit] : std::views::enumerate(needs_input_grad_bits)) {
     PyTuple_SET_ITEM(
         result.get(),
         static_cast<Py_ssize_t>(i),
-        Py_NewRef(needs_input_grad_bits[i] ? Py_True : Py_False));
+        Py_NewRef(needs_input_grad_bit ? Py_True : Py_False));
   }
   self->needs_input_grad = result.release();
   self->needs_input_grad_bits.reset();
@@ -346,18 +336,6 @@ auto PyNode::apply_with_saved_impl(
 
   // Massage the Python results tuple back into a C++ variable_list
   return to_variable_list(r.get(), is_variable_input);
-}
-
-auto PyNode::is_traceable() -> bool {
-  pybind11::gil_scoped_acquire gil;
-  THPObjectPtr forward_class{PyObject_GetAttrString(pyobj(), "_forward_cls")};
-  if (!forward_class)
-    throw_python_error();
-  THPObjectPtr traceable_py_bool{
-      PyObject_GetAttrString(forward_class, "is_traceable")};
-  if (!traceable_py_bool)
-    throw_python_error();
-  return Py_IsTrue(traceable_py_bool);
 }
 
 auto PyNode::release_variables() -> void {
@@ -882,8 +860,7 @@ static void _wrap_outputs(
         const auto& raw_output_var = raw_output_vars[i];
         TORCH_INTERNAL_ASSERT(raw_output_var.has_value());
         bool is_differentiable =
-            non_differentiable.count(raw_output_var->unsafeGetTensorImpl()) ==
-                0 &&
+            !non_differentiable.contains(raw_output_var->unsafeGetTensorImpl()) &&
             isDifferentiableType(raw_output_var->scalar_type());
         bool use_zeros_like =
             is_differentiable && num_outputs > 1 && wrapped_output->is_nested();
@@ -992,7 +969,7 @@ static void _save_variables(
       self->saved_variables.emplace_back();
     } else {
       bool is_output =
-          output_impls.count(opt_tensor.value().unsafeGetTensorImpl()) > 0;
+          output_impls.contains(opt_tensor.value().unsafeGetTensorImpl());
       self->saved_variables.emplace_back(opt_tensor.value(), is_output);
     }
   }
@@ -1105,167 +1082,6 @@ std::pair<UnpackedInput, InputFlags> unpack_input(
   return std::make_pair(std::move(unpacked), std::move(flags));
 }
 
-// Given a prim::PythonOp node, _append_subgraph creates a subgraph such that:
-// (1) It has the same inputs as the prim::PythonOp node
-// (2) The intermediate nodes used in the PythonOp are cloned and stored in the
-// subgraph (3) trace_outputs stores the Value* objects, before a new trace
-// value is assigned by the prim::PythonOp node and helps to eventually route
-// the outputs of the subgraph correctly This newly created subgraph is then
-// added to the prim::PythonOp node as a subgraph attribute
-void _append_subgraph(
-    torch::jit::Node* node,
-    torch::jit::Graph* graph,
-    std::vector<torch::jit::Value*> trace_outputs,
-    bool unpack_output) {
-  using Value = torch::jit::Value;
-  node->g_(
-      torch::jit::attr::Subgraph,
-      std::make_shared<torch::jit::Graph>(graph->current_scope()));
-  auto subgraph = node->g(torch::jit::attr::Subgraph);
-
-  std::unordered_map<Value*, Value*> value_map;
-  auto value_map_func = [&](Value* v) { return value_map.at(v); };
-  for (size_t i = 0; i < node->inputs().size(); ++i) {
-    auto subgraph_input = subgraph->addInput();
-    subgraph_input->copyMetadata(node->inputs().at(i));
-    value_map[node->inputs().at(i)] = subgraph_input;
-  }
-  // Find node position in owning block, all subsequent nodes after are added to
-  // subgraph
-  auto owning_block = node->owningBlock();
-  auto it = std::find(
-      owning_block->nodes().begin(), owning_block->nodes().end(), node);
-  // Skip TupleUnpack node if created
-  if (!unpack_output) {
-    it++;
-  }
-  for (it++; it != owning_block->nodes().end(); ++it) {
-    torch::jit::Node* node = *it;
-    auto* clone_node =
-        subgraph->insertNode(subgraph->createClone(node, value_map_func));
-    for (size_t i = 0; i < node->outputs().size(); ++i) {
-      value_map[node->outputs()[i]] = clone_node->outputs()[i];
-      auto trace_it = std::find(
-          trace_outputs.begin(), trace_outputs.end(), node->outputs()[i]);
-      if (trace_it != trace_outputs.end()) {
-        subgraph->registerOutput(clone_node->outputs()[i]);
-      }
-    }
-  }
-}
-
-torch::jit::Node* _trace_pre_record(
-    PyObject* op_obj,
-    PyObject* input_objects,
-    at::ArrayRef<const Variable*> input_vars) {
-  if (!jit::tracer::isTracing()) {
-    return nullptr;
-  }
-
-  // Save scalar args and the calling convention
-  auto num_args = PyTuple_GET_SIZE(input_objects);
-  pyobj_list scalar_args;
-  std::string arg_types;
-  arg_types.reserve(num_args);
-  scalar_args.reserve(num_args);
-  for (const auto i : c10::irange(num_args)) {
-    PyObject* arg_object = PyTuple_GET_ITEM(input_objects, i);
-    if (THPVariable_Check(arg_object)) {
-      arg_types.push_back('d');
-    } else {
-      arg_types.push_back('c');
-      Py_INCREF(arg_object);
-      scalar_args.emplace_back(arg_object);
-    }
-  }
-
-  Py_INCREF(op_obj);
-  auto pyobj = THPObjectPtr(op_obj);
-  variable_list owned;
-  owned.reserve(input_vars.size());
-  for (const auto* input_var : input_vars) {
-    owned.emplace_back(*input_var);
-  }
-  return jit::tracer::preRecordPythonTrace(
-      std::move(pyobj), arg_types, owned, std::move(scalar_args));
-}
-
-void _trace_post_record(
-    torch::jit::Node* node,
-    PyObject* op_obj,
-    at::ArrayRef<const Variable*> /* input_vars */,
-    PyObject* output_objects,
-    bool is_inplace,
-    bool unpack_output) {
-  if (!jit::tracer::isTracing()) {
-    return;
-  }
-
-  node->i_(jit::attr::inplace, is_inplace);
-  if (PyObject* module_name = PyDict_GetItemString(
-          ((PyTypeObject*)op_obj)->tp_dict, "__module__")) {
-    if (auto ptr = PyUnicode_AsUTF8(module_name)) {
-      node->s_(jit::attr::module, std::string(ptr));
-    }
-  }
-
-  // Isolate C variable ptrs in a vector
-  int num_outputs = PyTuple_GET_SIZE(output_objects);
-  auto graph = node->owningGraph();
-  node->addOutput();
-  auto old_node = node;
-  if (!unpack_output) {
-    std::vector<at::TypePtr> tuple_values(num_outputs, at::TensorType::get());
-    auto tuple_type = at::TupleType::create(std::move(tuple_values));
-    // Original type is tuple of tensors "without" element type and shape.
-    // The missed parts will be added below.
-    node->output()->setType(std::move(tuple_type));
-    auto unpacked = graph->createTupleUnpack(node->output())->insertAfter(node);
-    node = unpacked;
-  }
-
-  std::vector<torch::jit::Value*> trace_outputs;
-  trace_outputs.reserve(static_cast<size_t>(std::max(0, num_outputs)));
-  for (const auto i : c10::irange(num_outputs)) {
-    PyObject* obj = PyTuple_GET_ITEM(output_objects, i);
-    if (THPVariable_Check(obj)) {
-      auto value = node->outputs()[i];
-      const auto& tensor = THPVariable_Unpack(obj);
-      if (tensor.defined()) {
-        value->inferTypeFrom(tensor);
-        trace_outputs.push_back(jit::tracer::getValueTrace(tensor));
-        jit::tracer::setValueTrace(tensor, value);
-      }
-    }
-  }
-  py::object onnx_globals =
-      py::module::import("torch.onnx._internal.torchscript_exporter._globals");
-  py::bool_ is_in_onnx_export =
-      py::module::import("torch.onnx.__init__").attr("is_in_onnx_export");
-  py::bool_ is_autograd_inlining_enabled =
-      py::cast<bool>(onnx_globals.attr("GLOBALS").attr("autograd_inlining"));
-
-  if (py::cast<bool>(is_in_onnx_export) &&
-      py::cast<bool>(is_autograd_inlining_enabled)) {
-    _append_subgraph(old_node, graph, std::move(trace_outputs), unpack_output);
-  }
-
-  // If TupleUnpack operator is created, we copy its output type back
-  // to the original tuple type.
-  if (!unpack_output) {
-    std::vector<at::TypePtr> new_tuple_values;
-    new_tuple_values.reserve(num_outputs);
-    for (const auto i : c10::irange(num_outputs)) {
-      auto ptr = node->outputs()[i]->type();
-      new_tuple_values.push_back(std::move(ptr));
-    }
-    auto tuple_type = at::TupleType::create(std::move(new_tuple_values));
-    // The i-th tuple element receives a new tensor type with element type and
-    // shape.
-    old_node->output()->setType(std::move(tuple_type));
-  }
-}
-
 PyObject* process_outputs(
     PyObject* op_obj,
     THPFunction* grad_fn,
@@ -1274,7 +1090,6 @@ PyObject* process_outputs(
     // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
     THPObjectPtr&& raw_output,
     bool is_executable,
-    torch::jit::Node* node,
     bool overridden_setup_context) {
   bool unpack_output = ensure_tuple(raw_output);
 
@@ -1304,7 +1119,6 @@ PyObject* process_outputs(
       overridden_setup_context,
       is_executable);
 
-  bool is_inplace = static_cast<bool>(grad_fn->dirty_tensors);
   c10::intrusive_ptr<Node> attached_node;
   _wrap_outputs(
       grad_fn,
@@ -1314,9 +1128,6 @@ PyObject* process_outputs(
       is_executable,
       to_save_if_setup_context,
       attached_node);
-  _trace_post_record(
-      node, op_obj, unpacked.input_vars, outputs, is_inplace, unpack_output);
-
   // It is important that creating the SavedVariables happen after the output
   // wrapping as the outputs must have their grad_fn/fw_grad properly set before
   // we save them.
@@ -1850,9 +1661,6 @@ PyObject* THPFunction_apply(
   auto* ctx = reinterpret_cast<THPFunction*>(ctx_obj.get());
   auto& cdata = ctx->cdata;
 
-  // Record input nodes if tracing
-  auto* node = _trace_pre_record(cls, inputs, unpacked_input.input_vars);
-
   // Initialize backward function (and ctx)
   bool is_executable = input_info.is_executable;
   cdata->set_next_edges(std::move(input_info.next_edges));
@@ -1926,7 +1734,6 @@ PyObject* THPFunction_apply(
       inputs,
       std::move(output),
       is_executable,
-      node,
       is_setup_ctx_defined);
   END_HANDLE_TH_ERRORS
 }
@@ -2048,35 +1855,6 @@ PyObject* THPFunction_saved_tensors(THPFunction* self, void* _unused) {
 
     return result;
   }
-  END_HANDLE_TH_ERRORS
-}
-
-PyObject* THPFunction_saved_variables(THPFunction* self, void* _unused) {
-  HANDLE_TH_ERRORS
-  auto r = PyErr_WarnEx(
-      PyExc_DeprecationWarning,
-      "'saved_variables' is deprecated; use 'saved_tensors'",
-      0);
-  if (r != 0)
-    throw_python_error();
-  TORCH_CHECK(
-      !self->saved_tensors_accessed_and_cleared,
-      "saved_tensors can only be accessed once when "
-      "clear_saved_tensors_on_access=True is set on the autograd.Function. "
-      "Either access saved_tensors only once, or set "
-      "clear_saved_tensors_on_access=False.");
-  PyObject* result = unpack_saved_variables(
-      self, [](const Variable& var) { return THPVariable_Wrap(var); });
-  if (!result) {
-    return nullptr;
-  }
-
-  if (self->clear_saved_tensors_on_access) {
-    self->saved_variables.clear();
-    self->saved_tensors_accessed_and_cleared = true;
-  }
-
-  return result;
   END_HANDLE_TH_ERRORS
 }
 
@@ -2261,11 +2039,6 @@ PyObject* getRequiresGrad(PyObject* obj, void* _unused) {
 static struct PyGetSetDef THPFunction_properties[] = {
     {"saved_tensors",
      (getter)THPFunction_saved_tensors,
-     nullptr,
-     nullptr,
-     nullptr},
-    {"saved_variables",
-     (getter)THPFunction_saved_variables,
      nullptr,
      nullptr,
      nullptr},

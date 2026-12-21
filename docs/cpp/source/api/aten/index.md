@@ -36,20 +36,21 @@ if (at::cuda::is_available()) {
 }
 ```
 
-For most applications, prefer using the higher-level `torch::` namespace
-(see {doc}`../nn/index`, {doc}`../optim/index`) which provides a more user-friendly API.
+For most applications, prefer the tensor factory functions in the `torch::`
+namespace: unlike their `at::` counterparts they produce differentiable
+tensors.
 
 ## Header Files
 
 The following headers are part of the ATen public API:
 
 - `ATen/ATen.h` - Main ATen header
-- `ATen/Backend.h` - Backend enumeration
+- `c10/core/Backend.h` - Backend enumeration
 - `ATen/core/Tensor.h` - Tensor class
 - `ATen/core/ivalue.h` - IValue type (see {doc}`../c10/index`)
-- `ATen/core/ScalarType.h` - Data type definitions
-- `ATen/TensorOptions.h` - Tensor creation options
-- `ATen/Scalar.h` - Scalar type
+- `c10/core/ScalarType.h` - Data type definitions
+- `c10/core/TensorOptions.h` - Tensor creation options
+- `ATen/core/Scalar.h` - Scalar type
 - `ATen/Layout.h` - Tensor layout
 - `ATen/DeviceGuard.h` - Device context management
 - `ATen/native/TensorShape.h` - Tensor shape operations

@@ -54,7 +54,6 @@ from torchgen.utils import concatMap, dataclass_repr, FileManager
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from torchgen.selective_build.selector import SelectiveBuilder
 
 
 # Note: [Mutable Ops Not Using Functionalization]
@@ -345,11 +344,7 @@ def emit_expr_has_symbolic_values(expr: str, type: CType) -> str:
     if type in (BaseCType(symIntArrayRefT), VectorCType(BaseCType(SymIntT))):
         argname = "arg"
         lambda_check = emit_expr_has_symbolic_values(argname, BaseCType(SymIntT))
-        return (
-            "std::any_of("
-            f"{expr}.begin(), {expr}.end(), "
-            f"[=](auto& {argname}) {{ return {lambda_check}; }})"
-        )
+        return f"std::ranges::any_of({expr}, [](auto& {argname}) {{ return {lambda_check}; }})"
 
     raise ValueError(
         "unsupported type for has_symbolic_values check. "
@@ -601,12 +596,9 @@ def wrap_propagate_mutations_and_return(
     ):
         updates.append(
             f"""\
-  auto {outer_arg}_inner = at::functionalization::impl::from_functional_tensor({outer_arg});
   at::functionalization::impl::replace_({outer_arg}, {inner_ret});
   at::functionalization::impl::commit_update({outer_arg});
-  at::functionalization::impl::sync({outer_arg});
-  auto {outer_arg}_inner_updated = at::functionalization::impl::from_functional_tensor({outer_arg});
-  at::functionalization::impl::propagate_xla_data_direct({outer_arg}_inner, {outer_arg}_inner_updated);"""
+  at::functionalization::impl::sync({outer_arg});"""
         )
 
     # Finally, we return:
@@ -796,12 +788,12 @@ def emit_inplace_functionalization_body(
 
 # The below functions generate RegisterFunctionalization.cpp
 # These files provide the kernels that run the functionalization pass, which can be opted into
-# per backend (e.g. XLA or Vulkan), or as a composable transform (functionalize() in functorch).
+# per backend (e.g. XLA), or as a composable transform (functionalize() in functorch).
 
 
 # See Note [Functionalization Pass: View Inverses].
 def gen_functionalization_view_inverse_declaration(
-    selector: SelectiveBuilder, g: NativeFunctionsViewGroup
+    g: NativeFunctionsViewGroup
 ) -> str | None:
     # For every (non-composite) view op, we need a corresponding "inverse view" function.
     # This generates the declarations so we get a good compiler error when someone adds a new view.
@@ -1091,12 +1083,9 @@ std::shared_ptr<at::functionalization::ViewMeta> {self.classname}::to_out_index(
 
 
 def gen_functionalization_view_meta_classes_base(
-    selector: SelectiveBuilder,
     g: NativeFunctionsViewGroup,
     run: Callable[[ViewMetaSpecialization], list[str]],
 ) -> list[str]:
-    if not selector.include_all_operators:
-        return []
 
     if g.composite:
         return []
@@ -1105,26 +1094,26 @@ def gen_functionalization_view_meta_classes_base(
 
 
 def gen_functionalization_view_meta_classes_decl(
-    selector: SelectiveBuilder, g: NativeFunctionsViewGroup
+    g: NativeFunctionsViewGroup
 ) -> list[str]:
     return gen_functionalization_view_meta_classes_base(
-        selector, g, ViewMetaSpecialization.decl
+        g, ViewMetaSpecialization.decl
     )
 
 
 def gen_functionalization_view_meta_classes_impl(
-    selector: SelectiveBuilder, g: NativeFunctionsViewGroup
+    g: NativeFunctionsViewGroup
 ) -> list[str]:
     return gen_functionalization_view_meta_classes_base(
-        selector, g, ViewMetaSpecialization.impl
+        g, ViewMetaSpecialization.impl
     )
 
 
 def gen_functionalization_view_meta_classes_binding(
-    selector: SelectiveBuilder, g: NativeFunctionsViewGroup
+    g: NativeFunctionsViewGroup
 ) -> list[str]:
     return gen_functionalization_view_meta_classes_base(
-        selector, g, ViewMetaSpecialization.binding
+        g, ViewMetaSpecialization.binding
     )
 
 
@@ -1132,7 +1121,6 @@ def gen_functionalization_view_meta_classes_binding(
 def gen_functionalization_view_meta_classes(
     native_functions_path: str,
     tags_path: str,
-    selector: SelectiveBuilder,
     install_dir: str,
     template_dir: str,
 ) -> None:
@@ -1160,9 +1148,7 @@ def gen_functionalization_view_meta_classes(
         lambda: {
             "view_meta_bindings": list(
                 concatMap(
-                    lambda g: gen_functionalization_view_meta_classes_binding(
-                        selector, g
-                    ),
+                    lambda g: gen_functionalization_view_meta_classes_binding(g),
                     view_groups,
                 )
             ),
@@ -1171,7 +1157,6 @@ def gen_functionalization_view_meta_classes(
 
 
 def gen_functionalization_registration(
-    selector: SelectiveBuilder,
     g: NativeFunction | NativeFunctionsGroup | NativeFunctionsViewGroup,
     composite_implicit_autograd_index: BackendIndex,
 ) -> list[str]:
@@ -1198,9 +1183,6 @@ def gen_functionalization_registration(
             registration_str = f"TORCH_FN(functionalization::{wrapper_name(f.func)})"
         return f'm.impl("{f.func.name}", {registration_str});'
 
-    # Don't generate kernels in mobile build
-    if not selector.include_all_operators:
-        return []
 
     if isinstance(g, NativeFunctionsViewGroup):
         # functionalization needs to register kernels for view + view_inplace ops
@@ -1250,16 +1232,12 @@ def gen_functionalization_registration(
 
 
 def gen_functionalization_definition(
-    selector: SelectiveBuilder,
     # Note: Ideally this code should never have to look at NativeFunction
     # (and instead only need to operate on grouped NativeFunctions).
     # The only reason currently is because we need to emit direct dispatch registrations
     # For CompositeImplicitAutograd operators, which are potentially ungrouped.
     g: NativeFunction | NativeFunctionsGroup | NativeFunctionsViewGroup,
 ) -> list[str]:
-    # Don't generate kernels in mobile build
-    if not selector.include_all_operators:
-        return []
 
     if isinstance(g, NativeFunctionsViewGroup):
         # Case 1: emit view -> view_copy kernels for the functionalization pass

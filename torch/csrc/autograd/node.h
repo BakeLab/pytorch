@@ -457,7 +457,7 @@ struct TORCH_API Node : c10::intrusive_ptr_target {
 
   /// Returns true if any of the output edges in any of the ranges are active.
   bool should_compute_output(std::initializer_list<IndexRange> idxs) const {
-    return std::any_of(idxs.begin(), idxs.end(), [this](IndexRange range) {
+    return std::ranges::any_of(idxs, [this](IndexRange range) {
       for (const auto i : c10::irange(range.first, range.second)) {
         if (should_compute_output(i))
           return true;
@@ -475,7 +475,7 @@ struct TORCH_API Node : c10::intrusive_ptr_target {
   /// and should be computed in the current graph task.
   bool task_should_compute_output(
       std::initializer_list<IndexRange> idxs) const {
-    return std::any_of(idxs.begin(), idxs.end(), [this](IndexRange range) {
+    return std::ranges::any_of(idxs, [this](IndexRange range) {
       for (const auto i : c10::irange(range.first, range.second)) {
         if (task_should_compute_output(i))
           return true;
@@ -591,26 +591,6 @@ struct TORCH_API Node : c10::intrusive_ptr_target {
   /// Allows larger ops like `InterpreterAutogradFunction` to incrementally
   /// release variables as they run.
   virtual void will_release_variables() {}
-
-  /// Returns true if this function is traceable. An op is traceable if all
-  /// operations happening within `apply()` are performed on autograd
-  /// `Variables` (i.e. apply mostly instantiates and applies other functions).
-  virtual bool is_traceable() {
-    return false;
-  }
-
-  /// A `Node` is said to pass state transparently to backward, if the
-  /// state consists only of (Saved)Variables and only non-variable objects
-  /// that parameterize the operation in some way that defines the graph
-  /// structure AND the backward function is traceable. In particular,
-  /// parametrization MUST NOT depend on the data of any `Variable`.
-  /// TODO: it might be possible to handle cases where backward is
-  /// non-traceable but state passing could be considered transparent. This
-  /// will probably depend on saved_variable_list being mutable.
-  /// NOTE: this value matters only if is_traceable() returns false.
-  virtual bool passes_state_transparently() {
-    return false;
-  }
 
   // see [Note: Compiled Autograd]
   // Used by compiled autograd to
@@ -732,20 +712,11 @@ struct TORCH_API Node : c10::intrusive_ptr_target {
   at::SmallVector<InputMetadata, 2> input_metadata_;
 };
 
-/// See Node::is_traceable() for definition.
-struct TraceableFunction : public Node {
-  using Node::Node;
-  bool is_traceable() final {
-    return true;
-  }
-};
-
 } // namespace torch::autograd
 
 // Enable PyObject support for intrusive_ptr<Node> so that the refcount
 // machinery calls incref_pyobject/decref_pyobject on transitions.
 namespace c10::detail {
-#ifndef C10_MOBILE
 template <class T>
 struct TargetTraits<
     T,
@@ -753,5 +724,4 @@ struct TargetTraits<
         std::is_base_of_v<torch::autograd::Node, std::remove_cv_t<T>>>> {
   static constexpr bool can_have_pyobject = true;
 };
-#endif
 } // namespace c10::detail

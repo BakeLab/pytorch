@@ -4,7 +4,6 @@
 
 #include <c10/util/irange.h>
 #include <c10/util/MaybeOwned.h>
-#include <ATen/core/Tensor.h>
 #include <ATen/Dispatch.h>
 #include <ATen/native/sparse/SparseStubs.h>
 #include <ATen/Parallel.h>
@@ -21,10 +20,6 @@
 
 #include <numeric>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_sparse_addmm.h>
 #include <ATen/ops/_sparse_addmm_native.h>
 #include <ATen/ops/_sparse_coo_tensor_with_dims_and_tensors.h>
@@ -72,9 +67,9 @@
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/zeros_like.h>
 #include <ATen/ops/index.h>
-#endif
 
 #include <algorithm>
+#include <numeric>
 
 namespace at::native {
 
@@ -277,11 +272,11 @@ Tensor div_sparse(const Tensor& self, const Tensor& value, std::optional<std::st
     commonDtype = typeMetaToScalarType(at::get_default_dtype());
   }
   Tensor result = at::empty({0}, self.options().dtype(commonDtype));
-  return div_out_sparse_zerodim(self, value, std::move(rounding_mode), result);
+  return div_out_sparse_zerodim(self, value, rounding_mode, result);
 }
 
 Tensor& div_sparse_(Tensor& self, const Tensor& value, std::optional<std::string_view> rounding_mode) {
-  return div_out_sparse_zerodim(self, value, std::move(rounding_mode), self);
+  return div_out_sparse_zerodim(self, value, rounding_mode, self);
 }
 
 // --------------------------------------------------------------------
@@ -923,9 +918,7 @@ static Tensor& intersection_binary_op_sparse_dense_out(
   // Otherwise nnz gets larger, and both indices and values need an update.
   const auto d_batch_shape = d.sizes().slice(0, d_start_dim_intersec);
   const auto d_batch_len = static_cast<int64_t>(d_batch_shape.size());
-  int64_t batch_count = 1;
-  int64_t max_batch_dim = 0;
-  std::tie(batch_count, max_batch_dim) = [d_batch_shape]() -> std::tuple<int64_t, int64_t> {
+  auto [batch_count, max_batch_dim] = [d_batch_shape]() -> std::tuple<int64_t, int64_t> {
     int64_t batch_count = 1;
     int64_t max_batch_dim = 0;
     for (const auto& b : d_batch_shape) {
@@ -1832,7 +1825,7 @@ Tensor _sparse_sum_backward_cpu(const Tensor& grad_, const SparseTensor& input_,
 
       // get flatten indices for grad and input
       auto grad_sparse_dim_to_keep_v = std::vector<int64_t>(grad_sparse_dim);
-      std::iota(grad_sparse_dim_to_keep_v.begin(), grad_sparse_dim_to_keep_v.end(), 0);
+      std::ranges::iota(grad_sparse_dim_to_keep_v, 0);
 
       auto grad_indices_1D = flatten_indices_by_dims(grad_indices, grad.sizes(), grad_sparse_dim_to_keep_v); // flatten indices on all sparse_dim of grad, output indices is coalesced and sorted
       auto grad_indices_1D_accessor = grad_indices_1D.accessor<int64_t, 1>();

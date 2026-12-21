@@ -8,15 +8,10 @@
 #include <ATen/native/SparseTensorUtils.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/arange.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/_sparse_coo_tensor_with_dims_and_tensors.h>
 #include <ATen/ops/result_type.h>
-#endif
 
 #ifdef GPUCC
 #define NAME "sparse_binary_op_intersection_cuda"
@@ -467,9 +462,7 @@ void _sparse_binary_op_intersection_kernel_out(
 
   if (max_sparse_dims > x.sparse_dim()) {
     _sparse_binary_op_intersection_kernel_impl<
-      // For some reason MSVC complaints about passing constexpr max_sparse_dims
-      // as a template parameter claiming as if it is not know at compile time.
-      kernel_t, value_selection_intersection_kernel_t, index_t, 8>(
+      kernel_t, value_selection_intersection_kernel_t, index_t, max_sparse_dims>(
         res, x, y, broadcasted_shape, x_hash_opt, y_hash_opt, distributive_with_sum);
   } else {
     _sparse_binary_op_intersection_kernel_impl<

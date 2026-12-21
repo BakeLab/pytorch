@@ -6,13 +6,11 @@
 #include <ATen/native/ForeachUtils.h>
 #include <ATen/native/cuda/ForeachFunctors.cuh>
 #include <ATen/native/cuda/ForeachMinMaxFunctors.cuh>
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <type_traits>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_foreach_add_native.h>
 #include <ATen/ops/_foreach_clamp_max_native.h>
 #include <ATen/ops/_foreach_clamp_min_native.h>
@@ -23,12 +21,11 @@
 #include <ATen/ops/_foreach_sub_native.h>
 
 #include <ATen/ops/empty_like_native.h>
-#endif
 
 namespace at::native {
 
 template <typename T, template <class> class Op>
-std::vector<Tensor> foreach_tensor_list_op(
+static std::vector<Tensor> foreach_tensor_list_op(
     TensorList tensors1,
     TensorList tensors2,
     const Scalar& alpha = 1) {
@@ -56,7 +53,7 @@ std::vector<Tensor> foreach_tensor_list_op(
 }
 
 template <typename T, template <class> class Op>
-void foreach_tensor_list_op_(
+static void foreach_tensor_list_op_(
     TensorList tensors1,
     TensorList tensors2,
     const Scalar& alpha = 1) {
@@ -76,7 +73,7 @@ void foreach_tensor_list_op_(
 }
 
 template <template <class> class Op>
-std::vector<Tensor> all_types_complex_bool_half_bfloat16(
+static std::vector<Tensor> all_types_complex_bool_half_bfloat16(
     TensorList tensors1,
     TensorList tensors2,
     const Scalar& alpha = 1) {
@@ -92,7 +89,7 @@ std::vector<Tensor> all_types_complex_bool_half_bfloat16(
 }
 
 template <template <class> class Op>
-void all_types_complex_bool_half_bfloat16_(
+static void all_types_complex_bool_half_bfloat16_(
     TensorList tensors1,
     TensorList tensors2,
     const Scalar& alpha = 1) {
@@ -108,7 +105,7 @@ void all_types_complex_bool_half_bfloat16_(
 }
 
 template <template <class> class Op>
-std::vector<Tensor> all_types_half_bfloat16(
+static std::vector<Tensor> all_types_half_bfloat16(
     TensorList tensors1,
     TensorList tensors2,
     const Scalar& alpha = 1) {
@@ -123,7 +120,7 @@ std::vector<Tensor> all_types_half_bfloat16(
 }
 
 template <template <class> class Op>
-void all_types_complex_half_bfloat16_(
+static void all_types_complex_half_bfloat16_(
     TensorList tensors1,
     TensorList tensors2,
     const Scalar& alpha = 1) {
@@ -138,7 +135,7 @@ void all_types_complex_half_bfloat16_(
 }
 
 template <template <class> class Op>
-void all_types_half_bfloat16_(
+static void all_types_half_bfloat16_(
     TensorList tensors1,
     TensorList tensors2,
     const Scalar& alpha = 1) {
@@ -153,7 +150,7 @@ void all_types_half_bfloat16_(
 }
 
 template <template <class> class Op>
-std::vector<Tensor> all_types_complex_half_bfloat16(
+static std::vector<Tensor> all_types_complex_half_bfloat16(
     TensorList tensors1,
     TensorList tensors2,
     const Scalar& alpha = 1) {
@@ -612,22 +609,13 @@ void foreach_tensor_copy_list_kernel_cuda_(
   check_foreach_api_restrictions(self, src);
   if (!(_check_tensors_share_device_and_dtype(
             {self, src}, /* skip_dtype_check */ true) &&
-        std::all_of(
-            src.cbegin(),
-            src.cend(),
-            [&src](const auto& t) -> bool {
-              return t.dtype() == src[0].dtype();
-            }) &&
-        std::all_of(
-            self.cbegin(),
-            self.cend(),
-            [&self](const auto& t) -> bool {
-              return t.dtype() == self[0].dtype();
-            }) &&
-        _check_tensors_share_sizes_and_strides({self, src}) &&
-        // The fused kernel doesn't instantiate barebones unsigned types.
-        !isBarebonesUnsignedType(self[0].scalar_type()) &&
-        !isBarebonesUnsignedType(src[0].scalar_type()))) {
+        std::ranges::all_of(
+            src,
+            [&src](const auto& t) { return t.dtype() == src[0].dtype(); }) &&
+        std::ranges::all_of(
+            self,
+            [&self](const auto& t) { return t.dtype() == self[0].dtype(); }) &&
+        _check_tensors_share_sizes_and_strides({self, src}))) {
     return at::native::foreach_tensor_copy_list_kernel_slow_(
         self, src, non_blocking);
   }

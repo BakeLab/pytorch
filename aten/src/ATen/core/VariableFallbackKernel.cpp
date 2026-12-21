@@ -23,21 +23,6 @@ using c10::Stack;
 
 namespace {
 
-#ifdef C10_MOBILE
-// NOTE [mobile/edge builds and the autograd fallback]
-// To save on binary size, some of the mobile configs don't include the
-// autograd kernels for built-in operators (VariableTypeEverything.cpp).
-// For the mobile build:
-// - we don't care about having a nice autograd fallback that warns if
-// an operator has incorrect autograd support. If you're running
-// a custom operator on mobile then it's already too late for us to warn
-// or error on it.
-// - for perf reasons, we do not want mobile to go through autograd_fallback
-// for all operators (the boxing/unboxing adds overhead).
-// As a result, on mobile we set the fallback to the fallthrough.
-#define AUTOGRAD_FALLBACK torch::CppFunction::makeFallthrough()
-#else
-
 // Register fallthrough for Autograd backends dispatch keys
 // NB: But not the private use ones; maybe the extension wants
 // to override it themselves!
@@ -57,7 +42,6 @@ void autograd_fallback(
 }
 
 #define AUTOGRAD_FALLBACK torch::CppFunction::makeFromBoxedFunction<&autograd_fallback>()
-#endif
 
 TORCH_LIBRARY_IMPL(_, AutogradOther, m) {
   m.fallback(AUTOGRAD_FALLBACK);
@@ -75,22 +59,6 @@ TORCH_LIBRARY_IMPL(_, AutogradCUDA, m) {
   m.fallback(AUTOGRAD_FALLBACK);
 }
 
-TORCH_LIBRARY_IMPL(_, AutogradMTIA, m) {
-  m.fallback(AUTOGRAD_FALLBACK);
-}
-
-TORCH_LIBRARY_IMPL(_, AutogradMAIA, m) {
-  m.fallback(AUTOGRAD_FALLBACK);
-}
-
-TORCH_LIBRARY_IMPL(_, AutogradXLA, m) {
-  m.fallback(AUTOGRAD_FALLBACK);
-}
-
-TORCH_LIBRARY_IMPL(_, AutogradLazy, m) {
-  m.fallback(AUTOGRAD_FALLBACK);
-}
-
 TORCH_LIBRARY_IMPL(_, AutogradMPS, m) {
   m.fallback(AUTOGRAD_FALLBACK);
 }
@@ -102,10 +70,6 @@ TORCH_LIBRARY_IMPL(_, AutogradMeta, m) {
 // see Note [ADInplaceOrView key]
 TORCH_LIBRARY_IMPL(_, ADInplaceOrView, m) {
   m.fallback(torch::CppFunction::makeFallthrough());
-}
-
-TORCH_LIBRARY_IMPL(_, AutogradHPU, m) {
-  m.fallback(AUTOGRAD_FALLBACK);
 }
 
 TORCH_LIBRARY_IMPL(_, AutogradPrivateUse1, m) {

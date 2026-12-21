@@ -1,13 +1,11 @@
-cmake_minimum_required(VERSION 3.27 FATAL_ERROR)
+cmake_minimum_required(VERSION 4.4 FATAL_ERROR)
 set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake ${CMAKE_MODULE_PATH})
 
 
-if(NOT MSVC)
-  string(APPEND CMAKE_CXX_FLAGS " -Wno-ignored-qualifiers")
-  string(APPEND CMAKE_C_FLAGS " -Wno-ignored-qualifiers")
-  string(APPEND CMAKE_CXX_FLAGS " -Wno-absolute-value")
-  string(APPEND CMAKE_C_FLAGS " -Wno-absolute-value")
-endif(NOT MSVC)
+string(APPEND CMAKE_CXX_FLAGS " -Wno-ignored-qualifiers")
+string(APPEND CMAKE_C_FLAGS " -Wno-ignored-qualifiers")
+string(APPEND CMAKE_CXX_FLAGS " -Wno-absolute-value")
+string(APPEND CMAKE_C_FLAGS " -Wno-absolute-value")
 
 # Can be compiled standalone
 if(NOT AT_INSTALL_BIN_DIR OR NOT AT_INSTALL_LIB_DIR OR NOT AT_INSTALL_INCLUDE_DIR OR NOT AT_INSTALL_SHARE_DIR)
@@ -49,36 +47,13 @@ set_bool(AT_BUILD_WITH_BLAS USE_BLAS)
 set_bool(AT_BUILD_WITH_LAPACK USE_LAPACK)
 set_bool(AT_BLAS_F2C BLAS_F2C)
 set_bool(AT_BLAS_USE_CBLAS_DOT BLAS_USE_CBLAS_DOT)
-set_bool(AT_MAGMA_ENABLED USE_MAGMA)
-set_bool(CAFFE2_STATIC_LINK_CUDA_INT CAFFE2_STATIC_LINK_CUDA)
 set_bool(AT_CUDNN_ENABLED CAFFE2_USE_CUDNN)
 set_bool(AT_CUSPARSELT_ENABLED CAFFE2_USE_CUSPARSELT)
 set_bool(AT_HIPSPARSELT_ENABLED CAFFE2_USE_HIPSPARSELT)
 
-# The architectures CK SDPA kernels are built for: the candidates that
-# PYTORCH_ROCM_ARCH also asks for. The CK codegen target families, the ck_sdpa
-# target's HIP_ARCHITECTURES and the runtime check in Context.cpp are all
-# derived from this one list.
-#
-# gfx1100/gfx1101/gfx1102/gfx1150/gfx1151 (RDNA3/RDNA3.5, WMMA) and gfx1200/gfx1201 (RDNA4, WMMA) are opt-in through
-# USE_ROCM_CK_SDPA_GFX11 and USE_ROCM_CK_SDPA_GFX12 (OFF by default): those arches
-# are already in the ROCm wheel arch list, so building CK SDPA for them would add
-# code generation and compile cost to existing builds.
 set(AT_ROCM_CK_SDPA_ARCHS "")
-if(USE_ROCM AND USE_ROCM_CK_SDPA AND USE_FLASH_ATTENTION)
-  set(_ck_sdpa_candidate_archs gfx942 gfx950)
-  if(USE_ROCM_CK_SDPA_GFX11)
-    list(APPEND _ck_sdpa_candidate_archs gfx1100 gfx1101 gfx1102 gfx1150 gfx1151)
-  endif()
-  if(USE_ROCM_CK_SDPA_GFX12)
-    list(APPEND _ck_sdpa_candidate_archs gfx1200 gfx1201)
-  endif()
-  foreach(ARCH IN LISTS _ck_sdpa_candidate_archs)
-    if("${ARCH}" IN_LIST PYTORCH_ROCM_ARCH)
-      list(APPEND AT_ROCM_CK_SDPA_ARCHS ${ARCH})
-    endif()
-  endforeach()
-  list(REMOVE_DUPLICATES AT_ROCM_CK_SDPA_ARCHS)
+if(USE_ROCM AND USE_ROCM_CK_SDPA AND USE_FLASH_ATTENTION AND USE_ROCM_CK_SDPA_GFX12)
+  set(AT_ROCM_CK_SDPA_ARCHS gfx1201)
 endif()
 string(REPLACE ";" "," AT_ROCM_CK_SDPA_ARCHS_STR "${AT_ROCM_CK_SDPA_ARCHS}")
 # Alongside the other generated ATen headers (see cmake/Codegen.cmake).
@@ -90,14 +65,27 @@ configure_file(ROCmCKSDPAConfig.h.in "${CMAKE_BINARY_DIR}/aten/src/ATen/ROCmCKSD
 string(REPLACE ";" "," TORCH_CK_GEMM_ARCH_LIST_STR "${TORCH_CK_GEMM_ARCH_LIST}")
 configure_file(ROCmCKGEMMConfig.h.in "${CMAKE_BINARY_DIR}/aten/src/ATen/ROCmCKGEMMConfig.h" @ONLY)
 
-configure_file(Config.h.in "${CMAKE_CURRENT_SOURCE_DIR}/Config.h")
-# TODO: Do not generate CUDAConfig.h for ROCm BUILDS
-# At the moment, `jit_macros.h` include CUDAConfig.h for both CUDA and HIP builds
-if(USE_CUDA OR USE_ROCM)
-  configure_file(cuda/CUDAConfig.h.in "${CMAKE_CURRENT_SOURCE_DIR}/cuda/CUDAConfig.h")
-endif()
 if(USE_ROCM)
-  configure_file(hip/HIPConfig.h.in "${CMAKE_CURRENT_SOURCE_DIR}/hip/HIPConfig.h")
+  set(ATEN_HIP_SOURCE_DIR "${PYTORCH_HIPIFY_ATEN_DIR}")
+  set(ATEN_CONFIG_HEADER "${CMAKE_BINARY_DIR}/aten/src/ATen/Config.h")
+  set(ATEN_CUDA_CONFIG_HEADER
+      "${CMAKE_BINARY_DIR}/aten/src/ATen/cuda/CUDAConfig.h")
+  set(ATEN_HIP_CONFIG_HEADER
+      "${CMAKE_BINARY_DIR}/aten/src/ATen/hip/HIPConfig.h")
+  file(MAKE_DIRECTORY
+    "${CMAKE_BINARY_DIR}/aten/src/ATen/cuda"
+    "${CMAKE_BINARY_DIR}/aten/src/ATen/hip")
+  configure_file(Config.h.in "${ATEN_CONFIG_HEADER}")
+  configure_file(cuda/CUDAConfig.h.in "${ATEN_CUDA_CONFIG_HEADER}")
+  configure_file(
+      "${ATEN_HIP_SOURCE_DIR}/hip/HIPConfig.h.in"
+      "${ATEN_HIP_CONFIG_HEADER}")
+else()
+  set(ATEN_HIP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+  configure_file(Config.h.in "${CMAKE_CURRENT_SOURCE_DIR}/Config.h")
+  if(USE_CUDA)
+    configure_file(cuda/CUDAConfig.h.in "${CMAKE_CURRENT_SOURCE_DIR}/cuda/CUDAConfig.h")
+  endif()
 endif()
 
 # NB: If you edit these globs, you'll have to update setup.py package_data as well
@@ -107,7 +95,7 @@ file(GLOB_RECURSE ATen_TRANSFORMER_HEADERS CONFIGURE_DEPENDS "native/transformer
 file(GLOB_RECURSE ATen_CORE_TEST_SRCS CONFIGURE_DEPENDS "core/*_test.cpp")
 EXCLUDE(ATen_CORE_SRCS "${ATen_CORE_SRCS}" ${ATen_CORE_TEST_SRCS})
 
-file(GLOB base_h CONFIGURE_DEPENDS "*.h" "detail/*.h" "cpu/*.h" "cpu/vec/vec512/*.h" "cpu/vec/vec128/*.h" "cpu/vec/vec128/zarch/*.h" "cpu/vec/vec256/*.h" "cpu/vec/vec256/vsx/*.h" "cpu/vec/sve/*.h" "cpu/vec/*.h" "quantized/*.h" "functorch/*.h" "accelerator/*.h")
+file(GLOB base_h CONFIGURE_DEPENDS "*.h" "detail/*.h" "cpu/*.h" "cpu/vec/vec512/*.h" "cpu/vec/vec128/*.h" "cpu/vec/vec256/*.h" "cpu/vec/*.h" "functorch/*.h" "accelerator/*.h")
 file(GLOB base_cpp CONFIGURE_DEPENDS "*.cpp" "detail/*.cpp" "cpu/*.cpp" "functorch/*.cpp" "accelerator/*.cpp")
 file(GLOB cuda_h CONFIGURE_DEPENDS "cuda/*.h" "cuda/detail/*.h" "cuda/*.cuh" "cuda/detail/*.cuh" "cuda/tunable/*.cuh" "cuda/tunable/*.h")
 file(GLOB cuda_cpp CONFIGURE_DEPENDS "cuda/*.cpp" "cuda/detail/*.cpp" "cuda/tunable/*.cpp")
@@ -121,37 +109,45 @@ file(GLOB ops_h CONFIGURE_DEPENDS "ops/*.h")
 file(GLOB xpu_h CONFIGURE_DEPENDS "xpu/*.h" "xpu/detail/*.h")
 file(GLOB xpu_cpp CONFIGURE_DEPENDS "xpu/*.cpp" "xpu/detail/*.cpp")
 
-file(GLOB hip_h CONFIGURE_DEPENDS "hip/*.h" "hip/detail/*.h" "hip/*.cuh" "hip/detail/*.cuh" "hip/impl/*.h" "hip/tunable/*.cuh" "hip/tunable/*.h")
-file(GLOB hip_cpp CONFIGURE_DEPENDS "hip/*.cpp" "hip/detail/*.cpp" "hip/impl/*.cpp" "hip/tunable/*.cpp")
-list(REMOVE_ITEM hip_cpp "${CMAKE_CURRENT_SOURCE_DIR}/hip/detail/LazyNVRTC.cpp")
-file(GLOB hip_hip CONFIGURE_DEPENDS "hip/*.hip" "hip/detail/*.hip" "hip/impl/*.hip" "hip/tunable/*.hip")
-file(GLOB hip_nvrtc_stub_h CONFIGURE_DEPENDS "hip/nvrtc_stub/*.h")
-file(GLOB hip_nvrtc_stub_cpp CONFIGURE_DEPENDS "hip/nvrtc_stub/*.cpp")
+file(GLOB hip_h CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/hip/*.h"
+  "${ATEN_HIP_SOURCE_DIR}/hip/detail/*.h"
+  "${ATEN_HIP_SOURCE_DIR}/hip/*.cuh"
+  "${ATEN_HIP_SOURCE_DIR}/hip/detail/*.cuh"
+  "${ATEN_HIP_SOURCE_DIR}/hip/impl/*.h"
+  "${ATEN_HIP_SOURCE_DIR}/hip/tunable/*.cuh"
+  "${ATEN_HIP_SOURCE_DIR}/hip/tunable/*.h")
+file(GLOB hip_cpp CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/hip/*.cpp"
+  "${ATEN_HIP_SOURCE_DIR}/hip/detail/*.cpp"
+  "${ATEN_HIP_SOURCE_DIR}/hip/impl/*.cpp"
+  "${ATEN_HIP_SOURCE_DIR}/hip/tunable/*.cpp")
+list(REMOVE_ITEM hip_cpp "${ATEN_HIP_SOURCE_DIR}/hip/detail/LazyNVRTC.cpp")
+file(GLOB hip_hip CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/hip/*.hip"
+  "${ATEN_HIP_SOURCE_DIR}/hip/detail/*.hip"
+  "${ATEN_HIP_SOURCE_DIR}/hip/impl/*.hip"
+  "${ATEN_HIP_SOURCE_DIR}/hip/tunable/*.hip")
+file(GLOB hip_nvrtc_stub_h CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/hip/nvrtc_stub/*.h")
+file(GLOB hip_nvrtc_stub_cpp CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/hip/nvrtc_stub/*.cpp")
+if(USE_ROCM)
+  list(REMOVE_ITEM base_h "${CMAKE_CURRENT_SOURCE_DIR}/Config.h")
+  list(REMOVE_ITEM cuda_h "${CMAKE_CURRENT_SOURCE_DIR}/cuda/CUDAConfig.h")
+  list(REMOVE_ITEM hip_h "${ATEN_HIP_SOURCE_DIR}/hip/HIPConfig.h")
+endif()
 file(GLOB miopen_h CONFIGURE_DEPENDS "miopen/*.h")
 file(GLOB miopen_cpp CONFIGURE_DEPENDS "miopen/*.cpp")
 
 file(GLOB mkl_cpp CONFIGURE_DEPENDS "mkl/*.cpp")
-file(GLOB mkldnn_cpp CONFIGURE_DEPENDS "mkldnn/*.cpp")
 
 file(GLOB mkldnn_xpu_h CONFIGURE_DEPENDS "native/mkldnn/xpu/*.h" "native/mkldnn/xpu/detail/*.h")
 file(GLOB mkldnn_xpu_cpp CONFIGURE_DEPENDS "native/mkldnn/xpu/*.cpp" "native/mkldnn/xpu/detail/*.cpp")
 
 file(GLOB native_cpp CONFIGURE_DEPENDS "native/*.cpp")
 file(GLOB native_mkl_cpp CONFIGURE_DEPENDS "native/mkl/*.cpp")
-file(GLOB native_mkldnn_cpp CONFIGURE_DEPENDS "native/mkldnn/*.cpp" "native/mkldnn/detail/*.cpp")
-file(GLOB vulkan_cpp CONFIGURE_DEPENDS "vulkan/*.cpp")
 
-file(GLOB native_eigen_cpp CONFIGURE_DEPENDS "native/sparse/eigen/*.cpp")
-
-# Metal
-file(GLOB metal_h CONFIGURE_DEPENDS "metal/*.h")
-file(GLOB metal_cpp CONFIGURE_DEPENDS "metal/*.cpp")
-
-file(GLOB native_ao_sparse_cpp CONFIGURE_DEPENDS
-            "native/ao_sparse/*.cpp"
-            "native/ao_sparse/cpu/*.cpp"
-            "native/ao_sparse/quantized/*.cpp"
-            "native/ao_sparse/quantized/cpu/*.cpp")
 # MPS
 file(GLOB mps_cpp CONFIGURE_DEPENDS "mps/*.cpp")
 file(GLOB mps_mm CONFIGURE_DEPENDS "mps/*.mm")
@@ -164,55 +160,54 @@ file(GLOB_RECURSE native_sparse_mps_mm CONFIGURE_DEPENDS "native/sparse/mps/*.mm
 file(GLOB_RECURSE native_mps_sparse_metal CONFIGURE_DEPENDS "native/sparse/mps/*.metal")
 
 file(GLOB native_sparse_cpp CONFIGURE_DEPENDS "native/sparse/*.cpp")
-file(GLOB native_quantized_cpp CONFIGURE_DEPENDS
-            "native/quantized/*.cpp"
-            "native/quantized/cpu/*.cpp")
 file(GLOB native_nested_cpp CONFIGURE_DEPENDS "native/nested/*.cpp")
 file(GLOB native_transformers_cpp CONFIGURE_DEPENDS "native/transformers/*.cpp")
 
 file(GLOB native_h CONFIGURE_DEPENDS "native/*.h")
-file(GLOB native_ao_sparse_h CONFIGURE_DEPENDS
-            "native/ao_sparse/*.h"
-            "native/ao_sparse/cpu/*.h"
-            "native/ao_sparse/quantized/*.h"
-            "native/ao_sparse/quantized/cpu/*.h")
-file(GLOB native_quantized_h CONFIGURE_DEPENDS "native/quantized/*.h" "native/quantized/cpu/*.h" "native/quantized/cudnn/*.h")
-file(GLOB native_cpu_h CONFIGURE_DEPENDS "native/cpu/*.h")
-file(GLOB native_utils_h CONFIGURE_DEPENDS "native/utils/*.h")
+list(APPEND native_h "${CMAKE_CURRENT_SOURCE_DIR}/native/cpu/zmath.h")
+list(APPEND native_h "${CMAKE_CURRENT_SOURCE_DIR}/native/utils/ParamsHash.h")
 
 file(GLOB native_cuda_cu CONFIGURE_DEPENDS "native/cuda/*.cu")
 file(GLOB native_cuda_cpp CONFIGURE_DEPENDS "native/cuda/*.cpp")
 file(GLOB native_cuda_h CONFIGURE_DEPENDS "native/cuda/*.h" "native/cuda/*.cuh")
 file(GLOB native_cuda_linalg_cpp CONFIGURE_DEPENDS "native/cuda/linalg/*.cpp")
 file(GLOB native_cuda_linalg_cu CONFIGURE_DEPENDS "native/cuda/linalg/*.cu")
-file(GLOB native_hip_h CONFIGURE_DEPENDS "native/hip/*.h" "native/hip/*.cuh" "native/hip/bgemm_kernels/*.h")
+file(GLOB native_hip_h CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/hip/*.h"
+  "${ATEN_HIP_SOURCE_DIR}/native/hip/*.cuh"
+  "${ATEN_HIP_SOURCE_DIR}/native/hip/bgemm_kernels/*.h")
 file(GLOB native_cudnn_cpp CONFIGURE_DEPENDS "native/cudnn/*.cpp")
 file(GLOB native_sparse_cuda_cu CONFIGURE_DEPENDS "native/sparse/cuda/*.cu")
 file(GLOB native_sparse_cuda_cpp CONFIGURE_DEPENDS "native/sparse/cuda/*.cpp")
-file(GLOB native_quantized_cuda_cu CONFIGURE_DEPENDS "native/quantized/cuda/*.cu")
-file(GLOB native_quantized_cuda_cpp CONFIGURE_DEPENDS "native/quantized/cuda/*.cpp")
-file(GLOB native_quantized_cudnn_cpp CONFIGURE_DEPENDS "native/quantized/cudnn/*.cpp")
 file(GLOB native_nested_h CONFIGURE_DEPENDS "native/nested/*.h")
 file(GLOB native_nested_cuda_cu CONFIGURE_DEPENDS "native/nested/cuda/*.cu")
 file(GLOB native_nested_cuda_cpp CONFIGURE_DEPENDS "native/nested/cuda/*.cpp")
 
-file(GLOB native_hip_hip CONFIGURE_DEPENDS "native/hip/*.hip" "native/hip/bgemm_kernels/*.hip")
-file(GLOB native_hip_cpp CONFIGURE_DEPENDS "native/hip/*.cpp")
-file(GLOB native_hip_linalg_cpp CONFIGURE_DEPENDS "native/hip/linalg/*.cpp")
+file(GLOB native_hip_hip CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/hip/*.hip"
+  "${ATEN_HIP_SOURCE_DIR}/native/hip/bgemm_kernels/*.hip")
+file(GLOB native_hip_cpp CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/hip/*.cpp")
+file(GLOB native_hip_linalg_cpp CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/hip/linalg/*.cpp")
 file(GLOB native_miopen_cpp CONFIGURE_DEPENDS "native/miopen/*.cpp")
-file(GLOB native_cudnn_hip_cpp CONFIGURE_DEPENDS "native/cudnn/hip/*.cpp")
-file(GLOB native_nested_hip_hip CONFIGURE_DEPENDS "native/nested/hip/*.hip")
-file(GLOB native_nested_hip_cpp CONFIGURE_DEPENDS "native/nested/hip/*.cpp")
-file(GLOB native_sparse_hip_hip CONFIGURE_DEPENDS "native/sparse/hip/*.hip")
-file(GLOB native_sparse_hip_cpp CONFIGURE_DEPENDS "native/sparse/hip/*.cpp")
-file(GLOB native_quantized_hip_hip CONFIGURE_DEPENDS "native/quantized/hip/*.hip")
-file(GLOB native_quantized_hip_cpp CONFIGURE_DEPENDS "native/quantized/hip/*.cpp")
+file(GLOB native_cudnn_hip_cpp CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/cudnn/hip/*.cpp")
+file(GLOB native_nested_hip_hip CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/nested/hip/*.hip")
+file(GLOB native_nested_hip_cpp CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/nested/hip/*.cpp")
+file(GLOB native_sparse_hip_hip CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/sparse/hip/*.hip")
+file(GLOB native_sparse_hip_cpp CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/sparse/hip/*.cpp")
 file(GLOB native_transformers_cuda_cu CONFIGURE_DEPENDS "native/transformers/cuda/*.cu")
 file(GLOB native_transformers_cuda_cpp CONFIGURE_DEPENDS "native/transformers/cuda/*.cpp")
-file(GLOB native_transformers_hip_hip CONFIGURE_DEPENDS "native/transformers/hip/*.hip")
-file(GLOB native_transformers_hip_cpp CONFIGURE_DEPENDS "native/transformers/hip/*.cpp")
+file(GLOB native_transformers_hip_hip CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/transformers/hip/*.hip")
+file(GLOB native_transformers_hip_cpp CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/transformers/hip/*.cpp")
 file(GLOB native_transformers_xpu_cpp CONFIGURE_DEPENDS "native/transformers/xpu/*.cpp")
-file(GLOB native_quantized_cudnn_hip_cpp CONFIGURE_DEPENDS "native/quantized/cudnn/hip/*.cpp")
 file(GLOB native_utils_cpp CONFIGURE_DEPENDS "native/utils/*.cpp")
 file(GLOB flash_attention_cuda_kernels_cu CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/third_party/flash-attention/csrc/flash_attn/src/*.cu)
 file(GLOB flash_attention_cuda_cpp CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/third_party/flash-attention/csrc/flash_attn/src/*.cpp)
@@ -222,7 +217,8 @@ file(GLOB native_xpu_cpp CONFIGURE_DEPENDS "native/xpu/*.cpp")
 file(GLOB native_xpu_h CONFIGURE_DEPENDS "native/xpu/*.h")
 
 # flash_attention hip sources
-file(GLOB flash_attention_hip_hip CONFIGURE_DEPENDS "native/transformers/hip/flash_attn/*.hip")
+file(GLOB flash_attention_hip_hip CONFIGURE_DEPENDS
+  "${ATEN_HIP_SOURCE_DIR}/native/transformers/hip/flash_attn/*.hip")
 # if USE_FLASH_ATTENTION is set, ensure CK instances get generated
 if(USE_FLASH_ATTENTION)
   # Now building CK by default
@@ -231,18 +227,11 @@ if(USE_FLASH_ATTENTION)
     # is built for. Auto-disable when it is empty; otherwise the ck_sdpa target
     # ends up with an empty HIP_ARCHITECTURES and CMake errors out.
     if(USE_ROCM_CK_SDPA AND NOT AT_ROCM_CK_SDPA_ARCHS)
-      message(STATUS "USE_ROCM_CK_SDPA disabled: PYTORCH_ROCM_ARCH (${PYTORCH_ROCM_ARCH}) has no arch CK SDPA is built for (gfx942/gfx950; gfx1100/gfx1101/gfx1102/gfx1150/gfx1151 with USE_ROCM_CK_SDPA_GFX11; gfx1200/gfx1201 with USE_ROCM_CK_SDPA_GFX12)")
+      message(STATUS "USE_ROCM_CK_SDPA disabled: gfx1201 support requires USE_ROCM_CK_SDPA_GFX12")
       caffe2_update_option(USE_ROCM_CK_SDPA OFF)
     endif()
   endif()
   if(USE_ROCM AND USE_ROCM_CK_SDPA)
-    if(DEFINED ENV{PYTORCH_ROCM_ARCH})
-      list(LENGTH PYTORCH_ROCM_ARCH NUM_ARCHS)
-      if(NUM_ARCHS GREATER 1)
-        message(WARNING "Building CK for multiple archs can increase build time considerably!
-        Consider setting PYTORCH_ROCM_ARCH env var value as the gfx arch you need to build for")
-      endif()
-    endif()
     message(STATUS "USE_ROCM_CK_SDPA is set; building PyTorch with CK SDPA enabled")
 
     # CK SDPA sources require specific compilation flags
@@ -293,11 +282,9 @@ if(USE_FLASH_ATTENTION)
         CK_ENABLE_FP8
         CK_ENABLE_INT8
         CK_USE_FNUZ_FP8
-        CK_USE_GFX94
         CK_USE_XDL
         ENABLE_CK
         __HIP_PLATFORM_AMD__=1
-        __HIP_PLATFORM_HCC__=1
         CK_TILE_FMHA_FWD_FAST_EXP2=1
         CK_TILE_FMHA_FWD_SPLITKV_API=1
         CK_TILE_FMHA_FWD_APPENDKV_API=1
@@ -311,43 +298,45 @@ if(USE_FLASH_ATTENTION)
         USE_ROCM_CK_SDPA)
 
     message(STATUS "Generating CK kernel instances...")
-    add_subdirectory(native/transformers/hip/flash_attn/ck)
-    # FAv3 Generation
-    add_subdirectory(native/transformers/hip/flash_attn/ck/fav_v3)
+    add_subdirectory(
+      "${ATEN_HIP_SOURCE_DIR}/native/transformers/hip/flash_attn/ck"
+      "${CMAKE_CURRENT_BINARY_DIR}/native/transformers/hip/flash_attn/ck")
     file(GLOB ck_sdpa_sources_hip CONFIGURE_DEPENDS
-         "native/transformers/hip/flash_attn/ck/*.hip"
-         "native/transformers/hip/flash_attn/ck/fav_v3/*.hip")
+         "${ATEN_HIP_SOURCE_DIR}/native/transformers/hip/flash_attn/ck/*.hip")
     # Take the generated FMHA instances from the blob lists this configure
-    # wrote instead of from the glob: they are generated into the source tree,
-    # which can also hold instances from an earlier configure that asked for
-    # different target families.
+    # wrote instead of from the glob: the hipify tree can also hold instances
+    # from an earlier configure that asked for different target families.
     list(FILTER ck_sdpa_sources_hip EXCLUDE REGEX "/fmha_[^/]*\\.hip$")
     list(APPEND ck_sdpa_sources_hip ${CK_FMHA_GENERATED_SOURCES})
+    list(APPEND ck_sdpa_sources_hip
+         "${ATEN_HIP_SOURCE_DIR}/native/transformers/hip/flash_attn/ck/mha_bwd_dispatch_ck.hip")
 
     set_source_files_properties(${ck_sdpa_sources_hip} PROPERTIES LANGUAGE HIP)
 
     add_library(ck_sdpa STATIC ${ck_sdpa_sources_hip})
-    target_compile_options(ck_sdpa PRIVATE $<$<COMPILE_LANGUAGE:HIP>:${CK_SDPA_EXTRA_HIPCC_FLAGS}> ${HIP_CXX_FLAGS})
+    target_compile_options(ck_sdpa PRIVATE
+      $<$<COMPILE_LANGUAGE:HIP>:${CK_SDPA_EXTRA_HIPCC_FLAGS}>
+      ${HIP_CXX_FLAGS}
+      $<$<COMPILE_LANGUAGE:HIP>:-fvisibility=hidden>)
     set_target_properties(ck_sdpa PROPERTIES
       POSITION_INDEPENDENT_CODE ON
       # Only the architectures CK SDPA instances were generated for, to limit
       # build cost.
       HIP_ARCHITECTURES "${AT_ROCM_CK_SDPA_ARCHS}")
     target_compile_definitions(ck_sdpa PUBLIC ${CK_SDPA_EXTRA_HIPCC_OPTIONS})
-    target_compile_definitions(ck_sdpa PRIVATE AITER_EMBEDDED_HSA_HEADER="aiter_embedded_hsa.h")
     target_include_directories(ck_sdpa PUBLIC
                                ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/composable_kernel/include
                                ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/composable_kernel/library/include
                                ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/composable_kernel/example/ck_tile/01_fmha
                                ${CMAKE_CURRENT_BINARY_DIR}/composable_kernel
                                ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/aiter/csrc/include
-                               ${CMAKE_CURRENT_SOURCE_DIR}/native/transformers/hip/flash_attn/ck
-                               ${AITER_EMBEDDED_HSA_HEADER_DIR}
-                               )
+                               ${ATEN_HIP_SOURCE_DIR}/native/transformers/hip/flash_attn/ck)
 
   endif()
-  file(GLOB flash_attention_hip_aot_hip CONFIGURE_DEPENDS "native/transformers/hip/flash_attn/aot/*.hip")
-  file(GLOB flash_attention_src_hip_hip CONFIGURE_DEPENDS "native/transformers/hip/flash_attn/src/*.hip")
+  file(GLOB flash_attention_hip_aot_hip CONFIGURE_DEPENDS
+    "${ATEN_HIP_SOURCE_DIR}/native/transformers/hip/flash_attn/aot/*.hip")
+  file(GLOB flash_attention_src_hip_hip CONFIGURE_DEPENDS
+    "${ATEN_HIP_SOURCE_DIR}/native/transformers/hip/flash_attn/src/*.hip")
 endif()
 
 #Mem_eff attention sources
@@ -408,6 +397,11 @@ endif()
 
 # MSLK
 IF(USE_MSLK)
+  apply_third_party_patches(
+      "${PROJECT_SOURCE_DIR}/third_party/mslk_patches"
+      "${PROJECT_SOURCE_DIR}/third_party/mslk"
+      MSLK)
+
   set(MSLK_THIRD_PARTY ${PROJECT_SOURCE_DIR}/third_party/mslk/external/)
   set(MSLK_SRCS ${PROJECT_SOURCE_DIR}/third_party/mslk/csrc/gemm/)
   set(MSLK_INCLUDE ${PROJECT_SOURCE_DIR}/third_party/mslk/include/)
@@ -458,61 +452,6 @@ IF(USE_MSLK)
 
     # Add MSLK include directories for gemm_torch.h
     list(APPEND ATen_CUDA_INCLUDE ${MSLK_INCLUDE})
-  elseif(USE_ROCM)
-    # MSLK only supports gfx942/gfx950. Auto-disable when none of those archs
-    # are in PYTORCH_ROCM_ARCH; otherwise the mslk target ends up with an empty
-    # HIP_ARCHITECTURES and CMake errors out.
-    set(_mslk_hip_arches "")
-    foreach(ARCH gfx942 gfx950)
-      if(${ARCH} IN_LIST PYTORCH_ROCM_ARCH)
-        list(APPEND _mslk_hip_arches ${ARCH})
-      endif()
-    endforeach()
-  endif()
-  if(USE_MSLK AND USE_ROCM AND _mslk_hip_arches STREQUAL "")
-    message(STATUS "USE_MSLK disabled: PYTORCH_ROCM_ARCH (${PYTORCH_ROCM_ARCH}) has no MI3xx arch (gfx942/gfx950)")
-    caffe2_update_option(USE_MSLK OFF)
-  endif()
-  if(USE_MSLK AND USE_ROCM)
-    # Path to vendored CK
-    set(MSLK_CK_DIR "${MSLK_THIRD_PARTY}/composable_kernel")
-    rocm_generate_ck_conf(
-      "${MSLK_CK_DIR}/include/ck/config.h.in"
-      "${MSLK_CK_DIR}/include/ck/config.h"
-    )
-    # Only include the kernels we want to build to avoid increasing binary size.
-    file(GLOB_RECURSE mslk_native_rocm_hip CONFIGURE_DEPENDS
-      "${MSLK_SRCS}/ck/fp8_rowwise_grouped/kernels/fp8_rowwise_grouped*.hip"
-      "${MSLK_SRCS}/ck/fp8_rowwise_grouped/fp8_rowwise_grouped_gemm.hip")
-    set_source_files_properties(${mslk_native_rocm_hip} PROPERTIES LANGUAGE HIP)
-
-    # Add additional HIP compiler flags for performance
-    set(MSLK_EXTRA_HIP_FLAGS
-      -mllvm=-enable-post-misched=0
-      -mllvm=-greedy-reverse-local-assignment=1
-      -fhip-new-launch-api)
-    if(DEFINED ROCM_VERSION_DEV AND ROCM_VERSION_DEV VERSION_LESS "7.2.0")
-        list(PREPEND MSLK_EXTRA_HIP_FLAGS -mllvm=-amdgpu-coerce-illegal-types=1)
-      endif()
-
-    add_library(mslk STATIC ${mslk_native_rocm_hip})
-    set_target_properties(mslk PROPERTIES
-      POSITION_INDEPENDENT_CODE ON
-      HIP_ARCHITECTURES "${_mslk_hip_arches}")
-    target_compile_options(mslk PRIVATE $<$<COMPILE_LANGUAGE:HIP>:${MSLK_EXTRA_HIP_FLAGS}> ${HIP_CXX_FLAGS})
-    target_compile_definitions(mslk PRIVATE MSLK_NO_EXTENDED_SHAPES)
-
-    target_include_directories(mslk PRIVATE
-      # MSLK version of Composable Kernel is used due to some customizations
-      ${MSLK_THIRD_PARTY}/composable_kernel/include
-      ${MSLK_THIRD_PARTY}/composable_kernel/library/include
-      ${MSLK_THIRD_PARTY}/cutlass/include
-      ${MSLK_THIRD_PARTY}/cutlass/tools/util/include
-      ${MSLK_INCLUDE} # includes mslk/gemm/gemm_torch.h, mslk/utils/utils.h, mslk/utils/tuning_cache.hpp
-    )
-
-    # Add MSLK include directories for gemm_torch.h
-    list(APPEND ATen_HIP_INCLUDE ${MSLK_INCLUDE})
   endif()
 
   # Ensure torch_cpu is built before mslk to avoid race conditions
@@ -521,46 +460,22 @@ IF(USE_MSLK)
   endif()
 endif()
 
-# XNNPACK
-file(GLOB native_xnnpack CONFIGURE_DEPENDS "native/xnnpack/*.cpp")
-
-# KLEIDIAI
-file(GLOB native_kleidiai CONFIGURE_DEPENDS "native/kleidiai/*.cpp")
-file(GLOB native_kleidiai_h CONFIGURE_DEPENDS "native/kleidiai/*.h")
-
 # Add files needed from jit folders
 append_filelist("jit_core_headers" ATen_CORE_HEADERS)
 append_filelist("jit_core_sources" ATen_CORE_SRCS)
 
-add_subdirectory(quantized)
-add_subdirectory(nnapi)
 
 set(
   all_cpu_cpp ${base_cpp} ${ATen_CORE_SRCS} ${native_cpp}
-  ${native_ao_sparse_cpp} ${native_sparse_cpp} ${native_nested_cpp}
-  ${native_quantized_cpp} ${native_mkl_cpp} ${native_mkldnn_cpp}
+  ${native_sparse_cpp} ${native_nested_cpp} ${native_mkl_cpp}
   ${native_transformers_cpp}
-  ${native_utils_cpp} ${native_xnnpack} ${generated_sources} ${core_generated_sources}
-  ${ATen_CPU_SRCS} ${ATen_QUANTIZED_SRCS} ${ATen_NNAPI_SRCS} ${cpu_kernel_cpp}
+  ${native_utils_cpp} ${generated_sources} ${core_generated_sources}
+  ${ATen_CPU_SRCS} ${ATen_QUANTIZED_SRCS} ${cpu_kernel_cpp}
 )
 
-if(USE_LIGHTWEIGHT_DISPATCH)
-  set(all_cpu_cpp ${all_cpu_cpp} ${generated_unboxing_sources})
-endif()
 if(AT_MKL_ENABLED)
   set(all_cpu_cpp ${all_cpu_cpp} ${mkl_cpp})
 endif()
-if(AT_KLEIDIAI_ENABLED)
-  set(all_cpu_cpp ${all_cpu_cpp} ${native_kleidiai})
-endif()
-if(AT_MKLDNN_ENABLED)
-  set(all_cpu_cpp ${all_cpu_cpp} ${mkldnn_cpp})
-endif()
-set(all_cpu_cpp ${all_cpu_cpp} ${vulkan_cpp})
-if(USE_EIGEN_SPARSE)
-  set(all_cpu_cpp ${all_cpu_cpp} ${native_eigen_cpp})
-endif()
-
 if(USE_XPU)
   list(APPEND ATen_XPU_SRCS ${mkldnn_xpu_cpp})
   list(APPEND ATen_XPU_SRCS ${native_xpu_cpp})
@@ -575,8 +490,6 @@ if(USE_XPU)
   list(APPEND ATen_XPU_DEPENDENCY_LIBS ${SYCL_LIBRARY})
 endif()
 
-set(all_cpu_cpp ${all_cpu_cpp} ${metal_cpp})
-
 if(USE_CUDA)
   list(APPEND ATen_CUDA_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/cuda)
   # Next two lines are needed because TunableOp uses third-party/fmt
@@ -587,7 +500,6 @@ if(USE_CUDA)
     ${native_cuda_cu}
     ${native_nested_cuda_cu}
     ${native_sparse_cuda_cu}
-    ${native_quantized_cuda_cu}
     ${native_transformers_cuda_cu}
     ${cuda_generated_sources}
   )
@@ -597,8 +509,6 @@ if(USE_CUDA)
     ${native_cudnn_cpp}
     ${native_miopen_cpp}
     ${native_nested_cuda_cpp}
-    ${native_quantized_cuda_cpp}
-    ${native_quantized_cudnn_cpp}
     ${native_sparse_cuda_cpp}
     ${native_transformers_cuda_cpp}
   )
@@ -623,7 +533,7 @@ endif()
 
 if(USE_ROCM)
   if((USE_FLASH_ATTENTION AND USE_ROCM_CK_SDPA) OR USE_ROCM_CK_GEMM)
-    list(APPEND ATen_HIP_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/hip)
+    list(APPEND ATen_HIP_INCLUDE ${ATEN_HIP_SOURCE_DIR}/hip)
     list(APPEND ATen_HIP_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/composable_kernel/include)
     list(APPEND ATen_HIP_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/composable_kernel/library/include)
     list(APPEND ATen_HIP_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/composable_kernel/example/ck_tile/01_fmha)
@@ -644,7 +554,7 @@ if(USE_ROCM)
   list(APPEND ATen_HIP_INCLUDE $<TARGET_PROPERTY:fmt::fmt-header-only,INTERFACE_INCLUDE_DIRECTORIES>)
   list(APPEND ATen_HIP_DEPENDENCY_LIBS fmt::fmt-header-only)
   if(USE_FLASH_ATTENTION AND USE_ROCM_CK_SDPA)
-    list(APPEND ATen_HIP_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/native/transformers/hip/flash_attn/ck)
+    list(APPEND ATen_HIP_INCLUDE ${ATEN_HIP_SOURCE_DIR}/native/transformers/hip/flash_attn/ck)
   endif()
   list(APPEND ATen_HIP_SRCS
     ${ATen_HIP_SRCS}
@@ -652,35 +562,31 @@ if(USE_ROCM)
     ${native_hip_hip}
     ${native_nested_hip_hip}
     ${native_sparse_hip_hip}
-    ${native_quantized_hip_hip}
     ${native_transformers_hip_hip} ${native_transformers_src_hip_hip}
   )
-  file(GLOB native_hip_bgemm CONFIGURE_DEPENDS "native/hip/bgemm_kernels/*.hip")
-  file(GLOB native_hip_ck CONFIGURE_DEPENDS "native/hip/ck*.hip")
+  file(GLOB native_hip_bgemm CONFIGURE_DEPENDS
+    "${ATEN_HIP_SOURCE_DIR}/native/hip/bgemm_kernels/*.hip")
+  file(GLOB native_hip_ck CONFIGURE_DEPENDS
+    "${ATEN_HIP_SOURCE_DIR}/native/hip/ck*.hip")
   if(NOT USE_ROCM_CK_GEMM)
     exclude(ATen_HIP_SRCS "${ATen_HIP_SRCS}"
       ${native_hip_bgemm} ${native_hip_ck})
   else()
-    # composable_kernel supports CK GEMM only on an allowlist of gfx archs
-    # (torch_filter_ck_gemm_arches in cmake/public/utils.cmake; mirrors the
-    # allowlist in at::Context::ckGemmSupported()). Build CK GEMM as a separate
-    # library restricted to that subset via HIP_ARCHITECTURES so every other
-    # requested arch still builds. Dependencies.cmake turns USE_ROCM_CK_GEMM off
-    # when the subset is empty, so this branch always has at least one arch.
     exclude(ATen_HIP_SRCS "${ATen_HIP_SRCS}"
       ${native_hip_bgemm} ${native_hip_ck})
-    torch_filter_ck_gemm_arches(_ck_gemm_hip_arches)
     set_source_files_properties(${native_hip_bgemm} ${native_hip_ck} PROPERTIES LANGUAGE HIP)
     add_library(ck_gemm STATIC ${native_hip_bgemm} ${native_hip_ck})
     set_target_properties(ck_gemm PROPERTIES
       POSITION_INDEPENDENT_CODE ON
-      HIP_ARCHITECTURES "${_ck_gemm_hip_arches}")
-    target_compile_options(ck_gemm PRIVATE ${HIP_CXX_FLAGS})
+      HIP_ARCHITECTURES "${PYTORCH_ROCM_ARCH}")
+    target_compile_options(ck_gemm PRIVATE
+      ${HIP_CXX_FLAGS}
+      $<$<COMPILE_LANGUAGE:HIP>:-fvisibility=hidden>)
     # ck_tile_group_gemm.hip uses ck_tile: see USE_NEW_UNIFIED_FRAMEWORK in
     # CK_SDPA_EXTRA_HIPCC_OPTIONS above.
     target_compile_definitions(ck_gemm PRIVATE USE_NEW_UNIFIED_FRAMEWORK=0)
     target_include_directories(ck_gemm PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/hip
+      ${ATEN_HIP_SOURCE_DIR}/hip
       ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/composable_kernel/include
       ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/composable_kernel/library/include
       ${CMAKE_CURRENT_BINARY_DIR}/composable_kernel)
@@ -692,9 +598,7 @@ if(USE_ROCM)
   list(APPEND all_hip_cpp
     ${native_nested_hip_cpp}
     ${native_sparse_hip_cpp}
-    ${native_quantized_hip_cpp}
     ${native_transformers_hip_cpp}
-    ${native_quantized_cudnn_hip_cpp}
     ${hip_cpp}
     ${native_hip_cpp}
     ${native_hip_linalg_cpp}
@@ -721,18 +625,6 @@ endif(BLAS_FOUND)
 
 if(LAPACK_FOUND)
   list(APPEND ATen_CPU_DEPENDENCY_LIBS ${LAPACK_LIBRARIES})
-  if(USE_CUDA AND MSVC)
-    # Although Lapack provides CPU (and thus, one might expect that ATen_cuda
-    # would not need this at all), some of our libraries (magma in particular)
-    # backend to CPU BLAS/LAPACK implementations, and so it is very important
-    # we get the *right* implementation, because even if the symbols are the
-    # same, LAPACK implementations may have different calling conventions.
-    # This caused https://github.com/pytorch/pytorch/issues/7353
-    #
-    # We do NOT do this on Linux, since we just rely on torch_cpu to
-    # provide all of the symbols we need
-    list(APPEND ATen_CUDA_DEPENDENCY_LIBS ${LAPACK_LIBRARIES})
-  endif()
 endif(LAPACK_FOUND)
 
 if(UNIX AND NOT APPLE)
@@ -775,95 +667,100 @@ endif(UNIX)
 
 add_compile_definitions(USE_EXTERNAL_MZCRC)
 
-if(NOT MSVC)
-  list(APPEND ATen_CPU_DEPENDENCY_LIBS m)
+list(APPEND ATen_CPU_DEPENDENCY_LIBS m)
+
+# Bump up optimization level for sleef to -O1, since at -O0 the compiler
+# excessively spills intermediate vector registers to the stack
+# and makes things run impossibly slowly
+set(OLD_CMAKE_C_FLAGS_DEBUG ${CMAKE_C_FLAGS_DEBUG})
+if(${CMAKE_C_FLAGS_DEBUG} MATCHES "-O0")
+  string(REGEX REPLACE "-O0" "-O1" CMAKE_C_FLAGS_DEBUG ${OLD_CMAKE_C_FLAGS_DEBUG})
+else()
+  set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG} -O1")
 endif()
 
-if(MKLDNN_FOUND)
-  list(APPEND ATen_CPU_DEPENDENCY_LIBS ${MKLDNN_LIBRARIES})
-endif(MKLDNN_FOUND)
-
-if(USE_MKLDNN_ACL)
-    list(APPEND ATen_CPU_INCLUDE ${ACL_INCLUDE_DIRS})
-    list(APPEND ATen_CPU_DEPENDENCY_LIBS ${ACL_LIBRARIES})
-endif()
-
-if(NOT EMSCRIPTEN)
-  if(NOT MSVC)
-    # Bump up optimization level for sleef to -O1, since at -O0 the compiler
-    # excessively spills intermediate vector registers to the stack
-    # and makes things run impossibly slowly
-    set(OLD_CMAKE_C_FLAGS_DEBUG ${CMAKE_C_FLAGS_DEBUG})
-    if(${CMAKE_C_FLAGS_DEBUG} MATCHES "-O0")
-      string(REGEX REPLACE "-O0" "-O1" CMAKE_C_FLAGS_DEBUG ${OLD_CMAKE_C_FLAGS_DEBUG})
+if(NOT USE_SYSTEM_SLEEF)
+  set(SLEEF_BUILD_SHARED_LIBS OFF CACHE BOOL "Build sleef static" FORCE)
+  set(SLEEF_BUILD_DFT OFF CACHE BOOL "Don't build sleef DFT lib" FORCE)
+  set(SLEEF_BUILD_GNUABI_LIBS OFF CACHE BOOL "Don't build sleef gnuabi libs" FORCE)
+  set(SLEEF_BUILD_TESTS OFF CACHE BOOL "Don't build sleef tests" FORCE)
+  set(SLEEF_BUILD_SCALAR_LIB OFF CACHE BOOL "libsleefscalar will be built." FORCE)
+  set(SLEEF_DISABLE_OPENMP ON CACHE BOOL "OpenMP only used by sleef DFT and tests, both disabled" FORCE)
+  if(CPU_INTEL)
+    # TORCH_X86_BASELINE is a single pinned -march per build here (see
+    # cmake/MiscCheck.cmake), not a portable floor a runtime dispatcher climbs
+    # above -- callers like breadkernel build one wheel per exact CPU
+    # generation. So bundled SLEEF only needs the one ISA tier that baseline
+    # actually reaches: AVX512F already implies AVX2, and a baseline that
+    # doesn't reach AVX512F can never use an AVX512F SLEEF variant regardless
+    # of the runtime CPU.
+    if(TORCH_X86_BASELINE_HAS_AVX512F)
+      set(_sleef_x86_extensions AVX512F)
     else()
-      set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG} -O1")
+      set(_sleef_x86_extensions AVX2)
     endif()
-  elseif(CMAKE_SYSTEM_PROCESSOR STREQUAL "ARM64")
-    set(SLEEF_ARCH_AARCH64 ON)
-  endif()
+    set(SLEEF_ALL_SUPPORTED_EXTENSIONS "${_sleef_x86_extensions}" CACHE STRING
+        "SIMD architectures checked by bundled SLEEF" FORCE)
+    set(SLEEF_SUPPORTED_LIBM_EXTENSIONS "${_sleef_x86_extensions}" CACHE STRING
+        "SIMD architectures built by bundled SLEEF" FORCE)
+    set(SLEEF_SUPPORTED_GNUABI_EXTENSIONS "" CACHE STRING
+        "GNU ABI architectures built by bundled SLEEF" FORCE)
 
-  if(NOT USE_SYSTEM_SLEEF)
-    set(SLEEF_BUILD_SHARED_LIBS OFF CACHE BOOL "Build sleef static" FORCE)
-    set(SLEEF_BUILD_DFT OFF CACHE BOOL "Don't build sleef DFT lib" FORCE)
-    set(SLEEF_BUILD_GNUABI_LIBS OFF CACHE BOOL "Don't build sleef gnuabi libs" FORCE)
-    set(SLEEF_BUILD_TESTS OFF CACHE BOOL "Don't build sleef tests" FORCE)
-    set(SLEEF_BUILD_SCALAR_LIB OFF CACHE BOOL "libsleefscalar will be built." FORCE)
-    set(SLEEF_DISABLE_OPENMP ON CACHE BOOL "OpenMP only used by sleef DFT and tests, both disabled" FORCE)
-    if(WIN32)
-      set(SLEEF_BUILD_WITH_LIBM OFF CACHE BOOL "Don't build sleef with libm for Windows." FORCE)
-      # Turn off SLEEF SVE on Windows:
-      # - MSVC 14.51 (VS 2026) ships arm_sve.h, so SLEEF's SVE check passes
-      # - SLEEF has no MSVC flag that defines __ARM_FEATURE_SVE, so its SVE files fail to build
-      # - MSVC 14.44 (VS 2022) had no arm_sve.h, so SVE was already off
-      # - ATen builds no SVE kernels with MSVC, so nothing uses SLEEF SVE here
-      set(SLEEF_DISABLE_SVE ON CACHE BOOL "Disable SLEEF SVE on Windows" FORCE)
+    # Drop results left by older configurations. SLEEF's dispatcher targets
+    # consult these variables directly rather than its supported-target list.
+    foreach(_sleef_legacy_isa IN ITEMS SSE2 SSE4 AVX FMA4 AVX2128 AVX512FNOFMA)
+      unset(COMPILER_SUPPORTS_${_sleef_legacy_isa} CACHE)
+    endforeach()
+    if(TORCH_X86_BASELINE_HAS_AVX512F)
+      unset(COMPILER_SUPPORTS_AVX2 CACHE)
+    else()
+      unset(COMPILER_SUPPORTS_AVX512F CACHE)
     endif()
-    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-      if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" OR CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
-        set(DISABLE_SVE ON CACHE BOOL "Xcode's clang-12.5 crashes while trying to compile SVE code" FORCE)
-      endif()
-    endif()
-    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/sleef" ${CMAKE_BINARY_DIR}/sleef)
-    set_property(TARGET sleef PROPERTY FOLDER "dependencies")
-    list(APPEND ATen_THIRD_PARTY_INCLUDE ${CMAKE_BINARY_DIR}/include)
-    link_directories(${CMAKE_BINARY_DIR}/sleef/lib)
-  else()
-    add_library(sleef SHARED IMPORTED)
-    find_library(SLEEF_LIBRARY sleef)
-    if(NOT SLEEF_LIBRARY)
-      message(FATAL_ERROR "Cannot find sleef")
-    endif()
-    message("Found sleef: ${SLEEF_LIBRARY}")
-    set_target_properties(sleef PROPERTIES IMPORTED_LOCATION "${SLEEF_LIBRARY}")
+    unset(_sleef_x86_extensions)
   endif()
-  list(APPEND ATen_CPU_DEPENDENCY_LIBS sleef)
-
-  if(NOT MSVC)
-    set(CMAKE_C_FLAGS_DEBUG ${OLD_CMAKE_C_FLAGS_DEBUG})
+  if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" OR CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+      set(DISABLE_SVE ON CACHE BOOL "Xcode's clang-12.5 crashes while trying to compile SVE code" FORCE)
+    endif()
   endif()
+  set(SLEEF_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/sleef")
+  apply_third_party_patches(
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/sleef_patches"
+      "${SLEEF_SOURCE_DIR}" SLEEF)
+  add_subdirectory("${SLEEF_SOURCE_DIR}" ${CMAKE_BINARY_DIR}/sleef)
+  set_property(TARGET sleef PROPERTY FOLDER "dependencies")
+  list(APPEND ATen_THIRD_PARTY_INCLUDE ${CMAKE_BINARY_DIR}/include)
+  link_directories(${CMAKE_BINARY_DIR}/sleef/lib)
+else()
+  add_library(sleef SHARED IMPORTED)
+  find_library(SLEEF_LIBRARY sleef)
+  if(NOT SLEEF_LIBRARY)
+    message(FATAL_ERROR "Cannot find sleef")
+  endif()
+  message("Found sleef: ${SLEEF_LIBRARY}")
+  set_target_properties(sleef PROPERTIES IMPORTED_LOCATION "${SLEEF_LIBRARY}")
 endif()
+list(APPEND ATen_CPU_DEPENDENCY_LIBS sleef)
+
+set(CMAKE_C_FLAGS_DEBUG ${OLD_CMAKE_C_FLAGS_DEBUG})
 
 if(USE_CUDA AND NOT USE_ROCM)
   add_compile_definitions(
     CUTLASS_ENABLE_TENSOR_CORE_MMA=1
     CUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1
     CUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED)
-  list(APPEND ATen_CUDA_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/cutlass/include)
-  list(APPEND ATen_CUDA_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/cutlass/tools/util/include)
+  # CUTLASS is vendored and carries its own upstream, so it goes in as a system
+  # include: -Werror is ours to satisfy, not theirs. Without this the warning
+  # flags reaching CUDA sources fire inside cutlass headers -- unused static
+  # functions such as cutlassGetStatusString and cute's prefetch.
+  list(APPEND ATen_CUDA_SYSTEM_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/cutlass/include)
+  list(APPEND ATen_CUDA_SYSTEM_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/cutlass/tools/util/include)
 
   if($ENV{ATEN_STATIC_CUDA})
-    if(CUDA_VERSION VERSION_LESS_EQUAL 12.9)
-      list(APPEND ATen_CUDA_DEPENDENCY_LIBS
-          ${CUDA_LIBRARIES}
-          CUDA::cusparse_static
-          CUDA::cufft_static_nocallback)
-    else()
-      list(APPEND ATen_CUDA_DEPENDENCY_LIBS
-          ${CUDA_LIBRARIES}
-          CUDA::cusparse_static
-          CUDA::cufft_static)
-    endif()
+    list(APPEND ATen_CUDA_DEPENDENCY_LIBS
+        CUDA::cudart
+        CUDA::cusparse_static
+        CUDA::cufft_static)
 
    if(NOT BUILD_LAZY_CUDA_LINALG)
      list(APPEND ATen_CUDA_DEPENDENCY_LIBS
@@ -873,7 +770,7 @@ if(USE_CUDA AND NOT USE_ROCM)
    endif()
   else()
     list(APPEND ATen_CUDA_DEPENDENCY_LIBS
-      ${CUDA_LIBRARIES}
+      CUDA::cudart
       CUDA::cusparse
       CUDA::cufft
     )
@@ -896,24 +793,9 @@ if(USE_CUDA AND NOT USE_ROCM)
 endif()
 
 
-  if(USE_MAGMA)
-    if(USE_CUDA AND NOT BUILD_LAZY_CUDA_LINALG)
-      list(APPEND ATen_CUDA_DEPENDENCY_LIBS torch::magma)
-    endif(USE_CUDA AND NOT BUILD_LAZY_CUDA_LINALG)
-    if(USE_ROCM)
-      list(APPEND ATen_HIP_DEPENDENCY_LIBS torch::magma)
-    endif(USE_ROCM)
-    if(MSVC)
-      # Do not do this on Linux: see Note [Extra MKL symbols for MAGMA in torch_cpu]
-      # in caffe2/CMakeLists.txt
-      list(APPEND ATen_CUDA_DEPENDENCY_LIBS ${BLAS_LIBRARIES})
-    endif(MSVC)
-  endif(USE_MAGMA)
-
 # Include CPU paths for CUDA/HIP as well
 list(APPEND ATen_CUDA_INCLUDE ${ATen_CPU_INCLUDE})
 list(APPEND ATen_HIP_INCLUDE ${ATen_CPU_INCLUDE})
-list(APPEND ATen_VULKAN_INCLUDE ${ATen_CPU_INCLUDE})
 
 # We have two libraries: libATen_cpu.so and libATen_cuda.so,
 # with libATen_cuda.so depending on libATen_cpu.so.  The CPU library
@@ -942,49 +824,12 @@ if(USE_MPS)
     if(CAN_COMPILE_METAL)
         foreach(SHADER ${native_mps_metal} ${native_mps_sparse_metal})
             cmake_path(GET SHADER STEM TGT_STEM)
-            string(CONCAT TGT_BASIC ${TGT_STEM} "_32.air")
+            string(CONCAT TGT_BASIC ${TGT_STEM} ".air")
             list(APPEND AIR_BASIC ${TGT_BASIC})
-            metal_to_air(${SHADER} ${TGT_BASIC} "-std=metal3.2")
+            metal_to_air(${SHADER} ${TGT_BASIC} "-std=metal4.0;-mmacos-version-min=27.0")
         endforeach()
         air_to_metallib(kernels_basic.metallib ${AIR_BASIC})
         list(APPEND METALLIB_DEPS kernels_basic.metallib)
-        if(CAN_COMPILE_METAL_40)
-            # Shaders built for Metal 4.0 as well. BundledShaderLibrary resolves a
-            # kernel to kernels_40 when it defines it and to kernels_basic otherwise,
-            # so every kernel in these shaders runs the 4.0 build on MPP devices and
-            # every other kernel runs the 3.2 build. A shader must be listed when it
-            # has C10_METAL_HAS_MPP kernels (checked at build time below).
-            set(METAL_40_SHADERS Attention Cholesky Convolution GroupedMM LU Matmul Quantized ScaledMM TriangularSolve)
-            set(SHADER_STEMS)
-            foreach(SHADER ${native_mps_metal} ${native_mps_sparse_metal})
-                cmake_path(GET SHADER STEM TGT_STEM)
-                list(APPEND SHADER_STEMS ${TGT_STEM})
-                if(NOT TGT_STEM IN_LIST METAL_40_SHADERS)
-                    continue()
-                endif()
-                string(CONCAT TGT_40 ${TGT_STEM} "_40.air")
-                list(APPEND AIR_40 ${TGT_40})
-                # MetalPerformancePrimitives switches the cooperative-tensor ABI on the
-                # deployment target (__TENSOR_OPS_SUPPORT_DEPLOYMENT_TARGET_26_2); the
-                # MPP kernels assume the 26.2+ layout, so pin the target explicitly.
-                metal_to_air(${SHADER} ${TGT_40} "-std=metal4.0;-mmacos-version-min=26.2")
-            endforeach()
-            foreach(TGT_STEM ${METAL_40_SHADERS})
-                if(NOT TGT_STEM IN_LIST SHADER_STEMS)
-                    message(FATAL_ERROR "METAL_40_SHADERS lists ${TGT_STEM}, but there is no ${TGT_STEM}.metal")
-                endif()
-            endforeach()
-            set(METAL_40_CHECK ${CMAKE_SOURCE_DIR}/cmake/CheckMetal40Shaders.cmake)
-            add_custom_command(
-                COMMAND ${CMAKE_COMMAND} "-DSHADERS=${native_mps_metal};${native_mps_sparse_metal}" "-DMETAL_40_SHADERS=${METAL_40_SHADERS}" -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DSTAMP=${CMAKE_CURRENT_BINARY_DIR}/metal_40_shaders.stamp -P ${METAL_40_CHECK}
-                DEPENDS ${native_mps_metal} ${native_mps_sparse_metal} ${METAL_HEADER_DEPS} ${METAL_40_CHECK}
-                OUTPUT metal_40_shaders.stamp
-                COMMENT "Checking METAL_40_SHADERS"
-                VERBATIM)
-            list(APPEND METALLIB_DEPS metal_40_shaders.stamp)
-            air_to_metallib(kernels_40.metallib ${AIR_40})
-            list(APPEND METALLIB_DEPS kernels_40.metallib)
-        endif()
         if(CAN_COMPILE_METAL_41)
             # Shaders with Metal 4.1 kernels (native fp8), which shadow the 4.0 ones on macOS 27+
             set(METAL_41_SHADERS ScaledMM)
@@ -1028,16 +873,28 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/cmake-exports/ATenConfig.cmake"
   DESTINATION "${AT_INSTALL_SHARE_DIR}/cmake/ATen")
 
 set(INSTALL_HEADERS ${base_h} ${ATen_CORE_HEADERS} ${native_nested_h} ${ATen_TRANSFORMER_HEADERS})
-list(APPEND INSTALL_HEADERS ${native_h} ${native_cpu_h} ${native_ao_sparse_h} ${native_quantized_h} ${cuda_h} ${native_cuda_h} ${native_hip_h} ${cudnn_h} ${hip_h} ${xpu_h} ${native_xpu_h} ${mps_h} ${native_kleidiai_h} ${native_mps_h} ${native_utils_h} ${miopen_h})
-list(APPEND INSTALL_HEADERS ${metal_h})
+list(APPEND INSTALL_HEADERS ${native_h} ${cuda_h} ${native_cuda_h} ${native_hip_h} ${cudnn_h} ${hip_h} ${xpu_h} ${mps_h} ${native_mps_h} ${miopen_h})
 
 # https://stackoverflow.com/questions/11096471/how-can-i-install-a-hierarchy-of-files-using-cmake
 foreach(HEADER  ${INSTALL_HEADERS})
+  string(REPLACE "${ATEN_HIP_SOURCE_DIR}/" "ATen/" HEADER_SUB ${HEADER})
   string(REPLACE "${CMAKE_CURRENT_SOURCE_DIR}/" "ATen/" HEADER_SUB ${HEADER})
   string(REPLACE "${CMAKE_SOURCE_DIR}/" "" HEADER_SUB ${HEADER_SUB})
   get_filename_component(DIR ${HEADER_SUB} DIRECTORY)
   install(FILES ${HEADER} DESTINATION "${AT_INSTALL_INCLUDE_DIR}/${DIR}")
 endforeach()
+
+if(USE_ROCM)
+  install(FILES
+    "${ATEN_CONFIG_HEADER}"
+    DESTINATION "${AT_INSTALL_INCLUDE_DIR}/ATen")
+  install(FILES
+    "${ATEN_CUDA_CONFIG_HEADER}"
+    DESTINATION "${AT_INSTALL_INCLUDE_DIR}/ATen/cuda")
+  install(FILES
+    "${ATEN_HIP_CONFIG_HEADER}"
+    DESTINATION "${AT_INSTALL_INCLUDE_DIR}/ATen/hip")
+endif()
 
 # TODO: Install hip_generated_headers when we have it
 foreach(HEADER ${generated_headers} ${cuda_generated_headers})
@@ -1059,8 +916,6 @@ endforeach()
 
 install(FILES ${ops_h} ${ops_generated_headers}
   DESTINATION ${AT_INSTALL_INCLUDE_DIR}/ATen/ops)
-install(FILES ${CMAKE_BINARY_DIR}/aten/src/ATen/Declarations.yaml
-  DESTINATION ${AT_INSTALL_SHARE_DIR}/ATen)
 
 if(ATEN_NO_TEST)
   message("disable test because ATEN_NO_TEST is set")
@@ -1093,9 +948,9 @@ set(ATen_MPS_TEST_SRCS ${ATen_MPS_TEST_SRCS} PARENT_SCOPE)
 set(ATen_CPU_INCLUDE ${ATen_CPU_INCLUDE} PARENT_SCOPE)
 set(ATen_THIRD_PARTY_INCLUDE ${ATen_THIRD_PARTY_INCLUDE} PARENT_SCOPE)
 set(ATen_CUDA_INCLUDE ${ATen_CUDA_INCLUDE} PARENT_SCOPE)
+set(ATen_CUDA_SYSTEM_INCLUDE ${ATen_CUDA_SYSTEM_INCLUDE} PARENT_SCOPE)
 set(ATen_HIP_INCLUDE ${ATen_HIP_INCLUDE} PARENT_SCOPE)
 set(ATen_XPU_INCLUDE ${ATen_XPU_INCLUDE} PARENT_SCOPE)
-set(ATen_VULKAN_INCLUDE ${ATen_VULKAN_INCLUDE} PARENT_SCOPE)
 set(ATen_CPU_DEPENDENCY_LIBS ${ATen_CPU_DEPENDENCY_LIBS} PARENT_SCOPE)
 set(ATen_CUDA_DEPENDENCY_LIBS ${ATen_CUDA_DEPENDENCY_LIBS} PARENT_SCOPE)
 set(ATen_XPU_DEPENDENCY_LIBS ${ATen_XPU_DEPENDENCY_LIBS} PARENT_SCOPE)

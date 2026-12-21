@@ -7,7 +7,7 @@
 #include <ATen/native/cuda/BinaryInternal.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAMathCompat.h>
-#include <c10/util/TypeSafeSignMath.h>
+#include <torch/headeronly/util/TypeSafeSignMath.h>
 #include <ATen/native/cuda/JitLoops.cuh>
 #include <ATen/native/cuda/Loops.cuh>
 
@@ -19,7 +19,7 @@
 namespace at::native {
 
 constexpr char mul_name[] = "mul_kernel";
-void mul_kernel_cuda(TensorIteratorBase& iter) {
+static void mul_kernel_cuda(TensorIteratorBase& iter) {
   auto common_dtype = iter.common_dtype();
   if (common_dtype == kComplexHalf) {
     using scalar_t = c10::complex<at::Half>;

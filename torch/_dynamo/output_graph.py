@@ -30,7 +30,6 @@ import linecache
 import logging
 import operator
 import re
-import sys
 import time
 import traceback
 import types
@@ -49,9 +48,8 @@ from typing import (
     Optional,
     TYPE_CHECKING,
     TypedDict,
-    Union,
 )
-from typing_extensions import ParamSpec, TypeVar
+from typing import ParamSpec, TypeVar
 
 import sympy
 
@@ -1685,7 +1683,7 @@ class OutputGraph(OutputGraphCommon):
         return self.current_tracer.real_value_cache
 
     @property
-    def bound_symbols(self) -> dict[sympy.Symbol, Union[torch.fx.Proxy, "LazyProxy"]]:
+    def bound_symbols(self) -> dict[sympy.Symbol, torch.fx.Proxy | "LazyProxy"]:
         return self.current_tracer.bound_symbols
 
     # If you are here, and you're looking for create_graph_input,
@@ -1892,7 +1890,8 @@ class OutputGraph(OutputGraphCommon):
         self, attr_prefix: str, attr_value: object
     ) -> fx.Proxy:
         # Check if the module already exists, if it does, return the already
-        # added proxy. This is important for executorch tests.
+        # added proxy. This matters when the same delegate module is registered
+        # more than once.
         if isinstance(attr_value, torch.nn.Module):
             for name, mod in self.nn_modules.items():
                 if mod is attr_value:
@@ -2282,18 +2281,9 @@ class OutputGraph(OutputGraphCommon):
             if k in cell_and_freevars:
                 continue
             # Do not load variable if it is NULL.
-            if sys.version_info >= (3, 12):
-                # NOTE: do not use isinstance, since it realizes lazy VT's
-                # Continuation function will load the NULL for v.
-                if type.__instancecheck__(NullVariable, v):
-                    meta.locals_null_keys.append(k)
-                    continue
-            else:
-                # A variable should never be NULL in < 3.12
-                if type.__instancecheck__(NullVariable, v):
-                    raise AssertionError(
-                        "variable should never be NULL in Python < 3.12"
-                    )
+            if type.__instancecheck__(NullVariable, v):
+                meta.locals_null_keys.append(k)
+                continue
             meta.locals_names[k] = len(meta.locals_names)
             if isinstance(v, ContextWrappingVariable):
                 target_values = (
@@ -3789,6 +3779,8 @@ class OutputGraph(OutputGraphCommon):
                     arg = node.meta["grapharg"]
                     if isinstance(arg, BackwardStateGraphArg):
                         continue
+                    if is_custom_class(type(arg.example)):
+                        continue
                     if isinstance(node.meta["grapharg"].example, torch.ScriptObject):
                         real_script_obj = node.meta["grapharg"].example
                         fake_script_obj = node.meta["grapharg"].example_strong_ref
@@ -3805,8 +3797,6 @@ class OutputGraph(OutputGraphCommon):
                                     lambda t: update_used_symbols(used_symbols, t),
                                     fake_attr_val,
                                 )
-                        continue
-                    if is_custom_class(type(node.meta["grapharg"].example)):
                         continue
                     fake = (
                         arg.fake_tensor if arg.fake_tensor is not None else arg.example
@@ -4498,7 +4488,7 @@ class SubgraphTracer(fx.Tracer):
                     1
                 ]
                 if current_nn_module.__module__.startswith(
-                    ("torch.nn.modules", "torch.ao.")
+                    ("torch.nn.modules",)
                 ) and not current_nn_module.__module__.startswith(
                     "torch.nn.modules.container"
                 ):
@@ -4582,7 +4572,7 @@ class SubgraphTracer(fx.Tracer):
                     # Traceback formats multiline source spans starting in Python 3.13.
                     last_source_line = (
                         end_lineno
-                        if sys.version_info >= (3, 13) and end_lineno is not None
+                        if end_lineno is not None
                         else start_lineno
                     )
                     source_lines = tuple(

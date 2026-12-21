@@ -2,7 +2,6 @@
 #include <ATen/core/Tensor.h>
 #include <ATen/Dispatch.h>
 #include <ATen/Parallel.h>
-#include <ATen/TensorIndexing.h>
 #include <ATen/TensorMeta.h>
 #include <ATen/TensorOperators.h>
 #include <ATen/TensorUtils.h>
@@ -11,10 +10,6 @@
 #include <c10/util/SmallBuffer.h>
 #include <ATen/TensorSubclassLikeUtils.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/cross_entropy_loss_native.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/log_softmax.h>
@@ -26,11 +21,11 @@
 #include <ATen/ops/nll_loss_native.h>
 #include <ATen/ops/nll_loss_nd.h>
 #include <ATen/ops/nll_loss_nd_native.h>
-#endif
 
 #include <c10/core/TensorOptions.h>
 #include <c10/util/irange.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace at::meta {
@@ -526,7 +521,7 @@ static Tensor cross_entropy_loss_prob_target(
     Tensor weight_ = weight;
     if (input.dim() > 1) {
         auto weight_broadcast_shape = SmallBuffer<int64_t, 5>(input.dim());
-        std::fill(weight_broadcast_shape.begin(), weight_broadcast_shape.end(), 1);
+        std::ranges::fill(weight_broadcast_shape, 1);
         weight_broadcast_shape[1] = weight.size(0);
         weight_ = weight.view(weight_broadcast_shape);
     }
@@ -580,7 +575,7 @@ static Tensor cross_entropy_loss_label_smoothing(
     if (weight.defined()) {
       // Expand weight to the correct number of dims for broadcasting with input / target
       auto weight_broadcast_shape = SmallBuffer<int64_t, 5>(input.dim());
-      std::fill(weight_broadcast_shape.begin(), weight_broadcast_shape.end(), 1);
+      std::ranges::fill(weight_broadcast_shape, 1);
       weight_broadcast_shape[class_dim] = weight.size(0);
       Tensor weight_ = weight.view(weight_broadcast_shape);
 

@@ -2,7 +2,7 @@
 
 #include <c10/core/ScalarType.h>
 #include <c10/macros/Macros.h>
-#include <c10/util/Load.h>
+#include <torch/headeronly/util/Load.h>
 #include <c10/util/TypeCast.h>
 #include <torch/headeronly/core/Dispatch_v2.h>
 
@@ -70,7 +70,6 @@ template <typename dest_t>
 C10_HOST_DEVICE inline dest_t fetch_and_cast(
     const ScalarType src_type,
     const void* ptr) {
-  C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-enum")
   switch (src_type) {
     AT_FORALL_SCALAR_TYPES_V2(
         AT_WRAP(FETCH_AND_CAST_CASE),
@@ -81,7 +80,6 @@ C10_HOST_DEVICE inline dest_t fetch_and_cast(
     default:
       ERROR_UNSUPPORTED_CAST
   }
-  C10_DIAGNOSTIC_POP()
   return dest_t(0); // just to avoid compiler warning
 }
 
@@ -96,7 +94,6 @@ C10_HOST_DEVICE inline void cast_and_store(
     const ScalarType dest_type,
     void* ptr,
     src_t value) {
-  C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-enum")
   switch (dest_type) {
     AT_FORALL_SCALAR_TYPES_V2(
         AT_WRAP(CAST_AND_STORE_CASE),
@@ -106,29 +103,11 @@ C10_HOST_DEVICE inline void cast_and_store(
         kUInt64)
     default:;
   }
-  C10_DIAGNOSTIC_POP()
   ERROR_UNSUPPORTED_CAST
 }
 
-#define DEFINE_UNCASTABLE(T, scalartype_)                     \
-  template <>                                                 \
-  C10_HOST_DEVICE inline T fetch_and_cast<T>(                 \
-      const ScalarType src_type, const void* ptr) {           \
-    CUDA_KERNEL_ASSERT(ScalarType::scalartype_ == src_type);  \
-    return c10::load<T>(ptr);                                 \
-  }                                                           \
-  template <>                                                 \
-  C10_HOST_DEVICE inline void cast_and_store<T>(              \
-      const ScalarType dest_type, void* ptr, T value) {       \
-    CUDA_KERNEL_ASSERT(ScalarType::scalartype_ == dest_type); \
-    *(T*)ptr = value;                                         \
-  }
-
-AT_FORALL_QINT_TYPES(DEFINE_UNCASTABLE)
-
 #undef FETCH_AND_CAST_CASE
 #undef CAST_AND_STORE_CASE
-#undef DEFINE_UNCASTABLE
 #undef ERROR_UNSUPPORTED_CAST
 
 } // namespace c10

@@ -6,9 +6,11 @@
 #include <cstring>
 #include <fstream>
 #include <istream>
+#include <memory>
 #include <ostream>
 #include <sstream>
-#include <thread>
+#include <string>
+#include <vector>
 
 #include <c10/core/Allocator.h>
 #include <c10/core/CPUAllocator.h>
@@ -17,7 +19,6 @@
 #include <c10/util/hash.h>
 #include <c10/util/string_view.h>
 
-#include "caffe2/core/common.h"
 #include "caffe2/serialize/file_adapter.h"
 #include "caffe2/serialize/inline_container.h"
 #include "caffe2/serialize/istream_adapter.h"
@@ -26,9 +27,6 @@
 #include "caffe2/serialize/versions.h"
 #include "miniz.h"
 
-#ifdef _WIN32
-#include <Windows.h>
-#endif // _WIN32
 
 namespace caffe2 {
 namespace serialize {
@@ -98,13 +96,6 @@ static std::string parentdir(const std::string& name) {
     end = name.find_last_of('\\');
   }
 
-#ifdef WIN32
-  if (end != std::string::npos && end > 1 && name[end - 1] == ':') {
-    // This is a Windows root directory, so include the slash in
-    // the parent directory
-    end++;
-  }
-#endif
 
   if (end == std::string::npos) {
     return "";
@@ -387,105 +378,6 @@ std::tuple<at::DataPtr, size_t> PyTorchStreamReader::getRecord(
   return std::make_tuple(std::move(retval), stat.m_uncomp_size);
 }
 
-size_t PyTorchStreamReader::getRecordMultiReaders(
-    const std::string& name,
-    std::vector<std::shared_ptr<ReadAdapterInterface>>& additionalReaders,
-    void* dst,
-    size_t n) {
-  size_t nthread = additionalReaders.size() + 1;
-  size_t recordOff = getRecordOffset(name);
-  std::vector<std::thread> loaderThreads;
-  size_t perThreadSize = (n + nthread - 1) / nthread;
-  std::vector<size_t> readSizes(nthread, 0);
-  std::lock_guard<std::mutex> guard(reader_lock_);
-  for (size_t i = 0; i < nthread; i++) {
-    loaderThreads.emplace_back([this,
-                                name,
-                                i,
-                                n,
-                                recordOff,
-                                perThreadSize,
-                                dst,
-                                &additionalReaders,
-                                &readSizes] {
-      size_t startPos = i * perThreadSize;
-      size_t endPos = std::min((i + 1) * perThreadSize, n);
-      if (startPos < endPos) {
-        size_t threadReadSize = endPos - startPos;
-        size_t size = 0;
-        if (i == 0) {
-          size =
-              read(recordOff + startPos, (char*)dst + startPos, threadReadSize);
-        } else {
-          auto reader = additionalReaders[i - 1];
-          size = reader->read(
-              recordOff + startPos, (char*)dst + startPos, threadReadSize);
-        }
-        readSizes[i] = size;
-        LOG(INFO) << "Thread " << i << " read [" << startPos << '-' << endPos
-                  << "] " << "from " << name << " of size " << n;
-        TORCH_CHECK(
-            threadReadSize == size,
-            "record size ",
-            threadReadSize,
-            " mismatch with read size ",
-            size);
-      }
-    });
-  }
-
-  for (auto& thread : loaderThreads) {
-    thread.join();
-  }
-  loaderThreads.clear();
-
-  size_t total_read_n = 0;
-  for (auto& r : readSizes) {
-    total_read_n += r;
-  }
-
-  TORCH_CHECK(
-      n == total_read_n,
-      "Multi reader total read size ",
-      total_read_n,
-      " mismatch with dst size ",
-      n);
-
-  return total_read_n;
-}
-
-// read record with multi clients
-std::tuple<at::DataPtr, size_t> PyTorchStreamReader::getRecord(
-    const std::string& name,
-    std::vector<std::shared_ptr<ReadAdapterInterface>>& additionalReaders,
-    std::optional<at::Allocator*> allocator) {
-  if (additionalReaders.empty()) {
-    // No additional readers or record too small, use single threaded version
-    return getRecord(name, allocator);
-  }
-
-  if ((!load_debug_symbol_) && name.ends_with(kDebugPklSuffix)) {
-    at::DataPtr retval;
-    return std::make_tuple(std::move(retval), 0);
-  }
-  size_t key = getRecordID(name);
-  mz_zip_archive_file_stat stat;
-  mz_zip_reader_file_stat(ar_.get(), key, &stat);
-  auto n = stat.m_uncomp_size;
-  valid("retrieving file meta-data for ", name.c_str());
-  if (n < additional_reader_size_threshold_) {
-    // Reader size too small, use single threaded version
-    return getRecord(name);
-  }
-
-  at::Allocator* allocatorPtr =
-      allocator.has_value() ? allocator.value() : c10::GetCPUAllocator();
-  at::DataPtr retval = allocatorPtr->allocate(stat.m_uncomp_size);
-  void* dst = retval.get();
-  PyTorchStreamReader::getRecordMultiReaders(name, additionalReaders, dst, n);
-  return std::make_tuple(std::move(retval), stat.m_uncomp_size);
-}
-
 // inplace memory writing
 size_t
 PyTorchStreamReader::getRecord(const std::string& name, void* dst, size_t n) {
@@ -506,42 +398,6 @@ PyTorchStreamReader::getRecord(const std::string& name, void* dst, size_t n) {
   mz_zip_reader_extract_to_mem(ar_.get(), key, dst, stat.m_uncomp_size, 0);
   valid("reading file ", name.c_str());
 
-  return stat.m_uncomp_size;
-}
-
-// inplace memory writing, in-tensor multi-threads, can be used for large
-// tensor.
-size_t PyTorchStreamReader::getRecord(
-    const std::string& name,
-    void* dst,
-    size_t n,
-    std::vector<std::shared_ptr<ReadAdapterInterface>>& additionalReaders) {
-  if (additionalReaders.empty()) {
-    // No additional readers, use single threaded version
-    return getRecord(name, dst, n);
-  }
-
-  if ((!load_debug_symbol_) &&
-      std::string_view(name).ends_with(kDebugPklSuffix)) {
-    return 0;
-  }
-  size_t key = getRecordID(name);
-  mz_zip_archive_file_stat stat;
-  mz_zip_reader_file_stat(ar_.get(), key, &stat);
-  TORCH_CHECK(
-      n == stat.m_uncomp_size,
-      "record size ",
-      stat.m_uncomp_size,
-      " mismatch with dst size ",
-      n);
-  valid("retrieving file meta-data for ", name.c_str());
-
-  if (n < additional_reader_size_threshold_) {
-    // Reader size too small, use single threaded version
-    return getRecord(name, dst, n);
-  }
-
-  PyTorchStreamReader::getRecordMultiReaders(name, additionalReaders, dst, n);
   return stat.m_uncomp_size;
 }
 
@@ -636,8 +492,10 @@ size_t PyTorchStreamReader::getRecordOffset(const std::string& name) {
 }
 
 size_t PyTorchStreamReader::getRecordSize(const std::string& name) {
+  std::lock_guard<std::mutex> guard(reader_lock_);
   mz_zip_archive_file_stat stat;
   mz_zip_reader_file_stat(ar_.get(), getRecordID(name), &stat);
+  valid("retrieving file meta-data for ", name.c_str());
   return stat.m_uncomp_size;
 }
 
@@ -717,7 +575,7 @@ PyTorchStreamWriter::PyTorchStreamWriter(
   setup(archive_name_);
 }
 
-void PyTorchStreamWriter::setup(const string& file_name) {
+void PyTorchStreamWriter::setup(const std::string& file_name) {
   ar_ = std::make_unique<mz_zip_archive>();
   memset(ar_.get(), 0, sizeof(mz_zip_archive));
   archive_name_plus_slash_ = archive_name_ + "/"; // for writeRecord().
@@ -745,13 +603,7 @@ void PyTorchStreamWriter::setup(const string& file_name) {
           std::ofstream::out | std::ofstream::trunc | std::ofstream::binary
         );
     } catch (const std::ios_base::failure&) {
-#ifdef _WIN32
-      // Windows have verbose error code, we prefer to use it than std errno.
-      uint32_t error_code = GetLastError();
-      CAFFE_THROW("open file failed with error code: ", error_code);
-#else // !_WIN32
       CAFFE_THROW("open file failed with strerror: ", strerror(errno));
-#endif // _WIN32
     }
 
     writer_func_ = [this](const void* buf, size_t nbytes) -> size_t {

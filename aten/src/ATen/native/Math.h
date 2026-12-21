@@ -1,11 +1,12 @@
 #pragma once
 
+#include <c10/util/complex.h>
 #include <ATen/AccumulateType.h>
 #include <ATen/NumericUtils.h>
 #include <c10/macros/Macros.h>
-#include <c10/util/BFloat16.h>
+#include <torch/headeronly/util/BFloat16.h>
 #include <c10/util/Half.h>
-#include <c10/util/MathConstants.h>
+#include <torch/headeronly/util/MathConstants.h>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -50,7 +51,7 @@ using torch::headeronly::calc_polygamma;
 
 template <typename T>
 inline T abs_impl(T v) {
-  return std::abs(v);
+  return c10::math::abs(v);
 }
 
 template <>

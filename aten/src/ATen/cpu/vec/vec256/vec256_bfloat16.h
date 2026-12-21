@@ -10,7 +10,7 @@ namespace at::vec {
 // See Note [CPU_CAPABILITY namespace]
 inline namespace CPU_CAPABILITY {
 
-#if defined(CPU_CAPABILITY_AVX2)
+#if defined(__AVX2__)
 
 template <>
 struct is_vec_specialized_for<BFloat16> : std::bool_constant<true> {};
@@ -252,29 +252,51 @@ Vectorized<BFloat16> inline fmadd(
     const Vectorized<BFloat16>& a,
     const Vectorized<BFloat16>& b,
     const Vectorized<BFloat16>& c) {
-  __m256 a_lo, a_hi;
-  __m256 b_lo, b_hi;
-  __m256 c_lo, c_hi;
-  cvtbf16_fp32(__m256i(a), a_lo, a_hi);
-  cvtbf16_fp32(__m256i(b), b_lo, b_hi);
-  cvtbf16_fp32(__m256i(c), c_lo, c_hi);
-  auto o1 = _mm256_fmadd_ps(a_lo, b_lo, c_lo);
-  auto o2 = _mm256_fmadd_ps(a_hi, b_hi, c_hi);
-  return cvtfp32_bf16(o1, o2);
+  return ternary_op_as_fp32(a, b, c, [](__m256 x, __m256 y, __m256 z) {
+    return _mm256_fmadd_ps(x, y, z);
+  });
+}
+
+template <>
+Vectorized<BFloat16> inline fnmadd(
+    const Vectorized<BFloat16>& a,
+    const Vectorized<BFloat16>& b,
+    const Vectorized<BFloat16>& c) {
+  return ternary_op_as_fp32(a, b, c, [](__m256 x, __m256 y, __m256 z) {
+    return _mm256_fnmadd_ps(x, y, z);
+  });
+}
+
+template <>
+Vectorized<BFloat16> inline fmsub(
+    const Vectorized<BFloat16>& a,
+    const Vectorized<BFloat16>& b,
+    const Vectorized<BFloat16>& c) {
+  return ternary_op_as_fp32(a, b, c, [](__m256 x, __m256 y, __m256 z) {
+    return _mm256_fmsub_ps(x, y, z);
+  });
+}
+
+template <>
+Vectorized<BFloat16> inline fnmsub(
+    const Vectorized<BFloat16>& a,
+    const Vectorized<BFloat16>& b,
+    const Vectorized<BFloat16>& c) {
+  return ternary_op_as_fp32(a, b, c, [](__m256 x, __m256 y, __m256 z) {
+    return _mm256_fnmsub_ps(x, y, z);
+  });
 }
 
 CONVERT_VECTORIZED_INIT(BFloat16, bfloat16)
 LOAD_FP32_VECTORIZED_INIT(BFloat16, bf16)
 
-#else // defined(CPU_CAPABILITY_AVX2)
+#else // defined(__AVX2__)
 
-#if !(                                                                      \
-    defined(__aarch64__) && !defined(C10_MOBILE) && !defined(__CUDACC__) && \
-    !defined(CPU_CAPABILITY_SVE256))
+#if !(defined(__aarch64__) && !defined(__CUDACC__))
 CONVERT_NON_VECTORIZED_INIT(BFloat16, bfloat16)
 #endif
 
 LOAD_FP32_NON_VECTORIZED_INIT(BFloat16, bf16)
-#endif // defined(CPU_CAPABILITY_AVX2)
+#endif // defined(__AVX2__)
 } // namespace CPU_CAPABILITY
 } // namespace at::vec

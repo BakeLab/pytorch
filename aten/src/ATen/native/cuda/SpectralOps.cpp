@@ -1,7 +1,4 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <ATen/Dispatch.h>
 #include <ATen/ScalarOps.h>
 #include <ATen/TensorIterator.h>
 #include <ATen/detail/CUDAHooksInterface.h>
@@ -12,10 +9,6 @@
 #include <ATen/cuda/nvrtc_stub/ATenNVRTC.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_fft_c2c_native.h>
 #include <ATen/ops/_fft_c2r_native.h>
 #include <ATen/ops/_fft_r2c_native.h>
@@ -23,12 +16,13 @@
 #include <ATen/ops/mul.h>
 #include <ATen/ops/view_as_complex.h>
 #include <ATen/ops/view_as_real.h>
-#endif
 
 #include <cufft.h>
 #include <cufftXt.h>
 
 #include <cmath>
+#include <algorithm>
+#include <numeric>
 
 
 namespace at::native {
@@ -148,7 +142,7 @@ constexpr int64_t cufft_max_ndim = 3;
 
 // "Large" here means a prime factor not special-cased by cuFFT
 // Ref: https://docs.nvidia.com/cuda/cufft/index.html#accuracy-and-performance
-bool has_large_prime_factor(int64_t n) {
+[[maybe_unused]] bool has_large_prime_factor(int64_t n) {
   constexpr int64_t first_large_prime = 11;
   const std::initializer_list<int64_t> prime_radices{2, 3, 5, 7};
   for (auto prime : prime_radices) {
@@ -180,18 +174,18 @@ const Tensor& _exec_fft(Tensor& out, const Tensor& self, IntArrayRef out_sizes,
   // Permute dimensions so batch dimensions come first, and in stride order
   // This maximizes data locality when collapsing to a single batch dimension
   DimVector dim_permute(ndim);
-  std::iota(dim_permute.begin(), dim_permute.end(), int64_t{0});
+  std::ranges::iota(dim_permute, int64_t{0});
 
   c10::SmallVector<bool, kDimVectorStaticSize> is_transformed_dim(ndim);
   for (const auto& d : dim) {
     is_transformed_dim[d] = true;
   }
-  auto batch_end = std::partition(dim_permute.begin(), dim_permute.end(),
-                                  [&](int64_t d) {return !is_transformed_dim[d]; });
+  auto batch_end = std::ranges::partition(dim_permute,
+                                  [&](int64_t d) {return !is_transformed_dim[d]; }).begin();
   auto self_strides = self.strides();
   std::sort(dim_permute.begin(), batch_end,
             [&](int64_t a, int64_t b) { return self_strides[a] > self_strides[b]; });
-  std::copy(dim.cbegin(), dim.cend(), batch_end);
+  std::ranges::copy(dim, batch_end);
   auto input = self.permute(dim_permute);
 
   // Collapse batch dimensions into a single dimension
@@ -444,7 +438,7 @@ Tensor _fft_r2c_cufft(const Tensor& self, IntArrayRef dim, int64_t normalization
 
       // Resort dimensions every time as _exec_fft re-strides the output
       auto strides = working_tensor.strides();
-      std::sort(sorted_dims.begin(), sorted_dims.end(),
+      std::ranges::sort(sorted_dims,
                 [&](int64_t a, int64_t b) { return strides[a] > strides[b]; });
 
       const auto max_dims = std::min(static_cast<size_t>(cufft_max_ndim), sorted_dims.size());
@@ -544,7 +538,7 @@ Tensor _fft_c2c_cufft(const Tensor& self, IntArrayRef dim, int64_t normalization
   while (true) {
     // Sort dimensions every time as _exec_fft re-strides the output
     auto strides = working_tensor.strides();
-    std::sort(sorted_dims.begin(), sorted_dims.end(),
+    std::ranges::sort(sorted_dims,
               [&](int64_t a, int64_t b) { return strides[a] > strides[b]; });
 
     const auto max_dims = std::min(static_cast<size_t>(cufft_max_ndim), sorted_dims.size());

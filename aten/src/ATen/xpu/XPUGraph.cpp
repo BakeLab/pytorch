@@ -105,13 +105,16 @@ void XPUGraphImpl::capture_begin(
         return filter(XPUStream(XPUStream::UNCHECKED, stream));
       });
 
+  // Native recording is incompatible with dynamically adding the XCCL queue.
   auto sycl_property = sycl::property_list{};
+#if !defined(USE_C10D_XCCL)
   const auto device_architecture =
       at::xpu::getCurrentDeviceProperties()->architecture;
   if (!XPU_GRAPH_IS_PVC_ARCHITECTURE(device_architecture)) {
     sycl_property =
         sycl::property_list{property::graph::enable_native_recording{}};
   }
+#endif
 
   auto graph_impl = xpuGraph_t(capture_stream_.queue(), sycl_property);
   graph_ = std::make_unique<xpuGraph_t>(std::move(graph_impl));

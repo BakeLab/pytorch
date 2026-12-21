@@ -4,7 +4,7 @@
 #include <c10/macros/Macros.h>
 #include <c10/util/Exception.h>
 #include <c10/util/Half.h>
-#include <c10/util/Metaprogramming.h>
+#include <torch/headeronly/util/Metaprogramming.h>
 #include <c10/util/complex.h>
 #include <torch/headeronly/core/Dispatch.h>
 
@@ -68,30 +68,6 @@ TORCH_API void record_kernel_function_dtype(std::string name);
 
 #define AT_DISPATCH_CASE(enum_type, ...) \
   AT_PRIVATE_CASE_TYPE_USING_HINT(enum_type, scalar_t, __VA_ARGS__)
-
-#define AT_DISPATCH_CASE_QINT(enum_type, scalar_type, ...)                  \
-  case enum_type: {                                                         \
-    AT_PRIVATE_CHECK_SELECTIVE_BUILD(enum_type);                            \
-    using scalar_t = scalar_type;                                           \
-    using underlying_t [[maybe_unused]] = typename scalar_t::underlying;    \
-    [[maybe_unused]] const auto& SCALAR_TYPE = enum_type;                   \
-    [[maybe_unused]] const auto& UNDERLYING_TYPE = toUnderlying(enum_type); \
-    return __VA_ARGS__();                                                   \
-  }
-
-#define AT_QINT_SUB_BYTE_PRIVATE_CASE_TYPE(                                 \
-    enum_type, scalar_type, bitwidth, qmin, qmax, ...)                      \
-  case enum_type: {                                                         \
-    AT_PRIVATE_CHECK_SELECTIVE_BUILD(enum_type);                            \
-    using scalar_t = scalar_type;                                           \
-    using underlying_t [[maybe_unused]] = typename scalar_t::underlying;    \
-    [[maybe_unused]] const auto& SCALAR_TYPE = enum_type;                   \
-    [[maybe_unused]] const auto& UNDERLYING_TYPE = toUnderlying(enum_type); \
-    [[maybe_unused]] int bit_width = bitwidth;                              \
-    [[maybe_unused]] int64_t quant_min = qmin;                              \
-    [[maybe_unused]] int64_t quant_max = qmax;                              \
-    return __VA_ARGS__();                                                   \
-  }
 
 // The AT_DISPATCH_* family of macros provides the ability to
 // conveniently generate specializations of a kernel over all of the
@@ -258,15 +234,6 @@ TORCH_API void record_kernel_function_dtype(std::string name);
   AT_DISPATCH_CASE(SCALARTYPE3, __VA_ARGS__)                 \
   AT_DISPATCH_CASE(SCALARTYPE4, __VA_ARGS__)
 
-#define AT_DISPATCH_CASE_FLOATING_TYPES_AND5(                             \
-    SCALARTYPE1, SCALARTYPE2, SCALARTYPE3, SCALARTYPE4, SCALARTYPE5, ...) \
-  AT_DISPATCH_CASE_FLOATING_TYPES(__VA_ARGS__)                            \
-  AT_DISPATCH_CASE(SCALARTYPE1, __VA_ARGS__)                              \
-  AT_DISPATCH_CASE(SCALARTYPE2, __VA_ARGS__)                              \
-  AT_DISPATCH_CASE(SCALARTYPE3, __VA_ARGS__)                              \
-  AT_DISPATCH_CASE(SCALARTYPE4, __VA_ARGS__)                              \
-  AT_DISPATCH_CASE(SCALARTYPE5, __VA_ARGS__)
-
 #define AT_DISPATCH_FLOATING_TYPES_AND4(                                 \
     SCALARTYPE1, SCALARTYPE2, SCALARTYPE3, SCALARTYPE4, TYPE, NAME, ...) \
   AT_DISPATCH_SWITCH(                                                    \
@@ -274,26 +241,6 @@ TORCH_API void record_kernel_function_dtype(std::string name);
       NAME,                                                              \
       AT_DISPATCH_CASE_FLOATING_TYPES_AND4(                              \
           SCALARTYPE1, SCALARTYPE2, SCALARTYPE3, SCALARTYPE4, __VA_ARGS__))
-
-#define AT_DISPATCH_FLOATING_TYPES_AND5(    \
-    SCALARTYPE1,                            \
-    SCALARTYPE2,                            \
-    SCALARTYPE3,                            \
-    SCALARTYPE4,                            \
-    SCALARTYPE5,                            \
-    TYPE,                                   \
-    NAME,                                   \
-    ...)                                    \
-  AT_DISPATCH_SWITCH(                       \
-      TYPE,                                 \
-      NAME,                                 \
-      AT_DISPATCH_CASE_FLOATING_TYPES_AND5( \
-          SCALARTYPE1,                      \
-          SCALARTYPE2,                      \
-          SCALARTYPE3,                      \
-          SCALARTYPE4,                      \
-          SCALARTYPE5,                      \
-          __VA_ARGS__))
 
 #define AT_DISPATCH_CASE_COMPLEX_TYPES(...)                    \
   AT_DISPATCH_CASE(at::ScalarType::ComplexDouble, __VA_ARGS__) \
@@ -372,89 +319,6 @@ TORCH_API void record_kernel_function_dtype(std::string name);
       AT_DISPATCH_CASE_FLOATING_AND_COMPLEX_TYPES_AND3(     \
           SCALARTYPE1, SCALARTYPE2, SCALARTYPE3, __VA_ARGS__))
 
-#define AT_DISPATCH_CASE_FLOATING_AND_COMPLEX_TYPES_AND4(    \
-    SCALARTYPE1, SCALARTYPE2, SCALARTYPE3, SCALARTYPE4, ...) \
-  AT_DISPATCH_CASE_FLOATING_AND_COMPLEX_TYPES(__VA_ARGS__)   \
-  AT_DISPATCH_CASE(SCALARTYPE1, __VA_ARGS__)                 \
-  AT_DISPATCH_CASE(SCALARTYPE2, __VA_ARGS__)                 \
-  AT_DISPATCH_CASE(SCALARTYPE3, __VA_ARGS__)                 \
-  AT_DISPATCH_CASE(SCALARTYPE4, __VA_ARGS__)
-
-#define AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND4(                     \
-    SCALARTYPE1, SCALARTYPE2, SCALARTYPE3, SCALARTYPE4, TYPE, NAME, ...) \
-  AT_DISPATCH_SWITCH(                                                    \
-      TYPE,                                                              \
-      NAME,                                                              \
-      AT_DISPATCH_CASE_FLOATING_AND_COMPLEX_TYPES_AND4(                  \
-          SCALARTYPE1, SCALARTYPE2, SCALARTYPE3, SCALARTYPE4, __VA_ARGS__))
-
-#define AT_DISPATCH_CASE_FLOATING_AND_COMPLEX_TYPES_AND5(                 \
-    SCALARTYPE1, SCALARTYPE2, SCALARTYPE3, SCALARTYPE4, SCALARTYPE5, ...) \
-  AT_DISPATCH_CASE_FLOATING_AND_COMPLEX_TYPES(__VA_ARGS__)                \
-  AT_DISPATCH_CASE(SCALARTYPE1, __VA_ARGS__)                              \
-  AT_DISPATCH_CASE(SCALARTYPE2, __VA_ARGS__)                              \
-  AT_DISPATCH_CASE(SCALARTYPE3, __VA_ARGS__)                              \
-  AT_DISPATCH_CASE(SCALARTYPE4, __VA_ARGS__)                              \
-  AT_DISPATCH_CASE(SCALARTYPE5, __VA_ARGS__)
-
-#define AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND5(    \
-    SCALARTYPE1,                                        \
-    SCALARTYPE2,                                        \
-    SCALARTYPE3,                                        \
-    SCALARTYPE4,                                        \
-    SCALARTYPE5,                                        \
-    TYPE,                                               \
-    NAME,                                               \
-    ...)                                                \
-  AT_DISPATCH_SWITCH(                                   \
-      TYPE,                                             \
-      NAME,                                             \
-      AT_DISPATCH_CASE_FLOATING_AND_COMPLEX_TYPES_AND5( \
-          SCALARTYPE1,                                  \
-          SCALARTYPE2,                                  \
-          SCALARTYPE3,                                  \
-          SCALARTYPE4,                                  \
-          SCALARTYPE5,                                  \
-          __VA_ARGS__))
-
-#define AT_DISPATCH_CASE_FLOATING_AND_COMPLEX_TYPES_AND6(  \
-    SCALARTYPE1,                                           \
-    SCALARTYPE2,                                           \
-    SCALARTYPE3,                                           \
-    SCALARTYPE4,                                           \
-    SCALARTYPE5,                                           \
-    SCALARTYPE6,                                           \
-    ...)                                                   \
-  AT_DISPATCH_CASE_FLOATING_AND_COMPLEX_TYPES(__VA_ARGS__) \
-  AT_DISPATCH_CASE(SCALARTYPE1, __VA_ARGS__)               \
-  AT_DISPATCH_CASE(SCALARTYPE2, __VA_ARGS__)               \
-  AT_DISPATCH_CASE(SCALARTYPE3, __VA_ARGS__)               \
-  AT_DISPATCH_CASE(SCALARTYPE4, __VA_ARGS__)               \
-  AT_DISPATCH_CASE(SCALARTYPE5, __VA_ARGS__)               \
-  AT_DISPATCH_CASE(SCALARTYPE6, __VA_ARGS__)
-
-#define AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES_AND6(    \
-    SCALARTYPE1,                                        \
-    SCALARTYPE2,                                        \
-    SCALARTYPE3,                                        \
-    SCALARTYPE4,                                        \
-    SCALARTYPE5,                                        \
-    SCALARTYPE6,                                        \
-    TYPE,                                               \
-    NAME,                                               \
-    ...)                                                \
-  AT_DISPATCH_SWITCH(                                   \
-      TYPE,                                             \
-      NAME,                                             \
-      AT_DISPATCH_CASE_FLOATING_AND_COMPLEX_TYPES_AND6( \
-          SCALARTYPE1,                                  \
-          SCALARTYPE2,                                  \
-          SCALARTYPE3,                                  \
-          SCALARTYPE4,                                  \
-          SCALARTYPE5,                                  \
-          SCALARTYPE6,                                  \
-          __VA_ARGS__))
-
 #define AT_DISPATCH_CASE_INTEGRAL_TYPES(...)          \
   AT_DISPATCH_CASE(at::ScalarType::Byte, __VA_ARGS__) \
   AT_DISPATCH_CASE(at::ScalarType::Char, __VA_ARGS__) \
@@ -481,50 +345,6 @@ TORCH_API void record_kernel_function_dtype(std::string name);
 
 #define AT_DISPATCH_ALL_TYPES(TYPE, NAME, ...) \
   AT_DISPATCH_SWITCH(TYPE, NAME, AT_DISPATCH_CASE_ALL_TYPES(__VA_ARGS__))
-
-#define AT_DISPATCH_CASE_QINT_TYPES(...)                      \
-  AT_DISPATCH_CASE_QINT(at::kQInt8, at::qint8, __VA_ARGS__)   \
-  AT_DISPATCH_CASE_QINT(at::kQUInt8, at::quint8, __VA_ARGS__) \
-  AT_DISPATCH_CASE_QINT(at::kQInt32, at::qint32, __VA_ARGS__)
-
-#define AT_DISPATCH_QINT_TYPES(TYPE, NAME, ...) \
-  AT_DISPATCH_SWITCH(TYPE, NAME, AT_DISPATCH_CASE_QINT_TYPES(__VA_ARGS__))
-
-#define AT_DISPATCH_CASE_QINT_TYPES_AND(SCALARTYPE, ...) \
-  AT_DISPATCH_CASE_QINT_TYPES(__VA_ARGS__)               \
-  AT_DISPATCH_CASE(SCALARTYPE, __VA_ARGS__)
-
-#define AT_DISPATCH_QINT_TYPES_AND(SCALARTYPE, TYPE, NAME, ...) \
-  AT_DISPATCH_SWITCH(                                           \
-      TYPE, NAME, AT_DISPATCH_CASE_QINT_TYPES_AND(SCALARTYPE, __VA_ARGS__))
-
-#define AT_DISPATCH_CASE_QINT_BYTE_TYPES(...)               \
-  AT_DISPATCH_CASE_QINT(at::kQInt8, at::qint8, __VA_ARGS__) \
-  AT_DISPATCH_CASE_QINT(at::kQUInt8, at::quint8, __VA_ARGS__)
-
-#define AT_DISPATCH_QINT_BYTE_TYPES(TYPE, NAME, ...) \
-  AT_DISPATCH_SWITCH(TYPE, NAME, AT_DISPATCH_CASE_QINT_BYTE_TYPES(__VA_ARGS__))
-
-#define AT_DISPATCH_CASE_QINT_AND_SUB_BYTE_TYPES(...)                     \
-  AT_QINT_SUB_BYTE_PRIVATE_CASE_TYPE(                                     \
-      at::kQInt8, at::qint8, CHAR_BIT, SCHAR_MIN, SCHAR_MAX, __VA_ARGS__) \
-  AT_QINT_SUB_BYTE_PRIVATE_CASE_TYPE(                                     \
-      at::kQUInt8, at::quint8, CHAR_BIT, 0, UCHAR_MAX, __VA_ARGS__)       \
-  AT_QINT_SUB_BYTE_PRIVATE_CASE_TYPE(                                     \
-      at::kQInt32,                                                        \
-      at::qint32,                                                         \
-      CHAR_BIT * sizeof(int),                                             \
-      INT_MIN,                                                            \
-      INT_MAX,                                                            \
-      __VA_ARGS__)                                                        \
-  AT_QINT_SUB_BYTE_PRIVATE_CASE_TYPE(                                     \
-      at::kQUInt4x2, at::quint4x2, 4, 0, 15, __VA_ARGS__)                 \
-  AT_QINT_SUB_BYTE_PRIVATE_CASE_TYPE(                                     \
-      at::kQUInt2x4, at::quint2x4, 2, 0, 3, __VA_ARGS__)
-
-#define AT_DISPATCH_QINT_AND_SUB_BYTE_TYPES(TYPE, NAME, ...) \
-  AT_DISPATCH_SWITCH(                                        \
-      TYPE, NAME, AT_DISPATCH_CASE_QINT_AND_SUB_BYTE_TYPES(__VA_ARGS__))
 
 #define AT_DISPATCH_CASE_ALL_TYPES_AND_COMPLEX(...) \
   AT_DISPATCH_CASE_ALL_TYPES(__VA_ARGS__)           \
@@ -730,52 +550,6 @@ TORCH_API void record_kernel_function_dtype(std::string name);
           SCALARTYPE5,                             \
           SCALARTYPE6,                             \
           SCALARTYPE7,                             \
-          __VA_ARGS__))
-
-#define AT_DISPATCH_CASE_ALL_TYPES_AND_COMPLEX_AND8(  \
-    SCALARTYPE1,                                      \
-    SCALARTYPE2,                                      \
-    SCALARTYPE3,                                      \
-    SCALARTYPE4,                                      \
-    SCALARTYPE5,                                      \
-    SCALARTYPE6,                                      \
-    SCALARTYPE7,                                      \
-    SCALARTYPE8,                                      \
-    ...)                                              \
-  AT_DISPATCH_CASE_ALL_TYPES_AND_COMPLEX(__VA_ARGS__) \
-  AT_DISPATCH_CASE(SCALARTYPE1, __VA_ARGS__)          \
-  AT_DISPATCH_CASE(SCALARTYPE2, __VA_ARGS__)          \
-  AT_DISPATCH_CASE(SCALARTYPE3, __VA_ARGS__)          \
-  AT_DISPATCH_CASE(SCALARTYPE4, __VA_ARGS__)          \
-  AT_DISPATCH_CASE(SCALARTYPE5, __VA_ARGS__)          \
-  AT_DISPATCH_CASE(SCALARTYPE6, __VA_ARGS__)          \
-  AT_DISPATCH_CASE(SCALARTYPE7, __VA_ARGS__)          \
-  AT_DISPATCH_CASE(SCALARTYPE8, __VA_ARGS__)
-
-#define AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND8(    \
-    SCALARTYPE1,                                   \
-    SCALARTYPE2,                                   \
-    SCALARTYPE3,                                   \
-    SCALARTYPE4,                                   \
-    SCALARTYPE5,                                   \
-    SCALARTYPE6,                                   \
-    SCALARTYPE7,                                   \
-    SCALARTYPE8,                                   \
-    TYPE,                                          \
-    NAME,                                          \
-    ...)                                           \
-  AT_DISPATCH_SWITCH(                              \
-      TYPE,                                        \
-      NAME,                                        \
-      AT_DISPATCH_CASE_ALL_TYPES_AND_COMPLEX_AND8( \
-          SCALARTYPE1,                             \
-          SCALARTYPE2,                             \
-          SCALARTYPE3,                             \
-          SCALARTYPE4,                             \
-          SCALARTYPE5,                             \
-          SCALARTYPE6,                             \
-          SCALARTYPE7,                             \
-          SCALARTYPE8,                             \
           __VA_ARGS__))
 
 #define AT_DISPATCH_CASE_BIT_TYPES(...)                  \

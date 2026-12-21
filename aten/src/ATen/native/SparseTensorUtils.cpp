@@ -1,17 +1,13 @@
 #include <ATen/native/SparseTensorUtils.h>
 
 #include <ATen/ATen.h>
-#include <ATen/SparseTensorImpl.h>
 #include <ATen/native/sparse/SparseStubs.h>
-#include <ATen/Parallel.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/_sparse_coo_tensor_with_dims_and_tensors.h>
 #include <ATen/ops/zeros.h>
-#endif
+
+#include <algorithm>
 
 namespace at::native {
 
@@ -124,7 +120,7 @@ Tensor zeros_like_with_indices(const Tensor& t) {
 }
 
 Tensor full_coo_indices(IntArrayRef sizes, TensorOptions options) {
-  const auto max_size = *std::max_element(sizes.begin(), sizes.end());
+  const auto max_size = *std::ranges::max_element(sizes);
   const auto max_size_arange = at::arange(max_size, options);
   std::vector<Tensor> stack;
   stack.reserve(sizes.size());

@@ -30,9 +30,8 @@ from collections.abc import Set as AbstractSet
 from copy import copy
 from ctypes import c_void_p, CDLL, cdll
 from datetime import timedelta
-from functools import lru_cache, partial
+from functools import lru_cache
 from pathlib import Path
-from tempfile import _TemporaryFileWrapper
 from time import time, time_ns
 from types import (
     BuiltinFunctionType,
@@ -48,11 +47,12 @@ from typing import (
     Literal,
     NoReturn,
     NotRequired,
+    override,
     Self,
     TYPE_CHECKING,
+    TypedDict,
     TypeVar,
 )
-from typing_extensions import override, TypedDict
 
 import torch
 import torch._library.opaque_object as opaque_object
@@ -85,16 +85,13 @@ from torch._inductor.codegen.rocm.compile_command import (
 from torch._inductor.compile_worker.utils import in_toplevel_process
 from torch._inductor.cpp_builder import (
     _LINKER_SCRIPT,
-    _set_gpu_runtime_env,
     _TORCH_PATH,
     batch_convert_cubins_to_obj,
     convert_cubin_to_obj,
     CppBuilder,
-    CppOptions,
     CppTorchDeviceOptions,
     get_compiler_version_info,
     get_cpp_compiler,
-    get_ld_and_objcopy,
     get_name_and_dir_from_output_file_path,
     normalize_path_separator,
     run_asm_build_object,
@@ -120,7 +117,6 @@ from torch._inductor.utils import (
     fp32_matmul_precision_key,
     get_cpp_wrapper_header_device,
     is_linux,
-    is_windows,
     parallel_num_threads,
     XPU_KERNEL_FORMAT,
 )
@@ -217,12 +213,10 @@ if TYPE_CHECKING:
     from .ir import ChoiceCaller
     from .output_code import CompiledFxGraphConstants, OutputCode
     from .remote_cache import JsonDataTy, RemoteCache
-    from .runtime.hints import HalideInputSpec, HalideMeta
     from .runtime.triton_heuristics import CachingAutotuner
     from .utils import InputType
 
 
-_IS_WINDOWS = sys.platform == "win32"
 LOCK_TIMEOUT = config.file_lock_timeout
 
 output_code_log = torch._logging.getArtifactLogger(__name__, "output_code")
@@ -564,43 +558,6 @@ def get_hash(content: str | bytes, extra: str = "", hash_type: str = "code") -> 
     raise AssertionError(f"Unknown hash type {hash_type}")
 
 
-class WritableTempFile:
-    """
-    Avoid "Permission denied error" on Windows:
-      with tempfile.NamedTemporaryFile("w", suffix=".gv") as temp_file:
-        # Not writable on Windows:
-        # https://docs.python.org/3/library/tempfile.html#tempfile.NamedTemporaryFile
-
-    Example:
-        with WritableTempFile("w", suffix=".gv") as temp_file:
-            tree.to_dotfile(temp_file.name)
-    """
-
-    def __init__(
-        self, mode: str = "w", *, encoding: Any = None, suffix: Any = None
-    ) -> None:
-        self.mode = mode
-        self.encoding = encoding
-        self.suffix = suffix
-
-    def __enter__(self) -> _TemporaryFileWrapper[Any]:
-        self.temp_file = tempfile.NamedTemporaryFile(
-            self.mode, encoding=self.encoding, suffix=self.suffix, delete=False
-        )
-        return self.temp_file
-
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        self.temp_file.close()
-        try:
-            os.unlink(self.temp_file.name)
-        except OSError as e:
-            if _IS_WINDOWS:
-                # On Windows, some case temp file is opened and fail to unlink. Need to ignore it.
-                pass
-            else:
-                raise e
-
-
 def write(
     content: str | bytes,
     extension: str,
@@ -644,17 +601,7 @@ def write_atomic(
     write_mode = "w" if isinstance(content, str) else "wb"
     with tmp_path.open(write_mode, encoding="utf-8" if encode_utf_8 else None) as f:
         f.write(content)
-    try:
-        tmp_path.rename(target=path)
-    except FileExistsError:
-        if not _IS_WINDOWS:
-            raise
-        # On Windows file exist is expected: https://docs.python.org/3/library/pathlib.html#pathlib.Path.rename
-        # Below two lines code is equal to `tmp_path.rename(path)` on non-Windows OS.
-        # 1. Copy tmp_file to Target(Dst) file.
-        shutil.copy2(src=tmp_path, dst=path)
-        # 2. Delete tmp_file.
-        os.remove(tmp_path)
+    tmp_path.rename(target=path)
 
 
 @dataclasses.dataclass
@@ -1004,7 +951,7 @@ class FxGraphCachePickler(pickle.Pickler):
         serialized_data = self.dumps(obj)
         return FX_GRAPH_CACHE_KEY_STRATEGY.key(serialized_data)
 
-    def debug_lines(self, inp: FxGraphHashDetails) -> list[str]:
+    def debug_lines(self, inp: "FxGraphHashDetails") -> list[str]:
         """
         Get a printable string describing in more detail all the attributes
         comprising an object. Useful for debugging when one graph hashes
@@ -1063,33 +1010,28 @@ def torch_key() -> bytes:
     Compute a key that contains relevant information about torch source files
     """
     with dynamo_timed("inductor_codecache_torch_key", log_pt2_compile_event=False):
-        if not config.is_fbcode():
 
-            def get_code_hash(root: str) -> bytes:
-                # This function isn't meant to be used outside of torch_key, just a
-                # helper for clarity. Instead, use torch_key() directly when you need
-                # a hash representing the state of the source code.
-                extra_files = (
-                    "codegen/aoti_runtime/interface.cpp",
-                    "codegen/aoti_runtime/streams.h",
-                    "script.ld",
-                )
-                inductor_root = os.path.dirname(__file__)
-                extra_files = [os.path.join(inductor_root, x) for x in extra_files]
-                hasher = hashlib.sha256()
-                hasher.update(torch.__version__.encode("utf-8"))
-                build_code_hash([root], "", hasher)
-                for path in extra_files:
-                    if os.path.exists(path):
-                        with open(path, "rb") as f:
-                            hasher.update(f.read())
-                return hasher.digest()
+        def get_code_hash(root: str) -> bytes:
+            # This function isn't meant to be used outside of torch_key, just a
+            # helper for clarity. Instead, use torch_key() directly when you need
+            # a hash representing the state of the source code.
+            extra_files = (
+                "codegen/aoti_runtime/interface.cpp",
+                "codegen/aoti_runtime/streams.h",
+                "script.ld",
+            )
+            inductor_root = os.path.dirname(__file__)
+            extra_files = [os.path.join(inductor_root, x) for x in extra_files]
+            hasher = hashlib.sha256()
+            hasher.update(torch.__version__.encode("utf-8"))
+            build_code_hash([root], "", hasher)
+            for path in extra_files:
+                if os.path.exists(path):
+                    with open(path, "rb") as f:
+                        hasher.update(f.read())
+            return hasher.digest()
 
-            return get_code_hash(_TORCH_PATH)
-
-        from libfb.py import parutil
-
-        return parutil.get_file_contents("torch/src_hash.txt").rstrip().encode("ascii")
+        return get_code_hash(_TORCH_PATH)
 
 
 def get_inductor_root() -> str:
@@ -1099,7 +1041,7 @@ def get_inductor_root() -> str:
 @dataclasses.dataclass
 class OrderedSetHolder:
     """
-    See FxGraphHashDetails. Holds a sorted list to support stable hashing
+    See "FxGraphHashDetails". Holds a sorted list to support stable hashing
     of set kwargs.
     """
 
@@ -1108,7 +1050,7 @@ class OrderedSetHolder:
 
 class BypassFxGraphCache(Exception):
     """
-    Exception to indicate that the FxGraphCache should be bypassed.
+    Exception to indicate that the "FxGraphCache" should be bypassed.
     """
 
 
@@ -1170,7 +1112,7 @@ class CacheabilityValidator:
                 # Fixing it would also bypass AOTAutogradCache (which calls
                 # _check_can_cache), so we'd need to decouple the two first.
                 if node.op == "getattr" and isinstance(
-                    getattr(self.gm, node.target), torch._C.ScriptObject
+                    getattr(self.gm, node.target), torch.ScriptObject
                 ):
                     self.bypass("Can't cache torchbind objects")
                 if include_constants and node.op == "get_attr":
@@ -1945,17 +1887,6 @@ def add_ephemeral_timeout_increase_for_distributed(time_saved_ns: int) -> int:
 
     increased_timeout_sec = int(time_saved_ns // 1e9)  # convert to seconds
 
-    if config.is_fbcode():
-        fudge_factor = torch._utils_internal.justknobs_getval_int(
-            "pytorch/remote_cache:ephemeral_timeout_fudge_factor_percentage"
-        )
-        log.info(
-            "Ephemeral NCCL timeout increase fudge factor %d and original increase value %d",
-            fudge_factor,
-            increased_timeout_sec,
-        )
-        increased_timeout_sec += int(increased_timeout_sec * fudge_factor / 100)
-
     log.info("Increasing NCCL timeout by %d", increased_timeout_sec)
     dist.distributed_c10d._add_ephemeral_timeout_for_all_pgs(
         timedelta(seconds=increased_timeout_sec)
@@ -1969,12 +1900,12 @@ class GuardedCache(Generic[T]):
     """
 
     @classmethod
-    def _get_tmp_dir_for_key(cls: type[GuardedCache[T]], _key: str) -> str:
+    def _get_tmp_dir_for_key(cls: type["GuardedCache"[T]], _key: str) -> str:
         raise NotImplementedError("Implement _get_tmp_dir_for_key on parent class")
 
     @classmethod
     def _record_result(
-        cls: type[GuardedCache[T]],
+        cls: type["GuardedCache"[T]],
         key: str,
         local_hit: bool,
         local_miss: bool,
@@ -1985,7 +1916,7 @@ class GuardedCache(Generic[T]):
 
     @classmethod
     def iterate_over_candidates(
-        cls: type[GuardedCache[T]],
+        cls: type["GuardedCache"[T]],
         local: bool,
         remote_cache: RemoteCache[JsonDataTy] | None,
         key: str,
@@ -2054,7 +1985,7 @@ class GuardedCache(Generic[T]):
 
     @classmethod
     def find_guarded_entry(
-        cls: type[GuardedCache[T]],
+        cls: type["GuardedCache"[T]],
         key: str,
         local: bool,
         remote_cache: RemoteCache[JsonDataTy] | None,
@@ -2126,7 +2057,7 @@ class GuardedCache(Generic[T]):
 
     @classmethod
     def _filter_backed_symints(
-        cls: type[GuardedCache[T]], inputs: Sequence[InputType]
+        cls: type["GuardedCache"[T]], inputs: Sequence[InputType]
     ) -> list[torch.SymInt]:
         """
         Get the backed SymInt objects from the input list. Note that we can never
@@ -2137,7 +2068,7 @@ class GuardedCache(Generic[T]):
         ]
 
     @classmethod
-    def _get_shape_env(cls: type[GuardedCache[T]]) -> ShapeEnv | None:
+    def _get_shape_env(cls: type["GuardedCache"[T]]) -> ShapeEnv | None:
         """
         Helper to get the shape env from the tracing context.
         """
@@ -2197,7 +2128,7 @@ class FxGraphCache(GuardedCache[CompiledFxGraph]):
         return os.path.join(cache_dir(), "fxgraph")
 
     @classmethod
-    def _get_tmp_dir_for_key(cls: type[FxGraphCache], key: str) -> str:
+    def _get_tmp_dir_for_key(cls: type["FxGraphCache"], key: str) -> str:
         """
         Return the disk location for a given cache key.
         """
@@ -2205,7 +2136,7 @@ class FxGraphCache(GuardedCache[CompiledFxGraph]):
 
     @classmethod
     def _record_result(
-        cls: type[FxGraphCache],
+        cls: type["FxGraphCache"],
         key: str,
         local_hit: bool,
         local_miss: bool,
@@ -2213,7 +2144,7 @@ class FxGraphCache(GuardedCache[CompiledFxGraph]):
         remote_miss: bool,
     ) -> None:
         """
-        Called by GuardedCache to record hit/miss statistics.
+        Called by "GuardedCache" to record hit/miss statistics.
         """
         if local_hit:
             cache_stats.hit("LocalFxGraphCache")
@@ -2572,8 +2503,6 @@ class FxGraphCache(GuardedCache[CompiledFxGraph]):
         cache_id = "fx-graph-v1"
         return create_cache(
             cache_id,
-            config.is_fbcode(),
-            "FbRemoteFxGraphCache",
             "RemoteFxGraphCache",
         )
 
@@ -2641,10 +2570,7 @@ class FxGraphCache(GuardedCache[CompiledFxGraph]):
 @functools.cache
 def split_aot_inductor_output_path(path: str) -> tuple[str, str]:
     def get_module_ext_type() -> str:
-        if _IS_WINDOWS:
-            return ".pyd"
-        else:
-            return ".so"
+        return ".so"
 
     """Returns the path where the AOT Inductor compiled kernels are stored."""
     if path.endswith(get_module_ext_type()):
@@ -2816,8 +2742,6 @@ class AotCodeCompiler:
         """
         generated_files: list[str | Weights] = additional_files  # type: ignore[assignment]
 
-        _set_gpu_runtime_env()  # cpp_extension consults the env
-
         picked_vec_isa = pick_vec_isa()
         vec_isa_cmd_gen = CppBuilder(
             name="o",
@@ -2834,11 +2758,6 @@ class AotCodeCompiler:
         # And then pass the command_line to below write function as extra parameter to
         # guarantee the source code hash contains ISA difference.
         cpp_command = repr(vec_isa_cmd_gen.get_command_line())
-
-        # Meta internal AOTInductor CPU
-        use_relative_path = (
-            config.is_fbcode() and device_type == "cpu" and graph.aot_mode
-        )
 
         (
             specified_output_path,
@@ -2904,17 +2823,7 @@ class AotCodeCompiler:
                 )
 
         # Log the AOTInductor wrapper and kernel code, if needed.
-        with WritableTempFile("w+") as t:
-            """
-            Avoid "Permission denied error" on Windows:
-            with tempfile.NamedTemporaryFile("w", suffix=".gv") as temp_file:
-                # Not writable on Windows:
-                # https://docs.python.org/3/library/tempfile.html#tempfile.NamedTemporaryFile
-
-            Example:
-                with WritableTempFile("w", suffix=".gv") as temp_file:
-                    tree.to_dotfile(temp_file.name)
-            """
+        with tempfile.NamedTemporaryFile("w+") as t:
             t.writelines((wrapper_code, "\n", kernel_code, "\n"))
             t.flush()
             V.debug.output_code(t.name, extension="cpp")
@@ -2988,10 +2897,6 @@ class AotCodeCompiler:
             elif platform == "darwin":
                 section_attr = "__DATA,__data"
                 symbol_prefix = "_"
-            elif platform == "win32":
-                symbol_prefix = ""
-                # ASM build is not supported on Windows, force use CPP build.
-                use_asm_build = False
             else:
                 raise RuntimeError(f"Unsupported platform: {platform}")
 
@@ -3027,7 +2932,7 @@ class AotCodeCompiler:
                 consts_asm += f"{symbol_prefix}_binary_constants_bin_end:\n"
                 return consts_asm, "weights.S"
 
-            # Use c++ to convert consts to object file can support more compilers, such as msvc and icx.
+            # Converting consts through c++ rather than assembly supports more compilers, such as icx.
             def format_consts_to_cpp(
                 consts: bytes | bytearray, align_bytes: int
             ) -> tuple[str, str]:
@@ -3062,43 +2967,15 @@ ATTRIBUTE_NO_SANITIZE_ADDRESS\t\n"""
                 This function handles zero-sized constants because the C++ standard prohibits zero-length arrays:
                 https://stackoverflow.com/questions/9722632/what-happens-if-i-define-a-0-size-array-in-c-c
 
-                On Windows (MSVC):
-                    The compiler reports error C2466 for zero-sized arrays:
-                    https://learn.microsoft.com/en-us/cpp/error-messages/compiler-errors-1/compiler-error-c2466
-                    Solution: Use assembly compilation to handle this case.
-
-                Why not use Win32 assembly for all paths?
-                    ml64 only supports alignment up to 16 bytes, which isn't optimal for performance.
-
-                Cross-platform implementation:
-                    Linux: Added '-pedantic' to disable zero-sized arrays in C++ compiler
-                    Windows: MSVC naturally rejects zero-sized arrays by default
+                '-pedantic' makes the C++ compiler reject them, so emit assembly for this case instead.
                 """
-                if _IS_WINDOWS:
-                    # Windows ml64 is max support align to 16, but it is no effect to zero size data.
-                    asm_code = """
-option casemap:none
-.data
-?_binary_constants_bin_start@@3PAEA:
-align 16
-?_binary_constants_bin_end@@3PAEA:
-align 16
-public ?_binary_constants_bin_start@@3PAEA
-public ?_binary_constants_bin_end@@3PAEA
-end
-"""
-                    asm_ext = "asm"
-                else:
-                    asm_code = f"\t.section\t{section_attr}\n"
-                    asm_code += f"\t.balign {align_bytes}\n"
-                    asm_code += (
-                        f"\t.globl\t{symbol_prefix}_binary_constants_bin_start\n"
-                    )
-                    asm_code += f"{symbol_prefix}_binary_constants_bin_start:\n"
-                    asm_code += f".globl\t{symbol_prefix}_binary_constants_bin_end\n"
-                    asm_code += f"{symbol_prefix}_binary_constants_bin_end:\n"
-                    asm_ext = "S"
-                return asm_code, asm_ext
+                asm_code = f"\t.section\t{section_attr}\n"
+                asm_code += f"\t.balign {align_bytes}\n"
+                asm_code += f"\t.globl\t{symbol_prefix}_binary_constants_bin_start\n"
+                asm_code += f"{symbol_prefix}_binary_constants_bin_start:\n"
+                asm_code += f".globl\t{symbol_prefix}_binary_constants_bin_end\n"
+                asm_code += f"{symbol_prefix}_binary_constants_bin_end:\n"
+                return asm_code, "S"
 
             if use_asm_build:
                 consts_code, code_ext = format_consts_to_gnu_asm(
@@ -3123,7 +3000,6 @@ end
                 device_type=device_type,
                 aot_mode=graph.aot_mode,
                 compile_only=True,
-                use_relative_path=use_relative_path,
             )
             object_builder = CppBuilder(
                 name=str(consts_s.stem),
@@ -3226,8 +3102,6 @@ end
             def _constant_nbytes(t: torch.Tensor) -> int:
                 if t.numel() == 0:
                     return 0
-                if t.is_mkldnn:
-                    return torch.ops.mkldnn._nbytes(t)
                 return t.untyped_storage().nbytes()
 
             if (
@@ -3274,16 +3148,10 @@ end
                             if n == 0:
                                 return
                             t = graph.get_original_value_of_constant(constant_names[i])
-                            if t.is_mkldnn:
-                                data_ptr = torch.ops.mkldnn.data_ptr(t)
-                                ctypes.memmove(base_addr + offsets[i], data_ptr, n)
-                            else:
-                                # Hold the CPU storage until memmove finishes —
-                                # otherwise it may be freed and data_ptr dangles.
-                                t_cpu = t.untyped_storage().cpu()
-                                ctypes.memmove(
-                                    base_addr + offsets[i], t_cpu.data_ptr(), n
-                                )
+                            # Hold the CPU storage until memmove finishes —
+                            # otherwise it may be freed and data_ptr dangles.
+                            t_cpu = t.untyped_storage().cpu()
+                            ctypes.memmove(base_addr + offsets[i], t_cpu.data_ptr(), n)
 
                         with ThreadPoolExecutor() as pool:
                             # Consume iterator to surface any worker exceptions.
@@ -3341,15 +3209,8 @@ end
                 "device_type": device_type,
                 "use_mmap_weights": use_mmap_weights,
                 "use_mmap_weights_external": use_external_weights,
-                "use_relative_path": use_relative_path,
                 "vec_isa": picked_vec_isa,
             }
-            build_abicompat = (
-                config.is_fbcode()
-                and device_type == "cpu"
-                and graph.aot_mode
-                and not config.aot_inductor.package_cpp_only
-            )
             # If we're packaging via CMake, we build the whole code at max optimization.
             wrapper_build_options = CppTorchDeviceOptions(
                 compile_only=True,
@@ -3362,7 +3223,7 @@ end
             )
 
             # potentially, precompile the AOT header for this device
-            if config.aot_inductor.precompile_headers and not _IS_WINDOWS:
+            if config.aot_inductor.precompile_headers:
                 with dynamo_timed("aoti_precompile_header", log_pt2_compile_event=True):
                     header_file = _get_cpp_wrapper_header(
                         device_type, aot_mode=graph.aot_mode
@@ -3398,45 +3259,6 @@ end
             kernel_compile_cmd = kernel_builder.get_command_line()
             kernel_o = kernel_builder.get_target_file_path()
 
-            abicompat_wrapper_builder = None
-            abicompat_kernel_builder = None
-            abicompat_wrapper_compile_cmd = ""
-            abicompat_kernel_compile_cmd = ""
-            abicompat_wrapper_o = ""
-            abicompat_kernel_o = ""
-            if build_abicompat:
-                abicompat_wrapper_build_options = CppTorchDeviceOptions(
-                    compile_only=True,
-                    min_optimize=not config.aot_inductor.package_cpp_only,
-                    cpp_stdlib="libc++",
-                    **compile_command,
-                )
-                abicompat_kernel_build_options = CppTorchDeviceOptions(
-                    compile_only=True,
-                    cpp_stdlib="libc++",
-                    **compile_command,
-                )
-                abicompat_wrapper_builder = CppBuilder(
-                    name=f"{wrapper_path_operator.stem}_abicompat",
-                    sources=wrapper_path,
-                    output_dir=str(wrapper_path_operator.parent),
-                    BuildOption=abicompat_wrapper_build_options,
-                )
-                abicompat_wrapper_compile_cmd = (
-                    abicompat_wrapper_builder.get_command_line()
-                )
-                abicompat_wrapper_o = abicompat_wrapper_builder.get_target_file_path()
-                abicompat_kernel_builder = CppBuilder(
-                    name=f"{kernel_path_operator.stem}_abicompat",
-                    sources=kernel_path,
-                    output_dir=str(wrapper_path_operator.parent),
-                    BuildOption=abicompat_kernel_build_options,
-                )
-                abicompat_kernel_compile_cmd = (
-                    abicompat_kernel_builder.get_command_line()
-                )
-                abicompat_kernel_o = abicompat_kernel_builder.get_target_file_path()
-
             log.debug("aot wrapper compilation command: %s", wrapper_compile_cmd)
             log.debug("aot kernel compilation command: %s", kernel_compile_cmd)
             if config.aot_inductor.package_cpp_only:
@@ -3461,10 +3283,6 @@ end
                         ) from e
                     raise e
                 kernel_builder.build()
-                if abicompat_wrapper_builder is not None:
-                    abicompat_wrapper_builder.build()
-                if abicompat_kernel_builder is not None:
-                    abicompat_kernel_builder.build()
 
             if not use_mmap_weights:
                 aot_constants = serialized_weights
@@ -3501,7 +3319,7 @@ end
                     constant, torch._library.fake_class_registry.FakeScriptObject
                 ):
                     constant = constant.real_obj
-                if not isinstance(constant, torch._C.ScriptObject):
+                if not isinstance(constant, torch.ScriptObject):
                     raise AssertionError(f"Expected ScriptObject, got {type(constant)}")
                 custom_obj_name = f"{CUSTOM_OBJ_FILENAME_PREFIX}{custom_obj_idx}"
 
@@ -3544,144 +3362,137 @@ end
             cubins_o = []
             asm_files = []
             fatbin_cmds: list[tuple[str, str, str | None, str | None]] = []
-            if not _IS_WINDOWS:
-                cubins_to_embed: list[tuple[str, str]] = []
-                ld, objcopy = get_ld_and_objcopy(use_relative_path)
-                kernels = getattr(V.graph.wrapper_code, "_kernel_name_to_body", {})
-                for kernel_name, value in CudaKernelParamCache.cache.items():
-                    if kernel_name not in kernels:
-                        # It is possible that CudaKernelParamCache contains more Triton kernels
-                        # than what the current graph uses
-                        continue
+            cubins_to_embed: list[tuple[str, str]] = []
+            ld, objcopy = "ld", "objcopy"
+            kernels = getattr(V.graph.wrapper_code, "_kernel_name_to_body", {})
+            for kernel_name, value in CudaKernelParamCache.cache.items():
+                if kernel_name not in kernels:
+                    # It is possible that CudaKernelParamCache contains more Triton kernels
+                    # than what the current graph uses
+                    continue
 
-                    if asm_file := value["asm"]:
-                        asm_files.append(asm_file)
+                if asm_file := value["asm"]:
+                    asm_files.append(asm_file)
 
-                    cubin_file = value[get_cpp_wrapper_cubin_path_name()]
-                    if (
-                        config.aot_inductor.emit_multi_arch_kernel
-                        and device_type == "cuda"
-                    ):
-                        if torch.version.hip is None:
-                            fatbin_cmds.append(
-                                (
-                                    asm_file,
-                                    cubin_file,
-                                    value.get("runtime_bin_path"),
-                                    value.get("cuda_arch"),
-                                )
+                cubin_file = value[get_cpp_wrapper_cubin_path_name()]
+                if config.aot_inductor.emit_multi_arch_kernel and device_type == "cuda":
+                    if torch.version.hip is None:
+                        fatbin_cmds.append(
+                            (
+                                asm_file,
+                                cubin_file,
+                                value.get("runtime_bin_path"),
+                                value.get("cuda_arch"),
                             )
+                        )
 
-                        else:
-                            # ROCm multi-arch: compile LLVM IR to multi-arch bundle
-                            from torch._inductor.rocm_multiarch_utils import (
-                                compile_multiarch_bundle_from_llvm_ir,
-                            )
+                    else:
+                        # Package the gfx1201 code object in the bundle HIP expects.
+                        from torch._inductor.rocm_multiarch_utils import (
+                            compile_gfx1201_bundle_from_llvm_ir,
+                        )
 
-                            # pyrefly: ignore [unbound-name]
-                            if not os.path.exists(asm_file):
-                                raise RuntimeError(
-                                    f"Multi-arch ROCm compilation requires LLVM IR file, "
-                                    # pyrefly: ignore [unbound-name]
-                                    f"but {asm_file} not found. "
-                                    f"Ensure asm_type='ll' is captured in triton_heuristics.py"
-                                )
-
-                            # Compile for multiple archs and bundle them
-                            success = compile_multiarch_bundle_from_llvm_ir(
+                        # pyrefly: ignore [unbound-name]
+                        if not os.path.exists(asm_file):
+                            raise RuntimeError(
+                                f"gfx1201 ROCm compilation requires LLVM IR file, "
                                 # pyrefly: ignore [unbound-name]
-                                llvm_ir_path=asm_file,
-                                output_bundle_path=cubin_file,
-                                target_archs=None,
+                                f"but {asm_file} not found. "
+                                f"Ensure asm_type='ll' is captured in triton_heuristics.py"
                             )
 
-                            if not success:
-                                raise RuntimeError(
-                                    f"Failed to compile multi-arch bundle for kernel {kernel_name}. "
-                                    f"Check that ROCm toolchain is available and LLVM IR is valid."
-                                )
-
-                            log.info("Created multi-arch bundle: %s", cubin_file)
-
-                    if config.aot_inductor.embed_kernel_binary:
-                        cubins_to_embed.append((cubin_file, kernel_name))
-
-                # Build CUDA fatbins in parallel before cubin embedding below.
-                if fatbin_cmds:
-                    from concurrent.futures import ThreadPoolExecutor
-
-                    nvcc = cuda_compile_utils._cuda_compiler()
-                    fatbinary = shutil.which("fatbinary")
-                    if nvcc is not None and (nvcc_dir := os.path.dirname(nvcc)):
-                        candidate = os.path.join(nvcc_dir, "fatbinary")
-                        if os.path.exists(candidate):
-                            fatbinary = candidate
-
-                    def _compile_fatbin(
-                        asm_cubin_and_raw: tuple[str, str, str | None, str | None],
-                    ) -> None:
-                        asm_f, cubin_f, raw_cubin_f, cuda_arch = asm_cubin_and_raw
-                        cmd = _cuda_fatbin_command(
-                            asm_f, cubin_f, raw_cubin_f, nvcc, fatbinary, cuda_arch
+                        success = compile_gfx1201_bundle_from_llvm_ir(
+                            # pyrefly: ignore [unbound-name]
+                            llvm_ir_path=asm_file,
+                            output_bundle_path=cubin_file,
                         )
-                        try:
-                            subprocess.run(
-                                cmd, capture_output=True, text=True, check=True
-                            )
-                        except subprocess.CalledProcessError as e:
-                            print(
-                                f"{shlex.join(cmd)} failed with:\nstdout:\n{e.stdout}\nstderr:\n{e.stderr}",
-                                file=sys.stderr,
-                            )
-                            raise
 
-                    with (
-                        dynamo_timed("aoti_compile_fatbin", log_pt2_compile_event=True),
-                        ThreadPoolExecutor() as pool,
-                    ):
-                        list(pool.map(_compile_fatbin, fatbin_cmds))
+                        if not success:
+                            raise RuntimeError(
+                                f"Failed to compile gfx1201 bundle for kernel {kernel_name}. "
+                                f"Check that ROCm toolchain is available and LLVM IR is valid."
+                            )
 
-                if cubins_to_embed:
-                    # Batch all cubins into a single .o using .incbin assembly.
-                    # This replaces N * 3 subprocess calls (ld + 2x objcopy per
-                    # cubin) with a single compiler invocation.
+                        log.info("Created gfx1201 bundle: %s", cubin_file)
+
+                if config.aot_inductor.embed_kernel_binary:
+                    cubins_to_embed.append((cubin_file, kernel_name))
+
+            # Build CUDA fatbins in parallel before cubin embedding below.
+            if fatbin_cmds:
+                from concurrent.futures import ThreadPoolExecutor
+
+                nvcc = cuda_compile_utils._cuda_compiler()
+                fatbinary = shutil.which("fatbinary")
+                if nvcc is not None and (nvcc_dir := os.path.dirname(nvcc)):
+                    candidate = os.path.join(nvcc_dir, "fatbinary")
+                    if os.path.exists(candidate):
+                        fatbinary = candidate
+
+                def _compile_fatbin(
+                    asm_cubin_and_raw: tuple[str, str, str | None, str | None],
+                ) -> None:
+                    asm_f, cubin_f, raw_cubin_f, cuda_arch = asm_cubin_and_raw
+                    cmd = _cuda_fatbin_command(
+                        asm_f, cubin_f, raw_cubin_f, nvcc, fatbinary, cuda_arch
+                    )
                     try:
-                        combined_obj = batch_convert_cubins_to_obj(
-                            cubins_to_embed,
-                            os.path.dirname(output_so),
-                            cpp_compiler=get_cpp_compiler(),
+                        subprocess.run(cmd, capture_output=True, text=True, check=True)
+                    except subprocess.CalledProcessError as e:
+                        print(
+                            f"{shlex.join(cmd)} failed with:\nstdout:\n{e.stdout}\nstderr:\n{e.stderr}",
+                            file=sys.stderr,
                         )
-                        cubins_o.append(combined_obj)
-                    except subprocess.CalledProcessError:
-                        log.warning(
-                            "Batched cubin embedding failed, "
-                            "falling back to per-cubin objcopy"
+                        raise
+
+                with (
+                    dynamo_timed("aoti_compile_fatbin", log_pt2_compile_event=True),
+                    ThreadPoolExecutor() as pool,
+                ):
+                    list(pool.map(_compile_fatbin, fatbin_cmds))
+
+            if cubins_to_embed:
+                # Batch all cubins into a single .o using .incbin assembly.
+                # This replaces N * 3 subprocess calls (ld + 2x objcopy per
+                # cubin) with a single compiler invocation.
+                try:
+                    combined_obj = batch_convert_cubins_to_obj(
+                        cubins_to_embed,
+                        os.path.dirname(output_so),
+                        cpp_compiler=get_cpp_compiler(),
+                    )
+                    cubins_o.append(combined_obj)
+                except subprocess.CalledProcessError:
+                    log.warning(
+                        "Batched cubin embedding failed, "
+                        "falling back to per-cubin objcopy"
+                    )
+                    for cubin_file, kernel_name in cubins_to_embed:
+                        cubins_o.append(
+                            convert_cubin_to_obj(cubin_file, kernel_name, ld, objcopy)
                         )
-                        for cubin_file, kernel_name in cubins_to_embed:
-                            cubins_o.append(
-                                convert_cubin_to_obj(
-                                    cubin_file, kernel_name, ld, objcopy
-                                )
-                            )
 
             output_name, output_dir = get_name_and_dir_from_output_file_path(output_so)
             so_build_options = CppTorchDeviceOptions(
                 vec_isa=picked_vec_isa,
                 device_type=device_type,
                 aot_mode=graph.aot_mode,
-                use_relative_path=use_relative_path,
             )
 
             if gpu_kernels_o and device_type == "xpu":
+                from torch._inductor.codegen.xpu.compile_utils import (
+                    _sycl_arch_as_compile_option,
+                )
+
                 so_build_options = CppTorchDeviceOptions(
                     compiler="icpx",
                     vec_isa=picked_vec_isa,
                     device_type=device_type,
                     aot_mode=graph.aot_mode,
-                    use_relative_path=use_relative_path,
                     extra_flags=[
                         "-fsycl",
-                        "-fsycl-targets=intel_gpu_pvc",
+                        "-fsycl-targets=spir64_gen",
+                        f'-Xs "-device {_sycl_arch_as_compile_option()}"',
                         "-Xspirv-translator",
                         (
                             "-spirv-ext="
@@ -3703,33 +3514,6 @@ end
             output_so = so_builder.get_target_file_path()
             output_sos = [output_so]
 
-            abicompat_obj_srcs: list[str] = []
-            abicompat_so_builder = None
-            abicompat_link_cmd = ""
-            if build_abicompat:
-                abicompat_obj_srcs = [
-                    abicompat_wrapper_o,
-                    abicompat_kernel_o,
-                    consts_o,
-                    *gpu_kernels_o,
-                    *cubins_o,
-                ]
-                abicompat_so_build_options = CppTorchDeviceOptions(
-                    vec_isa=picked_vec_isa,
-                    device_type=device_type,
-                    aot_mode=graph.aot_mode,
-                    use_relative_path=use_relative_path,
-                    cpp_stdlib="libc++",
-                )
-                abicompat_so_builder = CppBuilder(
-                    name=f"{output_name}_abicompat",
-                    sources=abicompat_obj_srcs,
-                    output_dir=output_dir,
-                    BuildOption=abicompat_so_build_options,
-                )
-                abicompat_link_cmd = abicompat_so_builder.get_command_line()
-                output_sos.append(abicompat_so_builder.get_target_file_path())
-
             log.debug("aot linkage command: %s", link_cmd)
 
             # Append cmds to the end of codegen-ed wrapper file
@@ -3737,24 +3521,10 @@ end
                 f.write("\n")
                 f.write(f"// Compile cmd\n// {wrapper_compile_cmd}\n")
                 f.write(f"// Link cmd\n// {link_cmd}\n")
-                if build_abicompat:
-                    f.write(
-                        "// ABI-compatible compile cmd\n"
-                        f"// {abicompat_wrapper_compile_cmd}\n"
-                    )
-                    f.write(f"// ABI-compatible link cmd\n// {abicompat_link_cmd}\n")
-
             with open(kernel_path, "a") as f:
                 f.write("\n")
                 f.write(f"// Compile cmd\n// {kernel_compile_cmd}\n")
                 f.write(f"// Link cmd\n// {link_cmd}\n")
-                if build_abicompat:
-                    f.write(
-                        "// ABI-compatible compile cmd\n"
-                        f"// {abicompat_kernel_compile_cmd}\n"
-                    )
-                    f.write(f"// ABI-compatible link cmd\n// {abicompat_link_cmd}\n")
-
             if config.aot_inductor.package_cpp_only:
                 linker_flags = str(
                     wrapper_path_operator.with_name(
@@ -3803,53 +3573,17 @@ end
                 so_builder.save_link_cmd_to_cmake(cmake_path)
             else:
                 so_builder.build()
-                if abicompat_so_builder is not None:
-                    abicompat_so_builder.build()
-                for o_file in dict.fromkeys([*obj_srcs, *abicompat_obj_srcs]):
+                for o_file in dict.fromkeys(obj_srcs):
                     if o_file in gpu_kernels_o:
                         continue
                     # Remove these as they are not needed anymore
                     os.remove(o_file)
 
                 if use_mmap_weights:
-                    if config.aot_inductor.cross_target_platform == "windows":
-                        raise RuntimeError(
-                            "when cross_target_platform is windows, use_mmap_weights should not be true."
-                        )
-
                     def get_page_size() -> int:
-                        # Don't use resource.getpagesize() on Windows, as it is a Unix specific package
-                        # as seen in https://docs.python.org/2/library/resource.html
-                        if _IS_WINDOWS:
-                            from ctypes import (
-                                byref,
-                                Structure,
-                                windll,  # pyrefly: ignore [missing-module-attribute]
-                            )
-                            from ctypes.wintypes import DWORD, LPVOID, WORD
+                        import resource
 
-                            class SYSTEM_INFO(Structure):
-                                _fields_ = [
-                                    ("wProcessorArchitecture", WORD),
-                                    ("wReserved", WORD),
-                                    ("dwPageSize", DWORD),
-                                    ("lpMinimumApplicationAddress", LPVOID),
-                                    ("lpMaximumApplicationAddress", LPVOID),
-                                    ("dwActiveProcessorMask", DWORD),
-                                    ("dwNumberOfProcessors", DWORD),
-                                    ("dwProcessorType", DWORD),
-                                    ("dwAllocationGranularity", DWORD),
-                                    ("wProcessorLevel", WORD),
-                                    ("wProcessorRevision", WORD),
-                                ]
-
-                            si = SYSTEM_INFO()
-                            windll.kernel32.GetSystemInfo(byref(si))
-                            sys_page_size = si.dwPageSize
-                        else:
-                            import resource
-
-                            sys_page_size = resource.getpagesize()
+                        sys_page_size = resource.getpagesize()
 
                         return sys_page_size
 
@@ -3953,11 +3687,6 @@ def _precompile_header(
     hashable_cmd_line: str,
     **compile_command: Any,
 ) -> str:
-    if _IS_WINDOWS:
-        raise AssertionError(
-            "CppBuilder does not currently support precompiling on Windows!"
-        )
-
     # extra_flags carries link-time inputs (e.g. precompiled kernel .so paths
     # for CUTLASS/ROCm CK under JIT cpp_wrapper). Preprocessing and PCH
     # compilation don't link, so g++ rejects .so paths as unused linker
@@ -3968,8 +3697,6 @@ def _precompile_header(
     # us to properly invalidate the file cache when any header dependency changes.  This
     # is thread-safe, as each thread will get its own temporary directory.
     #
-    # N.B. we can't use NamedTemporaryFile here because Windows errors out on attempts
-    # to read from a file with an open write handle.
     with tempfile.TemporaryDirectory() as preprocessing_dir:
         preprocessing_header = Path(preprocessing_dir) / "header.hpp"
         preprocessing_header.write_text(f"#include <{header}>\n")
@@ -3983,7 +3710,6 @@ def _precompile_header(
         def _get_file_checksum(filename: str) -> str:
             """Reading the whole preprocessed header in for hashing is very expensive,
             but calling a fast hashing utility in a subprocess is cheap."""
-            # If Windows support needs to be added here, use certutil -hashfile.
             cmd_output = subprocess.run(
                 ("openssl", "sha512", filename), capture_output=True, text=True
             )
@@ -4134,7 +3860,6 @@ class CppCodeCache:
             **cls.cpp_compile_command_flags,
             "device_type": device_type,
             "extra_flags": extra_flags,
-            "use_relative_path": config.is_fbcode(),
         }
         main_compile_command = {
             **shared_compile_command,
@@ -4144,8 +3869,6 @@ class CppCodeCache:
             **shared_compile_command,
             "vec_isa": picked_vec_isa if kernel_needs_vec_isa else invalid_vec_isa,
         }
-
-        _set_gpu_runtime_env()  # cpp_extension consults the env
 
         # Note the distinction between the two booleans.  We do minimal optimization if
         # the optimized_code argument is present at all, since that's how the user of
@@ -4231,7 +3954,6 @@ class CppCodeCache:
             # below and never built, so it needs no header.
             if (
                 config.cpp_cache_precompile_headers
-                and not _IS_WINDOWS
                 and not (replaying and has_frozen_cpp_kernel(relocatable_key()))
             ):
                 if header := cls._get_uncompiled_header(device_type):
@@ -4702,433 +4424,6 @@ class CppWrapperCodeCache(CppPythonBindingsCodeCache):
         return _get_cpp_wrapper_header(device)
 
 
-@clear_on_fresh_cache
-class HalideCodeCache(CppPythonBindingsCodeCache):
-    cache: dict[str, Callable[[], ModuleType | CDLL]] = {}
-    cache_clear = staticmethod(cache.clear)
-    _standalone_runtime_path: str | None = None
-    prefix = textwrap.dedent(
-        """
-        #include "{halideruntime_h}"
-        #include "{headerfile}"
-        #include <stdexcept>
-        #include <cmath>
-
-        namespace c10 {{
-            inline long div_floor_integer(long a, long b) {{
-                if ((a<0) != (b<0)) {{
-                    const auto quot = a / b;
-                    const auto rem = a % b;
-                    return rem ? quot - 1 : quot;
-                }}
-                return a / b;
-            }}
-        }}
-        """
-    )
-    glue_template_cpp = prefix + textwrap.dedent(
-        """
-        void kernel({argdefs}) {{
-            {buffers}
-            int err = halide_kernel({buffer_names});
-            if(err != 0) throw std::runtime_error("halide_kernel failed");
-        }}
-        """
-    )
-    glue_template_cuda = prefix + textwrap.dedent(
-        """
-        #include <cuda.h>
-        static const halide_device_interface_t* cuda_interface = halide_cuda_device_interface();
-
-        void kernel({argdefs}, uintptr_t stream) {{
-            {buffers}
-            int err = halide_kernel(reinterpret_cast<void*>(stream), {buffer_names});
-            if(err != 0) throw std::runtime_error("halide_kernel failed");
-        }}
-        """
-    )
-    standalone_runtime_cuda_init = textwrap.dedent(
-        """
-        #include "{}"
-        #include <cuda.h>
-
-        static int acquire_context(void* user_context,
-                                   void** cuda_context_out,
-                                   bool create) {{
-            return cuCtxGetCurrent(reinterpret_cast<CUcontext*>(cuda_context_out));
-        }}
-
-        static int release_context(void* user_context) {{
-            return 0;
-        }}
-
-        static int get_stream(void* user_context,
-                              void* cuda_context,
-                              void** stream_out) {{
-            *stream_out = user_context;
-            return 0;
-        }}
-
-        static int register_halide_hooks() {{
-            halide_set_cuda_acquire_context(&acquire_context);
-            halide_set_cuda_release_context(&release_context);
-            halide_set_cuda_get_stream(&get_stream);
-            return 0;
-        }}
-
-        int inductor_register_halide_hooks_result = register_halide_hooks();
-        """
-    )
-
-    @classmethod
-    def _codegen_buffer(cls, name: str, arg: HalideInputSpec, cuda: bool) -> list[str]:
-        if arg.shape is None:
-            raise AssertionError(f"arg.shape is None for {name}")
-        if arg.stride is None or len(arg.shape) != len(arg.stride):
-            raise AssertionError(
-                f"arg.stride is None or shape/stride length mismatch for {name}: "
-                f"shape={arg.shape}, stride={arg.stride}"
-            )
-        if arg.offset is None:
-            raise AssertionError(f"arg.offset is None for {name}")
-        data_ptr = f"{arg.alias_of or arg.name} + {arg.offset}"
-        if cuda:
-            device = f"reinterpret_cast<uint64_t>({data_ptr})"
-            device_interface = "cuda_interface"
-            host = "nullptr"
-            flags = "halide_buffer_flag_device_dirty"
-        else:
-            device = "0"
-            device_interface = "nullptr"
-            host = f"reinterpret_cast<uint8_t*>({data_ptr})"
-            flags = "halide_buffer_flag_host_dirty"
-
-        dims = []
-        for size, stride in zip(arg.shape, arg.stride):
-            dims.append(f"halide_dimension_t(0, {size}, {stride})")
-
-        return [
-            f"halide_buffer_t {name};",
-            f"halide_dimension_t {name}_dims[] = {{{', '.join(dims)}}};"
-            if len(dims) > 0
-            else f"halide_dimension_t * {name}_dims = nullptr;",
-            f"{name}.device = {device};",
-            f"{name}.device_interface = {device_interface};",
-            f"{name}.host = {host};",
-            f"{name}.flags = {flags};",
-            f"{name}.type = {arg.halide_type()};",
-            f"{name}.dimensions = {len(dims)};",
-            f"{name}.dim = {name}_dims;",
-            f"{name}.padding = nullptr;",
-        ]
-
-    @classmethod
-    def _codegen_glue(cls, meta: HalideMeta, headerfile: object) -> str:
-        is_cuda = meta.is_cuda()
-        if is_cuda is not ("user_context" in meta.target):
-            raise AssertionError(
-                f"is_cuda={is_cuda} inconsistent with meta.target={meta.target}"
-            )
-        if "no_runtime" not in meta.target:
-            raise AssertionError(f"'no_runtime' not found in meta.target={meta.target}")
-        buffers = []
-        buffer_names = []
-        for i, arg in enumerate(meta.argtypes):
-            if arg.is_buffer():
-                # pyrefly: ignore [bad-argument-type]
-                buffer_names.append(f"&hl_buf_{i}")
-                buffers.extend(cls._codegen_buffer(f"hl_buf_{i}", arg, is_cuda))
-            else:
-                if "*" in arg.ctype:
-                    raise AssertionError(
-                        f"Unexpected pointer type in non-buffer arg: {arg.ctype}"
-                    )
-                # pyrefly: ignore [bad-argument-type]
-                buffer_names.append(arg.name)
-        buffers = "\n".join([f"    {line}" for line in buffers]).lstrip()
-
-        glue_template = cls.glue_template_cuda if is_cuda else cls.glue_template_cpp
-        glue_code = glue_template.format(
-            halideruntime_h=cls.find_header(
-                "HalideRuntimeCuda.h" if is_cuda else "HalideRuntime.h"
-            ),
-            headerfile=headerfile,
-            argdefs=", ".join(
-                f"{a.bindings_type()} {a.name}"
-                for a in meta.argtypes
-                if a.alias_of is None
-            ),
-            buffers=buffers,
-            buffer_names=", ".join(buffer_names),
-        )
-        return glue_code
-
-    @classmethod
-    @functools.cache
-    def config_hash(cls) -> str:
-        command_gen = CppBuilder(
-            name="O",
-            sources="I",
-            BuildOption=CppOptions(),
-        )
-        command_line = command_gen.get_command_line()
-        return sha256_hash(
-            "\n".join(
-                [
-                    cls.glue_template_cpp,
-                    cls.glue_template_cuda,
-                    cls.standalone_runtime_cuda_init,
-                    command_line,
-                ]
-            ).encode("utf-8")
-        )
-
-    @staticmethod
-    def _search_for_file(suffix: str, errmsg: str) -> str:
-        spec = importlib.machinery.PathFinder.find_spec("halide")
-        if spec is None or not spec.submodule_search_locations:
-            raise RuntimeError("halide python bindings not installed")
-        try:
-            search = spec.submodule_search_locations[0]
-            for file in os.listdir(search):
-                if file.endswith(".so"):
-                    try:
-                        out = subprocess.check_output(
-                            ["ldd", os.path.join(search, file)]
-                        )
-                    except subprocess.SubprocessError:
-                        continue
-                    m = re.search(r"(/.*)/libHalide.so", out.decode("utf-8"))
-                    if m:
-                        path = os.path.join(os.path.abspath(m.group(1)), suffix)
-                        if os.path.exists(path):
-                            return os.path.abspath(path)
-        except Exception as e:
-            raise RuntimeError(errmsg) from e
-        raise RuntimeError(errmsg)
-
-    @staticmethod
-    @functools.cache
-    def find_libautoschedule(name: str) -> str:
-        sofile = f"libautoschedule_{name.lower()}.so"
-        if "HALIDE_LIB" in os.environ:
-            path = os.path.join(os.environ["HALIDE_LIB"], sofile)
-            if os.path.exists(path):
-                return path
-        errmsg = (
-            f"Can't find {sofile}, set env HALIDE_LIB to the directory containing it"
-        )
-        return HalideCodeCache._search_for_file(sofile, errmsg)
-
-    @staticmethod
-    @functools.cache
-    def find_header(name: str) -> str:
-        if "HALIDE_INCLUDE" in os.environ:
-            path = os.path.join(os.environ["HALIDE_INCLUDE"], name)
-            if os.path.exists(path):
-                return path
-        if "HALIDE_LIB" in os.environ:
-            path = os.path.abspath(
-                os.path.join(os.environ["HALIDE_LIB"], f"../include/{name}")
-            )
-            if os.path.exists(path):
-                return path
-        errmsg = (
-            f"Can't find {name}, set env HALIDE_INCLUDE to the directory containing it"
-        )
-        return HalideCodeCache._search_for_file(f"../include/{name}", errmsg)
-
-    @classmethod
-    def generate_halide_async(
-        cls, meta: HalideMeta, source_code: str, submit_fn: Any = None
-    ) -> Callable[[], Any]:
-        dirpath = Path(
-            get_path(
-                code_hash(
-                    source_code,
-                    extra=repr((cls.config_hash(), meta)),
-                ),
-                "halide",
-            )[2]
-        )
-        os.makedirs(dirpath, exist_ok=True)
-        wait_for_compile = None
-        genfile = str(dirpath / "generate_kernel.py")
-        libfile = str(dirpath / "halide_kernel.a")
-        headerfile = str(dirpath / "halide_kernel.h")
-        donefile = str(dirpath / "done")
-        lockfile = str(dirpath / "lock")
-        need_compile = not os.path.exists(donefile)
-        jobs: list[Any] = []
-        if need_compile:
-            write_atomic(genfile, source_code)
-            cmd = [
-                sys.executable,
-                genfile,
-                "-g",
-                "kernel",
-                "-o",
-                f"{dirpath}",
-                "-f",
-                "halide_kernel",
-                "-e",
-                "static_library,h,schedule",
-            ]
-            if meta.scheduler:
-                cmd.extend(["-p", cls.find_libautoschedule(meta.scheduler)])
-            cmd.extend(meta.args())
-            jobs.append(functools.partial(subprocess.check_call, cmd))
-
-        binding_types = [
-            arg.bindings_type() for arg in meta.argtypes if arg.alias_of is None
-        ]
-        if meta.is_cuda():
-            binding_types.append("uintptr_t")  # stream
-        bindings_future = cls.load_pybinding_async(
-            binding_types,
-            cls._codegen_glue(meta, headerfile),
-            extra_flags=(libfile, cls.build_standalone_runtime()),
-            submit_fn=jobs.append if need_compile else None,
-            device_type="cuda" if meta.is_cuda() else "cpu",
-        )
-
-        if need_compile:
-            jobs.append(functools.partial(touch, donefile))
-            task = functools.partial(_worker_task_halide, lockfile, jobs)
-            if submit_fn:
-                wait_for_compile = submit_fn(task).result
-            else:
-                task()
-
-        def load() -> Callable[[], Any]:
-            if wait_for_compile:
-                wait_for_compile()
-            return bindings_future()
-
-        return load
-
-    @classmethod
-    def generate_halide(cls, *args: Any, **kwargs: Any) -> Callable[[], Any]:
-        return cls.generate_halide_async(*args, **kwargs)()
-
-    @classmethod
-    def build_standalone_runtime(cls) -> str:
-        if cls._standalone_runtime_path and os.path.exists(
-            cls._standalone_runtime_path
-        ):
-            return cls._standalone_runtime_path
-        device_type = "cuda" if torch.cuda.is_available() else "cpu"
-        libname = "libStandaloneHalideRuntime.so"
-        target = "host-cuda" if device_type == "cuda" else "host"
-        if cls._standalone_runtime_path:
-            if os.path.exists(cls._standalone_runtime_path):
-                raise AssertionError(
-                    f"Standalone runtime path already exists: {cls._standalone_runtime_path}"
-                )
-            # We hit this case in unittests when we run with fresh_cache()
-            # Generating a fresh runtime over and over causes errors because we initialize
-            # cuda hundreds of times in the same process and run out of file descriptors.
-            # Workaround by jail breaking the current fresh_cache().
-            base = default_cache_dir()
-        else:
-            base = cache_dir()
-        dirpath = Path(base) / f"halide-runtime-{target}-{cls.config_hash()}"
-        os.makedirs(dirpath, exist_ok=True)
-        done_file = str(dirpath / "done")
-        lock_file = str(dirpath / "lock")
-        hook_file = str(dirpath / "hooks.cpp")
-        a_file = str(dirpath / "standalone_halide_runtime.a")
-        so_file = str(dirpath / libname)
-        if not os.path.exists(done_file):
-            import halide as hl  # type: ignore[import-untyped,import-not-found]
-
-            from torch.utils._filelock import FileLock
-
-            with FileLock(lock_file, LOCK_TIMEOUT):
-                if not os.path.exists(done_file):
-                    with open(hook_file, "w") as f:
-                        if device_type == "cuda":
-                            f.write(
-                                cls.standalone_runtime_cuda_init.format(
-                                    cls.find_header("HalideRuntimeCuda.h")
-                                )
-                            )
-                    hl.compile_standalone_runtime(a_file, hl.Target(target))
-
-                    name, output_dir = get_name_and_dir_from_output_file_path(so_file)
-                    halide_cmd_gen = CppBuilder(
-                        name=name,
-                        sources=[hook_file, a_file],
-                        output_dir=output_dir,
-                        BuildOption=CppTorchDeviceOptions(
-                            device_type=device_type,
-                        ),
-                    )
-
-                    subprocess.check_call(
-                        shlex.split(halide_cmd_gen.get_command_line())
-                    )
-                    touch(done_file)
-        if not os.path.exists(so_file):
-            raise AssertionError(f"Halide runtime .so not found at {so_file}")
-        cls._standalone_runtime_path = so_file
-        return so_file
-
-    @classmethod
-    def _get_uncompiled_header(cls, device: str) -> str | None:
-        """Header precompiling is currently disabled for halide."""
-        return None
-
-
-def _worker_task_halide(lockfile: str, jobs: list[partial[Any]]) -> None:
-    from torch.utils._filelock import FileLock
-
-    try:
-        with FileLock(lockfile, LOCK_TIMEOUT):
-            for job in jobs:
-                job()
-    except subprocess.SubprocessError as e:
-        if os.environ.get("HALIDE_REPRO") == "1":
-            cmd: list[Any]
-            python, script, *cmd = getattr(e, "cmd", ("", "", ""))
-            if os.path.basename(python).startswith("python"):
-                code = Path(script).read_text()
-                main = "    hl.main()"
-                if code.count(main) != 1:
-                    raise AssertionError(
-                        f"Expected exactly 1 occurrence of {main!r} in code, "
-                        f"found {code.count(main)}"
-                    ) from e
-
-                class Out:
-                    def __repr__(self) -> str:
-                        return "out"
-
-                ci = cmd.index("-o")
-                if not isinstance(ci, int):
-                    raise AssertionError(
-                        f"Expected int index from cmd.index, got {type(ci)}"
-                    ) from e
-                # pyrefly: ignore [unsupported-operation]
-                cmd[ci + 1] = Out()
-                repl = textwrap.indent(
-                    textwrap.dedent(
-                        f"""\
-                        import sys, tempfile
-                        with tempfile.TemporaryDirectory() as out:
-                            sys.argv = {["repro.py", *cmd]!r}
-                            hl.main()
-                        """
-                    ),
-                    "    ",
-                )
-                code = code.replace(main, repl)
-                with open("repro.py", "w") as fd:
-                    fd.write(code.lstrip())
-                raise RuntimeError(f"wrote repro.py: {e}") from e
-        raise
-
-
 def touch(filename: str) -> None:
     with open(filename, "a"):
         pass
@@ -5323,17 +4618,7 @@ def _load_triton_kernel_from_source(
 def cutlass_key() -> bytes:
     """
     Compute a key representing the state of the CUTLASS library.
-
-    Note: OSS and fbcode will have different keys.
     """
-    if config.is_fbcode():
-        with (
-            importlib.resources.path(
-                "cutlass_library", "src_hash.txt"
-            ) as resource_path,
-            open(resource_path) as resource_file,
-        ):
-            return resource_file.read().encode()
 
     combined_hash = hashlib.sha256()
     build_code_hash([config.cutlass.cutlass_dir], "", combined_hash)
@@ -5381,24 +4666,12 @@ class DLLWrapper:
 
             if hasattr(syms, "dlclose"):
                 f_dlclose = syms.dlclose
-        elif is_windows():
-            import ctypes
-
-            kernel32 = ctypes.CDLL("kernel32", use_last_error=True)
-
-            f_dlclose = kernel32.FreeLibrary
         else:
             raise NotImplementedError("Unsupported env, failed to do dlclose!")
 
         if f_dlclose is not None:
             if is_linux():
                 f_dlclose.argtypes = [c_void_p]
-                f_dlclose(self.DLL._handle)
-            elif is_windows():
-                import ctypes
-                from ctypes import wintypes
-
-                f_dlclose.argtypes = [wintypes.HMODULE]
                 f_dlclose(self.DLL._handle)
         else:
             log.warning(
@@ -5463,43 +4736,6 @@ class CUTLASSCodeCache:
         cls.aot_kernels_o.clear()
         cls.write.cache_clear()
 
-    @staticmethod
-    @lru_cache(maxsize=4)
-    def get_kernel_binary_remote_cache(
-        caching_enabled: bool, caching_available: bool
-    ) -> Any | None:
-        """
-        Get or create the class instance of the CUTLASSKernelBinaryRemoteCache.
-
-        Args:
-            caching_enabled: Whether binary remote caching is enabled
-            caching_available: Whether we're in fbcode environment
-
-        Returns:
-            CUTLASSKernelBinaryRemoteCache: The class instance of the kernel binary remote cache
-        """
-        if not caching_enabled:
-            log.debug("CUTLASSKernelBinaryRemoteCache not requested, skipping")
-            return None
-        if not caching_available:
-            return None
-
-        try:
-            from torch._inductor.fb.kernel_binary_remote_cache import (
-                CUTLASSKernelBinaryRemoteCache,
-            )
-
-            return CUTLASSKernelBinaryRemoteCache()
-        except ImportError:
-            log.debug(
-                "CUTLASSKernelBinaryRemoteCache not available, remote caching disabled"
-            )
-            return None
-
-    @classmethod
-    def _use_re_build(cls) -> bool:
-        raise NotImplementedError
-
     @classmethod
     def _compile_command(
         cls,
@@ -5561,30 +4797,10 @@ class CUTLASSCodeCache:
             with lock:
                 output_path = input_path[: -len(cls._SOURCE_CODE_SUFFIX)] + dst_file_ext
                 error_path = binary_error_path(output_path)
-                binary_remote_cache = cls.get_kernel_binary_remote_cache(
-                    caching_enabled=config.cutlass.use_binary_remote_cache
-                    and not config.force_disable_caches,
-                    caching_available=config.is_fbcode(),
-                )
-                if binary_remote_cache is not None:
-                    # The remote cache implementation will only download if the file does
-                    # not already exist locally
-                    binary_remote_cache.get(output_path, error_path)
-
                 if os.path.exists(error_path):
                     with open(error_path, encoding="utf-8") as fh:
                         error_json = fh.read()
                     cmd_parts, error_output = json.loads(error_json)
-                    if (
-                        binary_remote_cache is not None
-                        and config.cutlass.upload_to_binary_remote_cache
-                    ):
-                        # This ensures that a local error is uploaded to the remote cache,
-                        # as we make no assumptions about the remote cache having the same
-                        # information as the local cache
-                        binary_remote_cache.put(
-                            error_path, config.cutlass.binary_remote_cache_force_write
-                        )
                     cls.cache[key_with_ext] = cls.CacheEntry(
                         input_path, output_path, error_json
                     )
@@ -5600,18 +4816,9 @@ class CUTLASSCodeCache:
                     log.debug("%s %s: %s", cls._BACKEND, operation_name, cmd)
                     cmd_parts = shlex.split(cmd)
                     try:
-                        if cls._use_re_build():
-                            from triton.fb.re_build_helper import run_build_command
-
-                            run_build_command(
-                                cmd_parts,
-                                os.path.dirname(input_path),
-                                os.path.basename(output_path),
-                            )
-                        else:
-                            subprocess.check_output(
-                                cmd_parts, stderr=subprocess.STDOUT, env=os.environ
-                            )
+                        subprocess.check_output(
+                            cmd_parts, stderr=subprocess.STDOUT, env=os.environ
+                        )
                     except subprocess.CalledProcessError as error:
                         cls._record_compile_error(
                             error.output.decode("utf-8"),
@@ -5619,7 +4826,6 @@ class CUTLASSCodeCache:
                             cmd_parts,
                             input_path,
                             output_path,
-                            binary_remote_cache,
                         )
                         raise cls._COMPILE_ERROR(cmd_parts, error.output) from error
                     except Exception as error:
@@ -5630,7 +4836,6 @@ class CUTLASSCodeCache:
                                 cmd_parts,
                                 input_path,
                                 output_path,
-                                binary_remote_cache,
                             )
                             raise cls._COMPILE_ERROR(cmd_parts, str(error)) from error
                         raise error
@@ -5644,15 +4849,6 @@ class CUTLASSCodeCache:
                         cls._BACKEND,
                         operation_name,
                         output_path,
-                    )
-                # Upload to remote cache if enabled
-                if (
-                    binary_remote_cache is not None
-                    and config.cutlass.upload_to_binary_remote_cache
-                ):
-                    # will log on errors, but not fail out
-                    binary_remote_cache.put(
-                        output_path, config.cutlass.binary_remote_cache_force_write
                     )
                 cls.cache[key_with_ext] = cls.CacheEntry(input_path, output_path, None)
 
@@ -5688,9 +4884,6 @@ class CUTLASSCodeCache:
         cmd_parts: list[str],
         input_path: str,
         output_path: str,
-        # Any here, as the import and type will only work in fbcode
-        # TODO: Make the typing hint strong here
-        binary_remote_cache: Any = None,
     ) -> None:
         error_json = json.dumps([cmd_parts, error_str])
         cls.cache[key_with_ext] = cls.CacheEntry(input_path, output_path, error_json)
@@ -5698,24 +4891,11 @@ class CUTLASSCodeCache:
         with open(error_path, "w", encoding="utf-8") as fh:
             fh.write(error_json)
 
-        # Upload to remote cache directly from memory if enabled
-        if (
-            binary_remote_cache is not None
-            and config.cutlass.upload_to_binary_remote_cache
-        ):
-            binary_remote_cache.put(
-                error_path, config.cutlass.binary_remote_cache_force_write
-            )
-
 
 @clear_on_fresh_cache
 class CUDACodeCache(CUTLASSCodeCache):
     _SOURCE_CODE_SUFFIX = "cu"
     _BACKEND = "CUDA"
-
-    @classmethod
-    def _use_re_build(cls) -> bool:
-        return cuda_compile_utils.use_re_build()
 
     @classmethod
     def _compile_command(
@@ -5761,10 +4941,6 @@ class XPUCodeCache(CUTLASSCodeCache):
     def cache_clear(cls) -> None:
         super().cache_clear()
         cls.dll_cache.clear()
-
-    @classmethod
-    def _use_re_build(cls) -> bool:
-        return False
 
     @classmethod
     def _compile_command(

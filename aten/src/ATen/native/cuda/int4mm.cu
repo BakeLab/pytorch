@@ -1,4 +1,4 @@
-#if defined(USE_ROCM) || (defined(CUDA_VERSION) && (!defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 800)))
+#if defined(USE_ROCM) || defined(CUDA_VERSION)
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -171,14 +171,6 @@ struct __align__(16) bf16x8 {
 };
 
 // bf162 vector types
-struct __align__(4) bf16x2x1 {
-  __nv_bfloat162 vals[1];
-};
-
-struct __align__(8) bf16x2x2 {
-  __nv_bfloat162 vals[2];
-};
-
 struct __align__(16) bf16x2x4 {
   __nv_bfloat162 vals[4];
 };
@@ -319,7 +311,11 @@ struct ALayout_RM {
       int32_t nOutTiles,
       int32_t nTile,
       int32_t laneId,
+#if defined(USE_ROCM)
+      const VecT<float, 8>& out) {
+#else
       const float4& out) {
+#endif
     static_assert(ReduceType == KReductionType::None);
 
     if constexpr (ReduceType == KReductionType::None) {
@@ -379,7 +375,20 @@ struct BLayout_TC_int4 {
       int32_t kTiles,
       int32_t kTileStart,
       int32_t laneId,
+#if defined(USE_ROCM)
+      bf16x2x4_u32 out[KTilesToLoad / InnerKTiles][InnerKTiles]) {
+#else
       bf16x2x4_u32 out[KTilesToLoad / InnerKTiles][InnerKTiles / 2]) {
+#endif
+#if defined(USE_ROCM)
+    auto bPtr = reinterpret_cast<const int32_t*>(B) +
+        (((nTile * (kTiles / InnerKTiles) + (kTileStart / InnerKTiles)) *
+          kWarpSize) +
+         laneId) *
+            InnerKTiles;
+
+    int32_t b_int4[KTilesToLoad / InnerKTiles][InnerKTiles];
+#else
     // offset [nTile][kTileStart / InnerKTiles][laneId][0]
     auto bPtr = reinterpret_cast<const int32_t*>(B) +
         (((nTile * (kTiles / InnerKTiles) + (kTileStart / InnerKTiles)) *
@@ -388,9 +397,17 @@ struct BLayout_TC_int4 {
             (InnerKTiles / 2);
 
     int32_t b_int4[KTilesToLoad / InnerKTiles][InnerKTiles / 2];
+#endif
 
 #pragma unroll
     for (int i = 0; i < KTilesToLoad / InnerKTiles; ++i) {
+#if defined(USE_ROCM)
+      auto bPtrCur = bPtr + i * kWarpSize * InnerKTiles;
+#pragma unroll
+      for (int j = 0; j < InnerKTiles; ++j) {
+        b_int4[i][j] = bPtrCur[j];
+      }
+#else
       auto bPtrCur = bPtr + i * kWarpSize * (InnerKTiles / 2);
 
       if constexpr (InnerKTiles == 2) {
@@ -418,6 +435,7 @@ struct BLayout_TC_int4 {
         b_int4[i][2] = load16.z;
         b_int4[i][3] = load16.w;
       }
+#endif
     }
 
     // Load needed info for dequantization
@@ -469,10 +487,18 @@ struct BLayout_TC_int4 {
 #pragma unroll
       for (int i = 0; i < KTilesToLoad / InnerKTiles; ++i) {
 #pragma unroll
+#if defined(USE_ROCM)
+        for (int j = 0; j < InnerKTiles; ++j) {
+#else
         for (int j = 0; j < InnerKTiles / 2; ++j) {
+#endif
           bf16x2x4 v = convert_i4x8_to_bf16x2x4(b_int4[i][j]);
 
+#if defined(USE_ROCM)
+          int curKTile = i * InnerKTiles + j;
+#else
           int curKTile = i * InnerKTiles + j * 2;
+#endif
           int curQGroup = (curKTile * kKTileSize) / QGroupSize;
 
           // The dequantized values in `v` for a given lane have the same n
@@ -580,7 +606,11 @@ __launch_bounds__(Warps* kWarpSize) void tinygemm_m16n8k16_chunk_kernel(
     // Load data from B and de-quantize as needed
     // Each k-tile is bf16x2x2
     //
+#if defined(USE_ROCM)
+    bf16x2x4_u32 b[KTilesPerIteration / kInnerKTiles][kInnerKTiles];
+#else
     bf16x2x4_u32 b[KTilesPerIteration / kInnerKTiles][kInnerKTiles / 2];
+#endif
     BLayout::template load<KTilesPerIteration>(
         B,
         B_quantizationInfo,
@@ -600,6 +630,25 @@ __launch_bounds__(Warps* kWarpSize) void tinygemm_m16n8k16_chunk_kernel(
     // We accumulate across k-tiles here
 #pragma unroll
     for (int i = 0; i < KTilesPerIteration / kInnerKTiles; ++i) {
+#if defined(USE_ROCM)
+#pragma unroll
+      for (int j = 0; j < kInnerKTiles; ++j) {
+        VecT<float, 8> cTmp{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+// __gfx1201__ exists only in the device pass, so the host pass must fall
+// through; __amdgcn_processor__ marks the device pass, where an arch without
+// the builtin has to be an error rather than a silently zero accumulator.
+#if defined(__gfx1200__) || defined(__gfx1201__)
+        cTmp = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(
+            a[i * kInnerKTiles + j].val, b[i][j].val, cTmp);
+#elif defined(__amdgcn_processor__)
+#error "int4mm: no WMMA builtin for this AMD GPU target"
+#endif
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+          c[k] += cTmp[k];
+        }
+      }
+#else
       static_assert(isEvenDivisor(kInnerKTiles, 2) && kInnerKTiles >= 2);
 #pragma unroll
       for (int j = 0; j < kInnerKTiles / 2; ++j) {
@@ -642,6 +691,7 @@ __launch_bounds__(Warps* kWarpSize) void tinygemm_m16n8k16_chunk_kernel(
           c.w += cTmp[k].w;
         }
       }
+#endif
     }
   } // for all tiles under kTilesLimit
 
@@ -660,7 +710,11 @@ __launch_bounds__(Warps* kWarpSize) void tinygemm_m16n8k16_chunk_kernel(
     ALayout::template load<kInnerKTiles>(
         A, m, k, mTiles, mTile, kTiles, kTileBaseRemaining, laneId, a);
 
+#if defined(USE_ROCM)
+    bf16x2x4_u32 b[1][kInnerKTiles];
+#else
     bf16x2x4_u32 b[1][kInnerKTiles / 2];
+#endif
     BLayout::template load<kInnerKTiles>(
         B,
         B_quantizationInfo,
@@ -673,6 +727,22 @@ __launch_bounds__(Warps* kWarpSize) void tinygemm_m16n8k16_chunk_kernel(
         laneId,
         b);
 
+#if defined(USE_ROCM)
+#pragma unroll
+    for (int j = 0; j < kInnerKTiles; ++j) {
+      VecT<float, 8> cTmp{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+#if defined(__gfx1200__) || defined(__gfx1201__)
+      cTmp = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(
+          a[j].val, b[0][j].val, cTmp);
+#elif defined(__amdgcn_processor__)
+#error "int4mm: no WMMA builtin for this AMD GPU target"
+#endif
+#pragma unroll
+      for (int k = 0; k < 8; ++k) {
+        c[k] += cTmp[k];
+      }
+    }
+#else
 #pragma unroll
     for (int j = 0; j < kInnerKTiles / 2; ++j) {
       // We don't simply accumulate into `c` as this creates a too-strong
@@ -711,12 +781,17 @@ __launch_bounds__(Warps* kWarpSize) void tinygemm_m16n8k16_chunk_kernel(
         c.w += cTmp[k].w;
       }
     }
+#endif
   }
 
   //
   // Reduce independent k-tiles (same m/n) across warps
   //
+#if defined(USE_ROCM)
+  __shared__ VecT<float, 8> smem_sum[Warps][kWarpSize];
+#else
   __shared__ float4 smem_sum[Warps][kWarpSize];
+#endif
 
   // FIXME: this likely doesn't need to be a true reduction tree, can just be a
   // serial sum, maybe (unless nvcc/ptxas goes back to its old ways)
@@ -726,15 +801,27 @@ __launch_bounds__(Warps* kWarpSize) void tinygemm_m16n8k16_chunk_kernel(
   __syncthreads();
 
   if (warpId == 0) {
+#if defined(USE_ROCM)
+    VecT<float, 8> sum_f32{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+#else
     float4 sum_f32{0.0f, 0.0f, 0.0f, 0.0f};
+#endif
 
     // Reduce across the block in the first warp
     for (int i = 0; i < Warps; ++i) {
+#if defined(USE_ROCM)
+      auto v = smem_sum[i][laneId];
+#pragma unroll
+      for (int j = 0; j < 8; ++j) {
+        sum_f32[j] += v[j];
+      }
+#else
       float4 v = smem_sum[i][laneId];
       sum_f32.x += v.x;
       sum_f32.y += v.y;
       sum_f32.z += v.z;
       sum_f32.w += v.w;
+#endif
     }
 
     // Write the reduced result (in the first warp) into the output
@@ -814,7 +901,7 @@ void launch_tinygemm_kernel(
 
 // FIXME: parallelize better, smem staging etc?
 template <int InnerKTiles>
-__global__ void matrix_to_m16n8k16_Bint4_layout(
+static __global__ void matrix_to_m16n8k16_Bint4_layout(
     // size [n][k / 2]
     const at::PackedTensorAccessor32<uint8_t, 2, at::RestrictPtrTraits> in,
     // size [ceil(n / 8)][ceil(k / (InnerKTiles * 16))][32][InnerKTiles / 2]
@@ -832,9 +919,13 @@ __global__ void matrix_to_m16n8k16_Bint4_layout(
   auto nTile = blockIdx.y;
   auto t = threadIdx.x;
 
-  // Two k-tiles are packed into an int32 at a time
+  // Pack the values consumed by each lane into int32 words.
 #pragma unroll
+#if defined(USE_ROCM)
+  for (int innerKTile = 0; innerKTile < InnerKTiles; ++innerKTile) {
+#else
   for (int innerKTile = 0; innerKTile < InnerKTiles; innerKTile += 2) {
+#endif
     // n dimension that this lane loads from
     auto n0 = nTile * kNTileSize + (t / 4);
 

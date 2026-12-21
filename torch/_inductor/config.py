@@ -5,7 +5,6 @@ from typing import Any, cast, Literal, TYPE_CHECKING
 
 import torch
 import torch._inductor.custom_graph_pass
-from torch._environment import is_fbcode
 from torch.utils._config_module import (
     Config,
     deprecated_alias_fields_from,
@@ -46,7 +45,7 @@ def bundled_autotune_remote_cache_default() -> bool | None:
 def bundle_triton_into_fx_graph_cache_default() -> bool | None:
     return get_tristate_env(
         "TORCHINDUCTOR_BUNDLE_TRITON_INTO_FX_GRAPH_CACHE",
-        True if not is_fbcode() else None,
+        True,
     )
 
 
@@ -86,27 +85,13 @@ def static_cuda_launcher_default() -> bool:
         return False
     elif "TORCHINDUCTOR_USE_STATIC_CUDA_LAUNCHER" in os.environ:
         return os.environ.get("TORCHINDUCTOR_USE_STATIC_CUDA_LAUNCHER") == "1"
-    elif is_fbcode():
-        version = torch._utils_internal.justknobs_getval_int(
-            "pytorch/inductor:static_cuda_launcher_version"
-        )
-        return version <= STATIC_CUDA_LAUNCHER_VERSION
-    else:
-        # Default true in OSS
-        return True
+    return True
 
 
 def prologue_fusion_enabled() -> bool:
-    ENABLE_PROLOGUE_FUSION_VERSION = 0
-
     if "TORCHINDUCTOR_PROLOGUE_FUSION" in os.environ:
         return os.environ.get("TORCHINDUCTOR_PROLOGUE_FUSION") == "1"
-    elif is_fbcode():
-        jk_name = "pytorch/inductor:prologue_fusion_version"
-        version = torch._utils_internal.justknobs_getval_int(jk_name)
-        return version <= ENABLE_PROLOGUE_FUSION_VERSION
-    else:
-        return True
+    return True
 
 
 # Enable auto_functionalized_v2 (enabled by default)
@@ -124,9 +109,7 @@ disable_progress = True
 verbose_progress = False
 
 # Configurable compile worker logging path for subproc_pool
-worker_log_path = (
-    "/logs/dedicated_log_torch_compile_worker_rank" if is_fbcode() else None
-)
+worker_log_path = None
 
 # precompilation timeout
 precompilation_timeout_seconds: int = int(
@@ -238,10 +221,7 @@ fx_wrapper: bool = os.environ.get("TORCHINDUCTOR_FX_WRAPPER", "0") == "1"
 # (i.e. for cpp_wrapper mode and for cpp kernels on CPU).  AOTI header precompiling is
 # controlled by a separate flag.
 cpp_cache_precompile_headers: bool = (
-    os.environ.get(
-        "TORCHINDUCTOR_CPP_CACHE_PRECOMPILE_HEADERS", "0" if is_fbcode() else "1"
-    )
-    == "1"
+    os.environ.get("TORCHINDUCTOR_CPP_CACHE_PRECOMPILE_HEADERS", "1") == "1"
 )
 
 online_softmax = os.environ.get("TORCHINDUCTOR_ONLINE_SOFTMAX", "1") == "1"
@@ -272,11 +252,7 @@ unsafe_skip_scalar_range_asserts = (
     os.environ.get("TORCHINDUCTOR_UNSAFE_SKIP_SCALAR_RANGE_ASSERTS") == "1"
 )
 
-# Disable by default in fbcode
-alignment_asserts = (
-    os.environ.get("TORCHINDUCTOR_ALIGNMENT_ASSERTS", "0" if is_fbcode() else "1")
-    == "1"
-)
+alignment_asserts = os.environ.get("TORCHINDUCTOR_ALIGNMENT_ASSERTS", "1") == "1"
 
 # Strict mode for input alignment: assert alignment of graph inputs which
 # were codegenned under the assumption that they are aligned, instead of the
@@ -694,10 +670,7 @@ triton_disable_device_detection = (
 )
 
 # enable inductor graph partition to allow multiple inductor graphs for the same dynamo graph
-graph_partition: bool = (
-    os.environ.get("TORCHINDUCTOR_GRAPH_PARTITION", "1" if not is_fbcode() else "0")
-    == "1"
-)
+graph_partition: bool = os.environ.get("TORCHINDUCTOR_GRAPH_PARTITION", "1") == "1"
 
 # Pluggable CUDAGraph wrapping policy.  When set to a ``CUDAGraphPolicy``
 # instance, ``post_compile`` delegates cudagraph wrapping to the policy
@@ -734,12 +707,11 @@ multi_kernel_hints: list[int] = []
 
 
 # Specify candidate backends for gemm autotune.
-# Possible choices are combinations of: ATen, Triton, CUTLASS, CUTEDSL, FLYDSL, NVGEMM, CK, CKTILE, CPP.
+# Possible choices are combinations of: ATen, Triton, CUTLASS, CUTEDSL, NVGEMM, CK, CKTILE, CPP.
 # ATen: default Pytorch ATen kernels.
 # Triton: Triton templates defined in torch inductor (AMD and NVidia GPUs).
 # CUTLASS: Cutlass templates and kernels (NVidia GPUs only).
 # CUTEDSL: CuteDSL templates for Blackwell GPUs (NVidia SM 10.x and 11.x only).
-# FLYDSL: FlyDSL templates for ROCm GPUs (experimental).
 # NVGEMM: NVIDIA Universal GEMM via cutlass.operators (NVidia GPUs only).
 # CK: Composable Kernel templates and kernels (AMD Instinct GPUs only).
 # CKTILE: Composable Kernel templates and kernels, new API (AMD Instinct GPUs only).
@@ -871,10 +843,6 @@ use_post_grad_passes: bool = lite_mode_default(False, True)
 cutedsl_enable_autotuning: bool = (
     os.environ.get("CUTEDSL_ENABLE_AUTOTUNING", "0") == "1"
 )
-
-# Search every tile the vendored FlyDSL kernels implement instead of taking
-# the kernel's own analytic pick.
-flydsl_enable_autotuning: bool = os.environ.get("FLYDSL_ENABLE_AUTOTUNING", "0") == "1"
 
 # DEPRECATED. This setting is ignored.
 autotune_fallback_to_aten = False
@@ -1136,10 +1104,7 @@ debug_fusion: bool = os.environ.get("TORCHINDUCTOR_DEBUG_FUSION") == "1"
 benchmark_fusion: bool = os.environ.get("TORCHINDUCTOR_BENCHMARK_FUSION") == "1"
 enabled_metric_tables = os.environ.get("TORCHINDUCTOR_ENABLED_METRIC_TABLES", "")
 loop_ordering_after_fusion: bool = (
-    os.environ.get(
-        "TORCHINDUCTOR_LOOP_ORDERING_AFTER_FUSION", "0" if is_fbcode() else "1"
-    )
-    == "1"
+    os.environ.get("TORCHINDUCTOR_LOOP_ORDERING_AFTER_FUSION", "1") == "1"
 )
 loop_reindexing_after_fusion: bool = (
     os.environ.get("TORCHINDUCTOR_LOOP_REINDEXING_AFTER_FUSION", "1") == "1"
@@ -1376,7 +1341,7 @@ debug_index_asserts = False
 
 # warnings intended for PyTorch developers, disable for point releases
 is_nightly_or_source = "dev" in torch.__version__ or "git" in torch.__version__
-developer_warnings = is_fbcode() or is_nightly_or_source
+developer_warnings = is_nightly_or_source
 
 # This pattern matches a special usage of scatter
 # 1. It's applied to a constant tensor
@@ -1682,27 +1647,12 @@ class aten_distributed_optimizations:
     allow_comms_decompositions: bool = False
 
 
-def parallel_compile_enabled_internally() -> bool:
-    """
-    TODO: Remove when parallel compiled is fully enabled internally. For rollout, use a
-    knob to enable / disable. The justknob should not be performed at import, however.
-    So for fbcode, we assign compile_threads to 'None' below and initialize lazily in
-    async_compile.py.
-    """
-    ENABLE_PARALLEL_COMPILE_VERSION = 1
-
-    jk_name = "pytorch/inductor:enable_parallel_compile_version"
-    version = torch._utils_internal.justknobs_getval_int(jk_name)
-    return ENABLE_PARALLEL_COMPILE_VERSION >= version
-
-
 def decide_compile_threads() -> int:
     """
     Here are the precedence to decide compile_threads
     1. User can override it by TORCHINDUCTOR_COMPILE_THREADS.  One may want to disable async compiling by
        setting this to 1 to make pdb happy.
-    2. Set to 1 if it's win32 platform
-    3. decide by the number of CPU cores
+    2. decide by the number of CPU cores
     """
     import logging
 
@@ -1713,24 +1663,18 @@ def decide_compile_threads() -> int:
     if "TORCHINDUCTOR_COMPILE_THREADS" in os.environ:
         compile_threads = int(os.environ["TORCHINDUCTOR_COMPILE_THREADS"])
         log.info("compile_threads set to %d via env", compile_threads)
-    elif sys.platform == "win32":
-        compile_threads = 1
-        log.info("compile_threads set to 1 for win32")
-    elif is_fbcode() and not parallel_compile_enabled_internally():
-        compile_threads = 1
-        log.info("compile_threads set to 1 in fbcode")
-    else:
-        cpu_count = torch._utils.cpu_count()
-        if not cpu_count:
-            raise AssertionError(f"expected nonzero cpu_count, got {cpu_count}")
-        compile_threads = min(32, cpu_count)
-        log.info("compile_threads set to %d", compile_threads)
+        return compile_threads
+
+    cpu_count = torch._utils.cpu_count()
+    if not cpu_count:
+        raise AssertionError(f"expected nonzero cpu_count, got {cpu_count}")
+    compile_threads = min(32, cpu_count)
+    log.info("compile_threads set to %d", compile_threads)
 
     return compile_threads
 
 
-# TODO: Set directly after internal rollout.
-compile_threads: int | None = None if is_fbcode() else decide_compile_threads()
+compile_threads: int | None = decide_compile_threads()
 
 
 def decide_compile_worker_mode() -> str:
@@ -1837,21 +1781,7 @@ use_launch_metadata_schema: bool = (
 
 # gemm autotuning global cache dir
 global_cache_dir: str | None
-if is_fbcode():
-    try:
-        from libfb.py import parutil
-
-        if __package__:
-            global_cache_dir = parutil.get_dir_path(
-                os.path.join(__package__.replace(".", os.sep), "fb/cache")
-            )
-        else:
-            global_cache_dir = parutil.get_dir_path("fb/cache")
-    except (ValueError, ImportError):
-        global_cache_dir = None
-
-else:
-    global_cache_dir = None
+global_cache_dir = None
 
 # If kernel is fused, the name is generated from the origin node op names
 # for larger kernels limit this
@@ -1930,7 +1860,7 @@ _raise_error_for_testing = False
 
 # Use fp64 for unbacked float scalars (from .item()) in Triton kernel signatures
 # to preserve precision. When False, uses fp32 (legacy behavior with precision loss).
-_use_fp64_for_unbacked_floats: bool = not is_fbcode()
+_use_fp64_for_unbacked_floats: bool = True
 
 _profile_var = os.environ.get("TORCHINDUCTOR_PROFILE", "")
 profile_bandwidth = _profile_var != ""
@@ -2034,12 +1964,6 @@ enable_autograd_for_aot: bool = False
 
 def get_worker_log_path() -> str | None:
     log_loc = None
-    if is_fbcode():
-        mast_job_name = os.environ.get("MAST_HPC_JOB_NAME", None)
-        global_rank = os.environ.get("ROLE_RANK", "0")
-
-        if mast_job_name is not None:
-            log_loc = f"/logs/dedicated_log_torch_compile_worker_rank{global_rank}"
 
     return log_loc
 
@@ -2372,7 +2296,7 @@ class triton:
     cudagraph_trees_generation_cloning: Literal["user_visible"] | None = None
 
     # Enable cudagraph support for mutated inputs from prior cudagraph pool
-    cudagraph_support_input_mutation = not is_fbcode()
+    cudagraph_support_input_mutation = True
 
     # Maximal number of allowed cudagraph re-record for a function and
     # a cudagraph node due to static input tensor address changes or
@@ -2624,8 +2548,8 @@ class triton:
     # emits a one-time FutureWarning before falling back to masked indexing.
     #
     # TODO(#191012): remove use_block_ptr entirely (this flag + the block-pointer
-    # codegen path in codegen/triton.py) once downstream backends still on block
-    # pointers (e.g. MTIA) migrate.
+    # codegen path in codegen/triton.py) once the backends still on block
+    # pointers migrate.
     use_block_ptr = False
 
     # (Experimental)
@@ -2730,8 +2654,7 @@ class triton:
     enable_pdl = os.environ.get("TORCHINDUCTOR_ENABLE_PDL", "0") == "1"
 
     mix_order_reduction = (
-        os.environ.get("TORCHINDUCTOR_MIX_ORDER_REDUCTION", "0" if is_fbcode() else "1")
-        == "1"
+        os.environ.get("TORCHINDUCTOR_MIX_ORDER_REDUCTION", "1") == "1"
     )
     mix_order_reduction_initial_xblock = 1
 
@@ -2844,12 +2767,12 @@ class aot_inductor:
     debug_compile = os.environ.get("AOT_INDUCTOR_DEBUG_COMPILE", "0") == "1"
     debug_symbols = os.environ.get("AOT_INDUCTOR_DEBUG_SYMBOLS", "0") == "1"
 
-    # Enable frame pointers for profiling tools (e.g. strobelight)
+    # Enable frame pointers for profiling tools
     enable_frame_pointer = (
         os.environ.get("AOT_INDUCTOR_ENABLE_FRAME_POINTER", "1") == "1"
     )
 
-    # Enable lightweight line tables for profiling tools (e.g. strobelight)
+    # Enable lightweight line tables for profiling tools
     enable_line_tables = os.environ.get("AOT_INDUCTOR_ENABLE_LINE_TABLES", "1") == "1"
 
     # Annotate generated main wrapper function, i.e. AOTInductorModel::run_impl,
@@ -2958,7 +2881,6 @@ class aot_inductor:
     )
 
     # Experimental. Flag to control whether to include weight in .so
-    # Not supported for cross_target_platform="windows".
     package_constants_in_so: bool = True
 
     # Experimental. Flag to control whether to package weight separately on disk and which
@@ -2976,7 +2898,7 @@ class aot_inductor:
     package_constants_on_disk_format: str | None = None
 
     # Experimental.  Controls automatic precompiling of common AOTI include files.
-    precompile_headers: bool = not is_fbcode()
+    precompile_headers: bool = True
 
     # Embed generated kernel binary files into model.so
     embed_kernel_binary: bool | None = None
@@ -3011,20 +2933,6 @@ class aot_inductor:
 
     # Whether the compiled .so should link to libtorch
     link_libtorch: bool = True
-
-    # Currently the only valid option is "windows".
-    # We'll use x86_64-w64-mingw32-gcc to cross-compile a .dll file
-    # If using cuda, you also need to set WINDOWS_CUDA_HOME env var
-    # to point to windows CUDA toolkit.
-    # Example: WINDOWS_CUDA_HOME=cuda-windows-base/cuda_cudart/cudart/
-    # The path should contain lib cuda and lib cudart
-    cross_target_platform: str | None = None
-
-    # If link_libtorch is False and cross_target_platform is windows,
-    # a library needs to be provided to provide the shim implementations.
-    aoti_shim_library: str | list[str] | None = None
-    aoti_shim_library_path: str | None = None
-
 
 # a convenient class that automatically sets a group of the configs in aot_inductor
 # it should only control the flags in aot_inductor.
@@ -3155,16 +3063,6 @@ class cutlass:
         "TORCHINDUCTOR_CUTLASS_ENABLED_OPS", "all"
     )
 
-    # Whether to consult the binary remote cache
-    use_binary_remote_cache: bool = True
-
-    # Whether to upload compiled kernels to remote cache
-    upload_to_binary_remote_cache: bool = False
-
-    # Whether to force upload if the key already exists
-    # Use this to overwrite and handle cache pollution
-    binary_remote_cache_force_write: bool = False
-
     # Enable caching codegen of cuda templates.
     enable_caching_codegen: bool = True
 
@@ -3205,7 +3103,7 @@ class cuda(cutlass):
 @deprecated_alias_fields_from(cutlass)
 class xpu(cutlass):
     # Xe arch to use for SYCL kernel compilation.
-    # eg. 12, 20, which corresponding to Xe12(PVC) and Xe20 (BMG)
+    # For example, 20 corresponds to Xe20 (BMG).
     arch: str | None = None
     # oneAPI version to use for SYCL kernel compilation.
     # e.g. "20250201".
@@ -3218,17 +3116,13 @@ class xpu(cutlass):
 class rocm:
     """ROCm-specific inductor configuration (arch list, CK, origami, etc.)."""
 
-    # Offload arch list for device code compilation, e.g. ["gfx90a", "gfx942"].
+    # Offload arch list for device code compilation, e.g. ["gfx950"].
     # If empty, the `native` arch is used
     arch: list[str] = []
 
-    # Enable the CK backend for CDNA2 and CDNA3 only (for now)
+    # Enable the CK backend for CDNA3 only (for now)
     # Processor name reference: https://llvm.org/docs/AMDGPUUsage.html#processors
-    ck_supported_arch: list[Literal["gfx90a", "gfx942", "gfx950"]] = [
-        "gfx90a",
-        "gfx942",
-        "gfx950",
-    ]
+    ck_supported_arch: list[Literal["gfx950"]] = ["gfx950"]
 
     # Optimization level, use to balance compilation speed and runtime performance.
     # The type will not necessarily be comprehensive and won't be enforced at runtime.
@@ -3327,50 +3221,14 @@ class rocm:
     origami_topk: int = int(os.environ.get("TORCHINDUCTOR_ORIGAMI_TOPK", "6"))
 
 
-# Backend to use for CPU codegen either "cpp" or "triton" (experimental) or "halide" (experimental) or "pallas" (experimental)
-cpu_backend: Literal["cpp", "triton", "halide", "pallas"] = "cpp"
+# Backend to use for CPU codegen either "cpp" or "triton" (experimental)
+cpu_backend: Literal["cpp", "triton"] = "cpp"
 
-# Backend to use for CUDA codegen either
-# "triton", "halide" (experimental) or "pallas" (experimental)
-cuda_backend: Literal["triton", "halide", "pallas"] = "triton"
-
-# Backend to use for TPU codegen
-tpu_backend: Literal["pallas"] = "pallas"
+# Backend to use for CUDA codegen
+cuda_backend: Literal["triton"] = "triton"
 
 # Backend to use for XPU codegen either "triton"
 xpu_backend: Literal["triton"] = "triton"
-
-
-class mtia:
-    # Configuration to force inductor to never use welford reductions for MTIA backend
-    disable_welford_reduction = False
-
-
-class halide:
-    # Base halide target to use for CPU devices
-    cpu_target = "host"
-
-    # Base halide target to use for CUDA devices
-    gpu_target = "host-cuda"
-
-    # Halide autoscheduler to use, choices are:
-    # "Anderson2021" (gpu-only), "Li2018", "Adams2019" (cpu-only), or "Mullapudi2016" (cpu-only)
-    scheduler_cuda: Literal["Anderson2021", "Li2018", "Adams2019", "Mullapudi2016"] = (
-        "Anderson2021"
-    )
-    scheduler_cpu: Literal["Anderson2021", "Li2018", "Adams2019", "Mullapudi2016"] = (
-        "Adams2019"
-    )
-
-    # Controls `no_asserts` flag passed to Halide target (warning: can false positive)
-    asserts = False
-
-    # Controls `debug` flag passed to Halide target
-    debug = False
-
-    # Enable (or fallback on) scan kernels such as cumsum
-    # Halide autoschedulers struggle with these kernels
-    scan_kernels = False
 
 
 # create a directory containing lots of debug information

@@ -10,6 +10,7 @@
 #include <ATen/TensorUtils.h>
 #include <ATen/native/TensorIterator.h>
 #include <ATen/native/TransposeType.h>
+#include <algorithm>
 #include <limits>
 #include <string_view>
 #include <type_traits>
@@ -17,15 +18,11 @@
 #include <cstring>
 #include <cctype>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/arange.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_like.h>
 #include <ATen/ops/empty_strided.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 namespace at::native {
 
@@ -386,7 +383,7 @@ inline Tensor _move_to_end(const Tensor& self, IntArrayRef axes) {
   perm.reserve(static_cast<size_t>(std::max<int64_t>(0, ndim)));
 
   for (const auto i : c10::irange(ndim)) {
-    auto it = std::find(a.begin(), a.end(), i);
+    auto it = std::ranges::find(a, i);
     if (it == a.end()) {
        perm.push_back(i);
     }
@@ -443,9 +440,7 @@ inline std::tuple<DimVector, DimVector, int64_t> _compute_geometry_for_Q(
 
 inline bool svd_uses_cusolver(const Tensor& A) {
   // if cusolver is available, it is used unconditionally
-  return A.is_cuda()
-         && at::globalContext().hasCuSOLVER()
-         && at::globalContext().linalgPreferredBackend() != at::LinalgBackend::Magma;
+  return A.is_cuda() && at::globalContext().hasCuSOLVER();
 }
 
 

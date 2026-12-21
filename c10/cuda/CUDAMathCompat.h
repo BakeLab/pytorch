@@ -9,6 +9,12 @@
 #include <c10/util/Exception.h>
 
 #ifdef __HIPCC__
+#include <numeric>
+#else
+#include <cuda/std/numeric>
+#endif
+
+#ifdef __HIPCC__
 #define __MATH_FUNCTIONS_DECL__ inline C10_DEVICE
 #else /* __HIPCC__ */
 #ifdef __CUDACC_RTC__
@@ -91,12 +97,11 @@ __MATH_FUNCTIONS_DECL__ double max(double x, double y) {
   return ::fmax(x, y);
 }
 
-__MATH_FUNCTIONS_DECL__ float min(float x, float y) {
-  return ::fminf(x, y);
-}
-__MATH_FUNCTIONS_DECL__ double min(double x, double y) {
-  return ::fmin(x, y);
-}
+#ifdef __HIPCC__
+using ::std::midpoint;
+#else
+using ::cuda::std::midpoint;
+#endif
 
 __MATH_FUNCTIONS_DECL__ float pow(float x, float y) {
   return ::powf(x, y);
@@ -138,13 +143,6 @@ __MATH_FUNCTIONS_DECL__ float tanh(float x) {
 }
 __MATH_FUNCTIONS_DECL__ double tanh(double x) {
   return ::tanh(x);
-}
-
-__MATH_FUNCTIONS_DECL__ float normcdf(float x) {
-  return ::normcdff(x);
-}
-__MATH_FUNCTIONS_DECL__ double normcdf(double x) {
-  return ::normcdf(x);
 }
 
 } // namespace c10::cuda::compat

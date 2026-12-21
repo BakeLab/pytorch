@@ -6,7 +6,6 @@
 #include <ATen/core/Tensor.h>
 #include <c10/util/irange.h>
 #include <torch/csrc/python_headers.h>
-#include <initializer_list>
 #include <tuple>
 
 #include <torch/csrc/Dtype.h>
@@ -17,6 +16,8 @@
 #include <torch/csrc/autograd/variable.h>
 #include <torch/csrc/utils/python_numbers.h>
 #include <torch/csrc/utils/tensor_qschemes.h>
+
+#include <ranges>
 
 namespace torch::autograd::utils {
 
@@ -86,8 +87,8 @@ inline PyObject* wrap(at::QScheme qscheme) {
 inline PyObject* wrap(at::TensorList tl) {
   auto r = THPObjectPtr{PyTuple_New(static_cast<Py_ssize_t>(tl.size()))};
   TORCH_CHECK_PYTHON(r);
-  for (const auto i : c10::irange(tl.size())) {
-    PyTuple_SET_ITEM(r.get(), i, wrap(tl[i]));
+  for (auto&& [i, tl_elem] : std::views::enumerate(tl)) {
+    PyTuple_SET_ITEM(r.get(), i, wrap(tl_elem));
   }
   return r.release();
 }
@@ -95,8 +96,8 @@ inline PyObject* wrap(at::TensorList tl) {
 inline PyObject* wrap(at::IntArrayRef list) {
   auto r = THPObjectPtr{PyTuple_New(static_cast<Py_ssize_t>(list.size()))};
   TORCH_CHECK_PYTHON(r);
-  for (const auto i : c10::irange(list.size())) {
-    PyTuple_SET_ITEM(r.get(), i, wrap(list[i]));
+  for (auto&& [i, list_elem] : std::views::enumerate(list)) {
+    PyTuple_SET_ITEM(r.get(), i, wrap(list_elem));
   }
   return r.release();
 }
@@ -111,7 +112,7 @@ void apply_with_idx_impl(
     const F& f,
     Tuple& t,
     std::index_sequence<Is...> /*indices*/) {
-  (void)std::initializer_list<int>{(f(std::get<Is>(t), Is), 0)...};
+  (f(std::get<Is>(t), Is), ...);
 }
 
 // For tuple(a, b, c), calls f(a, 0), f(b, 1), f(c, 2)

@@ -1,12 +1,9 @@
-#include <limits>
 
 #include <ATen/ATen.h>
 #include <ATen/cuda/CUDAConfig.h>
 
 #if AT_CUDNN_ENABLED()
-#include <ATen/cudnn/cudnn-wrapper.h>
 #if defined(__has_include) && __has_include(<cudnn_frontend_version.h>)
-#include <cudnn_frontend_version.h>
 #endif
 #endif
 
@@ -45,7 +42,6 @@ bool has_aligned_varlen_layout(const Tensor& tensor) {
 } // namespace at::native
 
 #if defined(USE_ROCM) || !AT_CUDNN_ENABLED() || !defined(CUDNN_VERSION) || \
-    (defined(CUDNN_VERSION) && CUDNN_VERSION < 8900) ||                    \
     !defined(CUDNN_FRONTEND_VERSION) ||                                    \
     (defined(CUDNN_FRONTEND_VERSION) && CUDNN_FRONTEND_VERSION < 10100)
 namespace at {
@@ -163,12 +159,9 @@ void run_cudnn_SDP_bprop_nestedtensor(
 } // namespace native
 } // namespace at
 
-#else // AT_CUDNN_ENABLED && CUDNN_VERSION >= 8900 && CUDNN_FRONTEND_VERSION >=
-      // 10100
+#else // AT_CUDNN_ENABLED && CUDNN_FRONTEND_VERSION >= 10100
 #include <cudnn_frontend.h>
 
-#include <ATen/cuda/CUDAContext.h>
-#include <ATen/cudnn/Handle.h>
 #include <ATen/native/cudnn/MHA.h>
 #include <ATen/native/transformers/cuda/sdp_utils.h>
 #include <ATen/native/transformers/sdp_utils.h>
@@ -205,9 +198,9 @@ static void check_cudnn_sdpa_execution(fe::error_t err) {
 
   const auto error_message = err.get_message();
   const bool is_cuda_oom =
-      error_message.find("err 2 != CUDA_SUCCESS") != std::string::npos ||
-      error_message.find("CUDA_ERROR_OUT_OF_MEMORY") != std::string::npos ||
-      error_message.find("cudaErrorMemoryAllocation") != std::string::npos;
+      error_message.contains("err 2 != CUDA_SUCCESS") ||
+      error_message.contains("CUDA_ERROR_OUT_OF_MEMORY") ||
+      error_message.contains("cudaErrorMemoryAllocation");
   TORCH_CHECK(
       false,
       "cuDNN SDPA execution failed with error code ",

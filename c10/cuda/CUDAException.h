@@ -4,6 +4,11 @@
 #include <c10/cuda/CUDAMacros.h>
 #include <c10/cuda/CUDAMiscFunctions.h>
 #include <c10/macros/Macros.h>
+
+#if defined(USE_ROCM) && defined(__noinline__)
+#undef __noinline__
+#endif
+
 #include <c10/util/Exception.h>
 #include <c10/util/irange.h>
 #include <cuda.h>
@@ -12,7 +17,7 @@
 
 // Note [CHECK macro]
 // ~~~~~~~~~~~~~~~~~~
-// This is a macro so that AT_ERROR can get accurate __LINE__
+// This is a macro so that the check can get accurate __LINE__
 // and __FILE__ information.  We could split this into a short
 // macro and a function implementation if we pass along __LINE__
 // and __FILE__, but no one has found this worth doing.

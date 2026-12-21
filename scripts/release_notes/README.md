@@ -69,7 +69,6 @@ The categories are as follow:
 
 * jit: Everything related to the jit (including tensorexpr)
 * quantization: Everything related to the quantization mode/passes/operators
-* mobile: Everything related to the mobile build/ops/features
 * onnx: Everything related to onnx
 * caffe2: Everything that happens in the caffe2 folder. No need to add any topics here as these are ignored (they don’t make it into the final release notes)
 * distributed: Everything related to distributed training and rpc
@@ -84,7 +83,6 @@ The categories are as follow:
 * composability: Everything related to the dispatcher and ATen native binding
 * fx: Everything related to torch.fx
 * code_coverage: Everything related to the code coverage tool
-* vulkan: Everything related to vulkan support (mobile GPU backend)
 * skip: Everything that is not end user or dev facing like code refactoring or internal implementation changes
 * frontend: To ease your future work, we split things here (may be merged in the final document)
     * python_api

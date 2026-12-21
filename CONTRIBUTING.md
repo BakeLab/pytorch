@@ -60,9 +60,6 @@ aspects of contributing to PyTorch.
   - [GDB integration](#gdb-integration)
   - [C++ stacktraces](#c-stacktraces)
 - [CUDA development tips](#cuda-development-tips)
-- [Windows development tips](#windows-development-tips)
-  - [Known MSVC (and MSVC with NVCC) bugs](#known-msvc-and-msvc-with-nvcc-bugs)
-  - [Building on legacy code and CUDA](#building-on-legacy-code-and-cuda)
 - [Linting before committing](#linting-before-committing)
 - [CI failure tips](#ci-failure-tips)
   - [Which commit is used in CI?](#which-commit-is-used-in-ci)
@@ -320,7 +317,7 @@ Follow the instructions for [installing PyTorch from source](https://github.com/
     Could not find .../pytorch/third_party/pybind11/CMakeLists.txt
     ```
     remove any `submodule.*` settings in your local git config (`.git/config` of your pytorch repo) and try again.
-* If you're a Windows contributor, please check out [Best Practices](https://github.com/pytorch/pytorch/wiki/Best-Practices-to-Edit-and-Compile-Pytorch-Source-Code-On-Windows).
+* For help with any part of the contributing process, please don’t hesitate to utilize our Zoom office hours! See details [here](https://github.com/pytorch/pytorch/wiki/Dev-Infra-Office-Hours)
 
 ## Nightly Checkout & Pull
 
@@ -334,21 +331,21 @@ You can use this script to check out a new nightly branch with the following:
 
 ```bash
 ./tools/nightly.py checkout -b my-nightly-branch
-source venv/bin/activate  # or `. .\venv\Scripts\activate` on Windows
+source venv/bin/activate
 ```
 
 To install the nightly binaries built with CUDA, you can pass in the flag `--cuda`:
 
 ```bash
 ./tools/nightly.py checkout -b my-nightly-branch --cuda
-source venv/bin/activate  # or `. .\venv\Scripts\activate` on Windows
+source venv/bin/activate
 ```
 
 To install the nightly binaries built with ROCm, you can pass in the flag `--rocm`:
 
 ```bash
 ./tools/nightly.py checkout -b my-nightly-branch --rocm
-source venv/bin/activate  # or `. .\venv\Scripts\activate` on Windows
+source venv/bin/activate
 ```
 
 Pass `--rocm preview` to opt into the moving ROCm preview channel. Bare
@@ -358,7 +355,7 @@ You can also use this tool to pull the nightly commits into the current branch:
 
 ```bash
 ./tools/nightly.py pull
-source venv/bin/activate  # or `. .\venv\Scripts\activate` on Windows
+source venv/bin/activate
 ```
 
 To create the virtual environment with a specific Python interpreter, you can
@@ -366,7 +363,7 @@ pass in the `--python` argument:
 
 ```bash
 ./tools/nightly.py --python /path/to/python3.12
-source venv/bin/activate  # or `. .\venv\Scripts\activate` on Windows
+source venv/bin/activate
 ```
 
 Pulling will recreate a fresh virtual environment and reinstall the development
@@ -405,7 +402,6 @@ dependencies as well as the nightly binaries into the repo directory.
           [miopen](aten/src/ATen/native/miopen) [cudnn](aten/src/ATen/native/cudnn)
           - implementations of operators which simply bind to some
             backend library.
-        * [quantized](aten/src/ATen/native/quantized/) - Quantized tensor (i.e. QTensor) operation implementations. [README](aten/src/ATen/native/quantized/README.md) contains details including how to implement native quantized operations.
 * [torch](torch) - The actual PyTorch library. Everything that is not
   in [csrc](torch/csrc) is a Python module, following the PyTorch Python
   frontend module structure.
@@ -429,20 +425,16 @@ dependencies as well as the nightly binaries into the repo directory.
     automatic differentiation support.
   * [test_nn.py](test/test_nn.py) - Tests for NN operators and
     their automatic differentiation.
-  * [test_jit.py](test/test_jit.py) - Tests for the JIT compiler
     and TorchScript.
   * ...
   * [cpp](test/cpp) - C++ unit tests for PyTorch C++ frontend.
-    * [api](test/cpp/api) - [README](test/cpp/api/README.md)
     * [jit](test/cpp/jit) - [README](test/cpp/jit/README.md)
   * [expect](test/expect) - Automatically generated "expect" files
     which are used to compare against expected output.
-  * [onnx](test/onnx) - Tests for ONNX export functionality,
-    using both PyTorch and Caffe2.
-* [caffe2](caffe2) - The Caffe2 library.
-  * [core](caffe2/core) - Core files of Caffe2, e.g., tensor, workspace,
-    blobs, etc.
-  * ...
+  * [onnx](test/onnx) - Tests for ONNX export functionality.
+* [caffe2](caffe2) - What is left of the Caffe2 tree.
+  * [serialize](caffe2/serialize) - The zip container behind
+    `torch.save` / `torch.load`.
 
 ## AI-Assisted Development
 
@@ -596,12 +588,12 @@ is `./build/bin/FILENAME --gtest_filter=TESTSUITE.TESTNAME`, where
 `TESTNAME` is the name of the test you'd like to run and `TESTSUITE` is
 the suite that test is defined in.
 
-For example, if you wanted to run the test `MayContainAlias`, which
-is part of the test suite `ContainerAliasingTest` in the file
-`test/cpp/jit/test_alias_analysis.cpp`, the command would be:
+For example, if you wanted to run the test `AllTokens`, which
+is part of the test suite `LexerTest` in the file
+`test/cpp/jit/test_lexer.cpp`, the command would be:
 
 ```bash
-./build/bin/test_jit --gtest_filter=ContainerAliasingTest.MayContainAlias
+./build/bin/test_jit --gtest_filter=LexerTest.AllTokens
 ```
 
 
@@ -933,7 +925,7 @@ specific build of PyTorch. To set one up:
 
 ```bash
 python -m venv pytorch-myfeature
-source pytorch-myfeature/bin/activate  # or `& .\pytorch-myfeature\Scripts\Activate.ps1` on Windows
+source pytorch-myfeature/bin/activate
 # if you run python now, torch will NOT be installed
 python -m pip install --no-build-isolation -v -e .
 ```
@@ -959,30 +951,21 @@ On the initial build, you can also speed things up by disabling the features you
 
 - `DEBUG=1` will enable debug builds (this should rarely be used) (-g -O0)
 - `REL_WITH_DEB_INFO=1` will enable debug symbols with optimizations (-g -O3)
-- `USE_DISTRIBUTED=0` will disable distributed (c10d, gloo, mpi, etc.) build.
+- `USE_DISTRIBUTED=0` will disable distributed (c10d, gloo, etc.) build.
 - `USE_MKLDNN=0` will disable using MKL-DNN.
 - `USE_CUDA=0` will disable compiling CUDA.
 - `BUILD_TEST=0` will disable building C++ test binaries.
 - `USE_FBGEMM=0` will disable using FBGEMM (quantized 8-bit server operators).
-- `USE_XNNPACK=0` will disable compiling with XNNPACK.
 - `USE_FLASH_ATTENTION=0` and `USE_MEM_EFF_ATTENTION=0` will disable compiling flash attention and memory efficient kernels respectively.
-- `BUILD_LAZY_TS_BACKEND=0` will disable the lazy TorchScript backend (Lazy Tensor Core).
-- `USE_PYTORCH_QNNPACK=0` will disable PyTorch's internal QNNPACK quantized kernels.
-- `USE_CPU_VECTORIZATION=0` will disable building vectorized CPU kernel variants (AVX2, AVX512, VSX, ZVECTOR, SVE). Only the scalar DEFAULT kernels are built. Fine for correctness/dispatch work; not for CPU benchmarking.
-- `USE_COLORIZE_OUTPUT=1` will colorize compiler output for easier reading.
-- `TORCH_NATIVE_AOT=0` will disable the native-AOT stage-2 step (exporting the DSL kernels and embedding them into `libtorch_cuda`; see `tools/native_aot/build_stage2.py`, whose module docstring lists these in the order they are checked). Stage 2 already skips itself when the platform is not Linux, when the built torch does not import or was built without CUDA, when no toolchain targets this backend, when CUDA is older than 13 or cannot be determined, when the interpreter has no published DSL wheel and none is installed, when `BUILD_SHARED_LIBS=OFF` leaves a static `torch_cuda` that cannot take the version script, when nothing declares kernels, and when no op declares a target compatible with a supported arch -- note that with `TORCH_CUDA_ARCH_LIST` unset it exports for whatever GPU is present, so a GPU compatible with a declared target does not hit that last one. Once it decides it *will* export, a missing DSL wheel is a hard error rather than a skip, so this is the switch to use when you want a build without the DSL toolchain installed.
-
-  Native-AOT export for supported Hopper and Blackwell targets requires Triton at
-  build time alongside CuTeDSL. Install the pinned Triton wheel with
-  `bash scripts/install_triton_wheel.sh`. Embedded Triton kernels do not require
-  the Triton Python package at runtime.
+- `USE_CPU_VECTORIZATION=0` will disable building vectorized CPU kernel variants (AVX2, AVX512). Only the scalar DEFAULT kernels are built. Fine for correctness/dispatch work; not for CPU benchmarking.
+- `TORCH_NATIVE_AOT=0` will disable the native-AOT stage-2 step (exporting the DSL kernels and embedding them into `libtorch_cuda`; see `tools/native_aot/build_stage2.py`, whose module docstring lists these in the order they are checked). Stage 2 already skips itself when the platform is not Linux, when the built torch does not import or was built without CUDA, when no toolchain targets this backend, when CUDA is older than 13 or cannot be determined, when the interpreter has no published DSL wheel and none is installed, when `BUILD_SHARED_LIBS=OFF` leaves a static `torch_cuda` that cannot take the version script, when nothing declares kernels, and when no supported arch is targeted -- note that with `TORCH_CUDA_ARCH_LIST` unset it exports for whatever GPU is present, so a machine with a supported GPU does not hit that last one. Once it decides it *will* export, a missing DSL wheel is a hard error rather than a skip, so this is the switch to use when you want a build without the DSL toolchain installed.
 
 The full list of build environment variables, what each one does, and how it reaches CMake is
 documented at the top of [`cmake/EnvVarForwarding.cmake`](./cmake/EnvVarForwarding.cmake).
 
 For example, a good default for the most minimal build is to add to your bashrc is:
 ```bash
-alias BUILD_CONFIG='CMAKE_GENERATOR=Ninja USE_DISTRIBUTED=0 USE_FLASH_ATTENTION=0 USE_MEM_EFF_ATTENTION=0 USE_MKLDNN=0 USE_CUDA=0 BUILD_TEST=0 USE_FBGEMM=0 USE_XNNPACK=0 BUILD_LAZY_TS_BACKEND=0 USE_PYTORCH_QNNPACK=0 USE_CPU_VECTORIZATION=0 USE_COLORIZE_OUTPUT=1'
+alias BUILD_CONFIG='CMAKE_GENERATOR=Ninja USE_DISTRIBUTED=0 USE_FLASH_ATTENTION=0 USE_MEM_EFF_ATTENTION=0 USE_CUDA=0 BUILD_TEST=0 USE_FBGEMM=0 USE_CPU_VECTORIZATION=0 USE_COLORIZE_OUTPUT=1'
 ```
 
 You can then re-enable features selectively
@@ -1276,7 +1259,7 @@ If you are working on the CUDA code, here are some useful CUDA debugging tips:
     This will be particularly helpful in debugging device code. However, it will
     slow down the build process for about 50% (compared to only `DEBUG=1`), so use wisely.
     Unlike `DEBUG`, it is read as a CMake variable rather than forwarded from the environment, so
-    pass it at install time (it has no effect on MSVC builds):
+    pass it at install time:
       ```bash
       python -m pip install -e . -v --no-build-isolation -C cmake.define.CUDA_DEVICE_DEBUG=1
       ```
@@ -1312,122 +1295,6 @@ If you are working on the CUDA code, here are some useful CUDA debugging tips:
    ```
 
   See more cuda development tips [here](https://github.com/pytorch/pytorch/wiki/CUDA-basics)
-
-## Windows development tips
-
-For building from source on Windows, consult
-[our documentation](https://pytorch.org/docs/stable/notes/windows.html) on it.
-
-Occasionally, you will write a patch which works on Linux, but fails CI on Windows.
-There are a few aspects in which MSVC (the Windows compiler toolchain we use) is stricter
-than Linux, which are worth keeping in mind when fixing these problems.
-
-1. Symbols are NOT exported by default on Windows; instead, you have to explicitly
-   mark a symbol as exported/imported in a header file with `__declspec(dllexport)` /
-   `__declspec(dllimport)`. We have codified this pattern into a set of macros
-   which follow the convention `*_API`, e.g., `TORCH_API` inside Caffe2, Aten and Torch.
-   (Every separate shared library needs a unique macro name, because symbol visibility
-   is on a per shared library basis. See c10/macros/Macros.h for more details.)
-
-   The upshot is if you see an "unresolved external" error in your Windows build, this
-   is probably because you forgot to mark a function with `*_API`. However, there is
-   one important counterexample to this principle: if you want a *templated* function
-   to be instantiated at the call site, do NOT mark it with `*_API` (if you do mark it,
-   you'll have to explicitly instantiate all of the specializations used by the call
-   sites.)
-
-2. If you link against a library, this does not make its dependencies transitively
-   visible. You must explicitly specify a link dependency against every library whose
-   symbols you use. (This is different from Linux where in most environments,
-   transitive dependencies can be used to fulfill unresolved symbols.)
-
-3. If you have a Windows box (we have a few on EC2 which you can request access to) and
-   you want to run the build, the easiest way is to just run `.ci/pytorch/win-build.sh`.
-   If you need to rebuild, run `REBUILD=1 .ci/pytorch/win-build.sh`.
-
-Even if you don't know anything about MSVC, you can use cmake to build simple programs on
-Windows; this can be helpful if you want to learn more about some peculiar linking behavior
-by reproducing it on a small example. Here's a simple example cmake file that defines
-two dynamic libraries, one linking with the other:
-
-```CMake
-project(myproject CXX)
-set(CMAKE_CXX_STANDARD 20)
-add_library(foo SHARED foo.cpp)
-add_library(bar SHARED bar.cpp)
-# NB: don't forget to __declspec(dllexport) at least one symbol from foo,
-# otherwise foo.lib will not be created.
-target_link_libraries(bar PUBLIC foo)
-```
-
-You can build it with:
-
-```bash
-mkdir build
-cd build
-cmake ..
-cmake --build .
-```
-
-### Known MSVC (and MSVC with NVCC) bugs
-
-The PyTorch codebase sometimes likes to use exciting C++ features, and
-these exciting features lead to exciting bugs in Windows compilers.
-To add insult to injury, the error messages will often not tell you
-which line of code actually induced the erroring template instantiation.
-
-We've found the most effective way to debug these problems is to
-carefully read over diffs, keeping in mind known bugs in MSVC/NVCC.
-Here are a few well known pitfalls and workarounds:
-
-* This is not actually a bug per se, but in general, code generated by MSVC
-  is more sensitive to memory errors; you may have written some code
-  that does a use-after-free or stack overflows; on Linux the code
-  might work, but on Windows your program will crash. ASAN may not
-  catch all of these problems: stay vigilant to the possibility that
-  your crash is due to a real memory problem.
-
-* `constexpr` generally works less well on MSVC.
-
-  * The idiom `static_assert(f() == f())` to test if `f` is constexpr
-    does not work; you'll get "error C2131: expression did not evaluate
-    to a constant". Don't use these asserts on Windows.
-    (Example: `c10/util/intrusive_ptr.h`)
-
-* (NVCC) Code you access inside a `static_assert` will eagerly be
-  evaluated as if it were device code, and so you might get an error
-  that the code is "not accessible".
-
-```cpp
-class A {
-  static A singleton_;
-  static constexpr inline A* singleton() {
-    return &singleton_;
-  }
-};
-static_assert(std::is_same(A*, decltype(A::singleton()))::value, "hmm");
-```
-
-* The compiler will run out of heap space if you attempt to compile files that
-  are too large. Splitting such files into separate files helps. This is why
-  the codegen shards large generated files (e.g. `VariableType.cpp` and
-  `RegisterCPU.cpp`); see Note [Sharded File] for details.
-
-* MSVC's preprocessor (but not the standard compiler) has a bug
-  where it incorrectly tokenizes raw string literals, ending when it sees a `"`.
-  This causes preprocessor tokens inside the literal like an`#endif`  to be incorrectly
-  treated as preprocessor directives. See https://godbolt.org/z/eVTIJq as an example.
-
-* Either MSVC or the Windows headers have a PURE macro defined and will replace
-  any occurrences of the PURE token in code with an empty string. This is why
-  we have AliasAnalysisKind::PURE_FUNCTION and not AliasAnalysisKind::PURE.
-  The same is likely true for other identifiers that we just didn't try to use yet.
-
-### Building on legacy code and CUDA
-
-CUDA, MSVC, and PyTorch versions are interdependent; please install matching versions. Current
-PyTorch requires CUDA 12.8+ and Visual Studio 2022 (17.X). Building PyTorch requires a C++20
-capable toolchain (GCC 11.3+, Clang 16+, or MSVC 2022).
 
 ## Linting before committing
 

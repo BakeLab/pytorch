@@ -14,19 +14,6 @@ namespace cuda {
 struct NVRTC;
 } // namespace cuda
 
-#ifdef _MSC_VER
-constexpr const char* CUDA_HELP =
-  "PyTorch splits its backend into two shared libraries: a CPU library "
-  "and a CUDA library; this error has occurred because you are trying "
-  "to use some CUDA functionality, but the CUDA library has not been "
-  "loaded by the dynamic linker for some reason.  The CUDA library MUST "
-  "be loaded, EVEN IF you don't directly use any symbols from the CUDA library! "
-  "One common culprit is a lack of -INCLUDE:?warp_size@cuda@at@@YAHXZ "
-  "in your link arguments; many dynamic linkers will delete dynamic library "
-  "dependencies if you don't depend on any of their symbols.  You can check "
-  "if this has occurred by using link on your binary to see if there is a "
-  "dependency on *_cuda.dll library.";
-#else
 constexpr const char* CUDA_HELP =
   "PyTorch splits its backend into two shared libraries: a CPU library "
   "and a CUDA library; this error has occurred because you are trying "
@@ -38,7 +25,6 @@ constexpr const char* CUDA_HELP =
   "depend on any of their symbols.  You can check if this has occurred by "
   "using ldd on your binary to see if there is a dependency on *_cuda.so "
   "library.";
-#endif
 
 // The CUDAHooksInterface is an omnibus interface for any CUDA functionality
 // which we may want to call into from CPU code (and thus must be dynamically
@@ -98,10 +84,6 @@ struct TORCH_API CUDAHooksInterface : AcceleratorHooksInterface {
     return false;
   }
 
-  virtual bool hasMAGMA() const {
-    return false;
-  }
-
   virtual bool hasCuDNN() const {
     return false;
   }
@@ -132,10 +114,6 @@ struct TORCH_API CUDAHooksInterface : AcceleratorHooksInterface {
 
   bool hasPrimaryContext(DeviceIndex device_index) const override {
     TORCH_CHECK(false, "Cannot call hasPrimaryContext(", device_index, ") without ATen_cuda library. ", CUDA_HELP);
-  }
-
-  virtual DeviceIndex current_device() const {
-    return -1;
   }
 
   Allocator* getPinnedMemoryAllocator() const override {
@@ -217,10 +195,6 @@ struct TORCH_API CUDAHooksInterface : AcceleratorHooksInterface {
 
   virtual void cuFFTClearPlanCache(DeviceIndex /*device_index*/) const {
     TORCH_CHECK(false, "Cannot access cuFFT plan cache without ATen_cuda library. ", CUDA_HELP);
-  }
-
-  virtual int getNumGPUs() const {
-    return 0;
   }
 
 #ifdef USE_ROCM

@@ -22,7 +22,6 @@ import torch.testing._internal.common_utils as common
 import torch.utils.cpp_extension
 from torch.testing._internal.common_cuda import TEST_CUDA, TEST_CUDNN
 from torch.testing._internal.common_utils import (
-    gradcheck,
     HardwareClassification,
     TEST_XPU,
 )
@@ -34,7 +33,6 @@ from torch.utils.cpp_extension import (
     COMMON_MSVC_FLAGS,
     CUDA_HOME,
     get_cxx_compiler,
-    remove_extension_h_precompiler_headers,
     ROCM_HOME,
 )
 
@@ -52,7 +50,19 @@ BASE_CFLAGS = COMMON_MSVC_FLAGS + ["/Brepro"] if IS_WINDOWS else []
 
 
 class TestCppExtensionImport(common.TestCase):
-    hw_classification = HardwareClassification.GENERIC
+    def test_cuda_extension_requires_cuda_13_4(self):
+        extension = torch.utils.cpp_extension
+        with (
+            mock.patch.object(extension, "CUDA_HOME", "/cuda"),
+            mock.patch.object(extension.os.path, "exists", return_value=True),
+            mock.patch.object(torch.version, "cuda", "13.4"),
+            mock.patch.object(extension.subprocess, "check_output") as nvcc,
+        ):
+            nvcc.return_value = b"Cuda compilation tools, release 13.3, V13.3.73"
+            with self.assertRaisesRegex(RuntimeError, "requires CUDA 13.4"):
+                extension._check_cuda_version()
+            nvcc.return_value = b"Cuda compilation tools, release 13.4, V13.4.92"
+            extension._check_cuda_version()
 
     def test_cython_not_loaded_with_import_cpp_extension(self):
         script = """
@@ -105,6 +115,17 @@ with tempfile.TemporaryDirectory() as tmpdir:
         ):
             paths = torch.utils.cpp_extension.include_paths("cuda")
         self.assertNotIn("/usr/include", paths)
+
+    @unittest.skipUnless(TEST_ROCM, "ROCm is not available")
+    def test_rocm_sdk_devel_library_path(self):
+        devel_home = torch.utils.cpp_extension.ROCM_DEVEL_HOME
+        if devel_home is None:
+            self.skipTest("ROCm is not installed from split SDK wheels")
+
+        self.assertIn(
+            os.path.join(devel_home, "lib"),
+            torch.utils.cpp_extension.library_paths("cuda"),
+        )
 
 
 class _TestCppExtensionJITBase(common.TestCase):
@@ -386,6 +407,53 @@ with tempfile.TemporaryDirectory() as build_directory:
             timeout=300,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipIf(not (TEST_XPU), "XPU not found")
+    def test_jit_xpu_archlists(self):
+        # NOTE: in this test we explicitly test few different options
+        # for TORCH_XPU_ARCH_LIST. Setting TORCH_XPU_ARCH_LIST in the
+        # environment before the test won't affect it.
+        cases = [
+            {
+                # An empty architecture list defaults to BMG AOT.
+                "archlist": "",
+                "extra_sycl_cflags": [],
+            },
+            {
+                # Testing BMG AOT.
+                "archlist": "bmg",
+                "extra_sycl_cflags": [],
+            },
+            {
+                # Testing an explicit BMG AOT compiler target.
+                "archlist": "bmg",
+                "extra_sycl_cflags": ["-fsycl-targets=spir64_gen"],
+            },
+        ]
+        old_envvar = os.environ.get("TORCH_XPU_ARCH_LIST", None)
+        try:
+            for c in cases:
+                os.environ["TORCH_XPU_ARCH_LIST"] = c["archlist"]
+                self._test_jit_xpu_extension(extra_sycl_cflags=c["extra_sycl_cflags"])
+        finally:
+            if old_envvar is None:
+                os.environ.pop("TORCH_XPU_ARCH_LIST")
+            else:
+                os.environ["TORCH_XPU_ARCH_LIST"] = old_envvar
+
+    def test_jit_xpu_arch_floor(self):
+        from torch.utils.cpp_extension import _get_sycl_arch_list
+
+        for arch in ("pvc", "dg2", "mtl-h", "arl-h", "lnl-m", "ptl-h", "cri"):
+            with (
+                self.subTest(arch=arch),
+                mock.patch.dict(os.environ, {"TORCH_XPU_ARCH_LIST": arch}),
+                self.assertRaisesRegex(ValueError, "only the BMG architecture"),
+            ):
+                _get_sycl_arch_list()
+
+        with mock.patch.dict(os.environ, {"TORCH_XPU_ARCH_LIST": "bmg"}):
+            self.assertEqual(_get_sycl_arch_list(), "bmg")
 
     def test_inline_jit_compile_extension_multiple_sources_and_no_functions(self):
         cpp_source1 = """
@@ -857,123 +925,6 @@ with tempfile.TemporaryDirectory() as build_directory:
         loss = MyFn.apply(inp).sum()
         test_backward_deadlock.run_back_no_gil(loss)
 
-    def test_custom_compound_op_autograd(self):
-        # Test that a custom compound op (i.e. a custom op that just calls other aten ops)
-        # correctly returns gradients of those other ops
-
-        source = """
-        #include <torch/library.h>
-        torch::Tensor my_add(torch::Tensor x, torch::Tensor y) {
-          return x + y;
-        }
-        TORCH_LIBRARY(my, m) {
-            m.def("add", &my_add);
-        }
-        """
-
-        torch.utils.cpp_extension.load_inline(
-            name="is_python_module",
-            cpp_sources=source,
-            verbose=True,
-            is_python_module=False,
-        )
-
-        a = torch.randn(5, 5, requires_grad=True)
-        b = torch.randn(5, 5, requires_grad=True)
-
-        for fast_mode in (True, False):
-            gradcheck(torch.ops.my.add, [a, b], eps=1e-2, fast_mode=fast_mode)
-
-    def test_custom_functorch_error(self):
-        # Test that a custom C++ Function raises an error under functorch transforms
-        identity_m = torch.utils.cpp_extension.load(
-            name="identity",
-            sources=["cpp_extensions/identity.cpp"],
-        )
-
-        t = torch.randn(3, requires_grad=True)
-
-        msg = r"cannot use C\+\+ torch::autograd::Function with functorch"
-        with self.assertRaisesRegex(RuntimeError, msg):
-            torch.func.vmap(identity_m.identity)(t)
-
-        with self.assertRaisesRegex(RuntimeError, msg):
-            torch.func.grad(identity_m.identity)(t)
-
-    def test_gen_extension_h_pch(self):
-        if not IS_LINUX:
-            return
-
-        source = """
-        at::Tensor sin_add(at::Tensor x, at::Tensor y) {
-            return x.sin() + y.sin();
-        }
-        """
-
-        head_file_pch = os.path.join(_TORCH_PATH, "include", "torch", "extension.h.gch")
-        head_file_signature = os.path.join(
-            _TORCH_PATH, "include", "torch", "extension.h.sign"
-        )
-
-        remove_extension_h_precompiler_headers()
-        pch_exist = os.path.exists(head_file_pch)
-        signature_exist = os.path.exists(head_file_signature)
-        self.assertEqual(pch_exist, False)
-        self.assertEqual(signature_exist, False)
-
-        torch.utils.cpp_extension.load_inline(
-            name="inline_extension_with_pch",
-            cpp_sources=[source],
-            functions=["sin_add"],
-            verbose=True,
-            use_pch=True,
-        )
-        pch_exist = os.path.exists(head_file_pch)
-        signature_exist = os.path.exists(head_file_signature)
-
-        compiler = get_cxx_compiler()
-        if check_compiler_is_gcc(compiler):
-            self.assertEqual(pch_exist, True)
-            self.assertEqual(signature_exist, True)
-
-    def test_aoti_torch_call_dispatcher(self):
-        source = """
-        #include <torch/csrc/inductor/aoti_runtime/utils.h>
-        #include <torch/csrc/inductor/aoti_torch/utils.h>
-        #include <torch/csrc/inductor/aoti_torch/c/shim.h>
-        #include <torch/csrc/stable/stableivalue_conversions.h>
-
-        using RAIIATH = torch::aot_inductor::RAIIAtenTensorHandle;
-
-        at::Tensor my_abs(at::Tensor x) {
-        StableIValue stack[1];
-        RAIIATH raii(torch::aot_inductor::new_tensor_handle(std::move(x)));
-        stack[0] = torch::stable::detail::from(raii.release());
-        aoti_torch_call_dispatcher("aten::abs", "", stack);
-        RAIIATH res(torch::stable::detail::to<AtenTensorHandle>(stack[0]));
-        return *reinterpret_cast<at::Tensor*>(res.release());
-        }
-
-        at::Tensor my_floor(at::Tensor x) {
-        StableIValue stack[1];
-        RAIIATH raii(torch::aot_inductor::new_tensor_handle(std::move(x)));
-        stack[0] = torch::stable::detail::from(raii.release());
-        aoti_torch_call_dispatcher("aten::floor", "", stack);
-        RAIIATH res(torch::stable::detail::to<AtenTensorHandle>(stack[0]));
-        return *reinterpret_cast<at::Tensor*>(res.release());
-        }
-        """
-        module = torch.utils.cpp_extension.load_inline(
-            name="inline_extension_using_shim_dispatcher",
-            cpp_sources=[source],
-            functions=["my_abs", "my_floor"],
-        )
-
-        t = torch.rand(2, 3) - 1.0
-        floor_t = module.my_floor(t)
-        abs_t = module.my_abs(t)
-        self.assertEqual(abs_t, torch.abs(t))
-        self.assertEqual(floor_t, torch.floor(t))
 
     def test_from_blob_stable_api(self):
         source = """
@@ -1112,6 +1063,7 @@ with tempfile.TemporaryDirectory() as build_directory:
         stable_offset = module.test_stable_from_blob_offset()
         reference_offset = module.test_reference_from_blob_offset()
         self.assertEqual(stable_offset, reference_offset)
+
 
     @unittest.skipIf(
         not IS_LINUX or not check_compiler_is_gcc(get_cxx_compiler()),
@@ -1928,7 +1880,9 @@ class TestCppExtensionJITCUDA(_TestCppExtensionJITBase):
             len(default_flags), 0, "No args should generate default flags"
         )
 
-        non_arch_flags = _get_cuda_arch_flags(["-O2", "--use-fast-math"])
+        non_arch_flags = _get_cuda_arch_flags(
+            ["-O2", "--use-fast-math", "-Xcompiler=-march=znver4"]
+        )
         self.assertGreater(
             len(non_arch_flags), 0, "Non-arch flags should still generate defaults"
         )

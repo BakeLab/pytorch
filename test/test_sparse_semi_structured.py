@@ -24,9 +24,7 @@ from torch.testing import make_tensor
 from torch.testing._internal.common_cuda import (
     PLATFORM_SUPPORTS_FP8,
     PLATFORM_SUPPORTS_FP8_SPARSE,
-    ROCM_VERSION,
     evaluate_platform_supports_hipsparselt,
-    xfailIfSM89PreCUDA13,
 )
 from torch.testing._internal.common_device_type import (
     dtypes,
@@ -39,7 +37,6 @@ from torch.testing._internal.common_utils import (
     _restore_fp32_precision,
     _snapshot_fp32_precision,
     HardwareClassification,
-    IS_WINDOWS,
     parametrize,
     run_tests,
     subtest,
@@ -61,7 +58,7 @@ if torch.cuda.is_available():
     _IS_SM9X = torch.version.cuda is not None and (
         torch.cuda.get_device_capability(0)[0] == 9
     )
-    _IS_HIPSPARSELT_AVAILABLE = bool(torch.version.hip) and ROCM_VERSION >= (7, 12)
+    _IS_HIPSPARSELT_AVAILABLE = bool(torch.version.hip)
     _IS_HIPSPARSELT_DEVICE_SUPPORTED = evaluate_platform_supports_hipsparselt()
     # CUTLASS kernels only work for Ampere
     if _IS_SM8X:
@@ -236,7 +233,6 @@ class SparseSemiStructuredTensorCompileTest(torch._dynamo.test_case.TestCase):
                 f"stride mismatch: {sparse_result.stride()} != {sparse_compile_result.stride()}"
             )
 
-    @unittest.skipIf(IS_WINDOWS, "torch.compile not supported on windows")
     @unittest.skipIf(
         "cusparselt" not in SEMI_STRUCTURED_SUPPORTED_BACKENDS,
         "cusparselt not supported on this machine",
@@ -258,7 +254,6 @@ class SparseSemiStructuredTensorCompileTest(torch._dynamo.test_case.TestCase):
         "cutlass" not in SEMI_STRUCTURED_SUPPORTED_BACKENDS,
         "cutlass not supported on this machine",
     )
-    @unittest.skipIf(IS_WINDOWS, "torch.compile not supported on windows")
     @unittest.skipIf(TEST_WITH_ROCM, "Not supported on ROCm")
     def test_mlp_contiguous_relu_compile_cutlass(self):
         """
@@ -269,7 +264,6 @@ class SparseSemiStructuredTensorCompileTest(torch._dynamo.test_case.TestCase):
                 "cutlass", dense_input_shape
             )
 
-    @unittest.skipIf(IS_WINDOWS, "torch.compile not supported on windows")
     @unittest.skipIf(
         "cusparselt" not in SEMI_STRUCTURED_SUPPORTED_BACKENDS,
         "cusparselt not supported on this machine",
@@ -297,7 +291,6 @@ class SparseSemiStructuredTensorCompileTest(torch._dynamo.test_case.TestCase):
         output.backward(output)
 
     @unittest.skipIf(not torch.cuda.is_available(), "requires CUDA")
-    @unittest.skipIf(IS_WINDOWS, "torch.compile not supported on windows")
     def test_cutlass_mm_functionalization_decomp(self):
         """Test that semi_structured::cutlass_mm decomposes under FunctionalTensorMode.
 
@@ -466,8 +459,6 @@ class TestSparseSemiStructured(TestCase):
         Ensure torch.mm(A_sparse.t(), B) throws error
         """
         SparseSemiStructuredTensor._FORCE_CUTLASS = backend == "cutlass"
-        if backend == "cutlass" and IS_WINDOWS:
-            self.skipTest("CUTLASS not supported on Windows")
         A = rand_sparse_semi_structured_mask(128, 256, dtype=dtype)
         A_sparse = to_sparse_semi_structured(A)
 
@@ -491,8 +482,6 @@ class TestSparseSemiStructured(TestCase):
         Ensure torch.mm(A, B_sparse.t()) is correct
         """
         SparseSemiStructuredTensor._FORCE_CUTLASS = backend == "cutlass"
-        if backend == "cutlass" and IS_WINDOWS:
-            self.skipTest("CUTLASS not supported on Windows")
         B = rand_sparse_semi_structured_mask(256, 128, dtype=dtype)
         B_sparse = to_sparse_semi_structured(B)
 
@@ -520,8 +509,6 @@ class TestSparseSemiStructured(TestCase):
         Ensure torch.mm(A, B_sparse) throws error
         """
         SparseSemiStructuredTensor._FORCE_CUTLASS = backend == "cutlass"
-        if backend == "cutlass" and IS_WINDOWS:
-            self.skipTest("CUTLASS not supported on Windows")
         B = rand_sparse_semi_structured_mask(256, 128, dtype=dtype)
         B_sparse = to_sparse_semi_structured(B)
 
@@ -545,8 +532,6 @@ class TestSparseSemiStructured(TestCase):
         Test nn.Linear has the same numerics
         """
         SparseSemiStructuredTensor._FORCE_CUTLASS = backend == "cutlass"
-        if backend == "cutlass" and IS_WINDOWS:
-            self.skipTest("CUTLASS not supported on Windows")
         input = torch.rand((dense_input_shape), device=device).half()
         model = nn.Linear(128, 256).to(device).half()
         m, n = model.weight.shape
@@ -604,8 +589,6 @@ class TestSparseSemiStructured(TestCase):
     )
     def test_values(self, backend):
         SparseSemiStructuredTensor._FORCE_CUTLASS = backend == "cutlass"
-        if backend == "cutlass" and IS_WINDOWS:
-            self.skipTest("CUTLASS not supported on Windows")
         A = rand_sparse_semi_structured_mask(128, 128)
         A_sparse = to_sparse_semi_structured(A)
         if A_sparse.values().shape != (128, 64):
@@ -622,8 +605,6 @@ class TestSparseSemiStructured(TestCase):
     )
     def test_indices(self, backend):
         SparseSemiStructuredTensor._FORCE_CUTLASS = backend == "cutlass"
-        if backend == "cutlass" and IS_WINDOWS:
-            self.skipTest("CUTLASS not supported on Windows")
         A = rand_sparse_semi_structured_mask(128, 128)
         A_sparse = to_sparse_semi_structured(A)
         if A_sparse.indices().shape != (128, 8):
@@ -663,8 +644,6 @@ class TestSparseSemiStructured(TestCase):
     )
     def test_unsupported_shape(self, dtype, device, backend):
         SparseSemiStructuredTensor._FORCE_CUTLASS = backend == "cutlass"
-        if backend == "cutlass" and IS_WINDOWS:
-            self.skipTest("CUTLASS not supported on Windows")
         A = rand_sparse_semi_structured_mask(2, 2, dtype=dtype, device=device)
         with self.assertRaisesRegex(RuntimeError, "Error original_tensor.shape"):
             A_sparse = to_sparse_semi_structured(A)
@@ -677,8 +656,6 @@ class TestSparseSemiStructured(TestCase):
     )
     def test_unsupported_dtype(self, dtype, device, backend):
         SparseSemiStructuredTensor._FORCE_CUTLASS = backend == "cutlass"
-        if backend == "cutlass" and IS_WINDOWS:
-            self.skipTest("CUTLASS not supported on Windows")
         A = rand_sparse_semi_structured_mask(128, 128, dtype=dtype, device=device)
 
         if (
@@ -697,8 +674,6 @@ class TestSparseSemiStructured(TestCase):
     )
     def test_unsupported_dim(self, device, backend):
         SparseSemiStructuredTensor._FORCE_CUTLASS = backend == "cutlass"
-        if backend == "cutlass" and IS_WINDOWS:
-            self.skipTest("CUTLASS not supported on Windows")
         A = torch.rand(128, 128, 128, device=device, dtype=torch.float16)
 
         with self.assertRaisesRegex(RuntimeError, "Error original_tensor.dim"):
@@ -709,7 +684,6 @@ class TestSparseSemiStructured(TestCase):
 @unittest.skipIf(IS_WINDOWS, 'CUTLASS not supported on windows')
 class TestSparseSemiStructuredTraining(TestCase):
     hw_classification = HardwareClassification.CUDA
-
 
     @training_dtypes
     @unittest.skipIf(TEST_WITH_ROCM, "Not supported on ROCm")
@@ -1114,7 +1088,7 @@ class TestSparseSemiStructuredCUTLASS(TestCase):
         super().tearDown()
 
     @unittest.skipIf(
-        TEST_WITH_ROCM or IS_WINDOWS, "ROCm and Windows doesn't support CUTLASS"
+        TEST_WITH_ROCM, "ROCm and Windows doesn't support CUTLASS"
     )
     @inference_dtypes
     def test_linear_cutlass(self, device, dtype):
@@ -1216,7 +1190,7 @@ class TestSparseSemiStructuredCUTLASS(TestCase):
             _restore_fp32_precision(orig)
 
     @unittest.skipIf(
-        TEST_WITH_ROCM or IS_WINDOWS, "ROCm and Windows doesn't support CUTLASS"
+        TEST_WITH_ROCM, "ROCm and Windows doesn't support CUTLASS"
     )
     @parametrize("backend", ["cutlass"])
     @inference_dtypes
@@ -1226,8 +1200,6 @@ class TestSparseSemiStructuredCUTLASS(TestCase):
     )
     def test_sparse_semi_structured_ops_cutlass(self, device, dtype, backend):
         SparseSemiStructuredTensor._FORCE_CUTLASS = backend == "cutlass"
-        if backend == "cutlass" and IS_WINDOWS:
-            self.skipTest("CUTLASS not supported on Windows")
 
         def run_test(m, n, k, device, dtype, dtype_out, use_input, rtol, atol):
             mat1 = rand_sparse_semi_structured(m, k, dtype, device)
@@ -1356,8 +1328,7 @@ class TestSparseSemiStructuredCUTLASS(TestCase):
 CUSPARSELT_MIXED_DTYPE_SUPPORT = [torch.float16, torch.bfloat16, torch.int32]
 
 
-# e4m3_type is float8_e4m3fnuz on gfx942 (MI300 has hardware-native FNUZ FP8)
-# and float8_e4m3fn on gfx950/CUDA.
+# e4m3_type is float8_e4m3fn on gfx950/CUDA.
 def to_float8(x, dtype=e4m3_type):
     finfo = torch.finfo(dtype)
     # Calculate the scale as dtype max divided by absmax
@@ -1393,7 +1364,6 @@ class TestSparseSemiStructuredCUSPARSELT(TestCase):
         TEST_WITH_ROCM and not PLATFORM_SUPPORTS_FP8_SPARSE,
         "FP8 sparse requires MI300+ on ROCm 7.12+",
     )
-    @xfailIfSM89PreCUDA13
     @parametrize("dense_input_shape", [(256, 128)])
     @unittest.skipIf((torch.backends.cusparselt.version() or 0) < 602 and not torch.version.hip, 'fp8 matmul requires cuSPARSELt v0.6.2+')
     def test_sparse_fp8fp8_mm(self, dense_input_shape, device):
@@ -1420,7 +1390,6 @@ class TestSparseSemiStructuredCUSPARSELT(TestCase):
         TEST_WITH_ROCM and not PLATFORM_SUPPORTS_FP8_SPARSE,
         "FP8 sparse requires MI300+ on ROCm 7.12+",
     )
-    @xfailIfSM89PreCUDA13
     def test_sparse_semi_structured_scaled_mm_fp8(self, device) -> None:
         (k, l, m) = (32, 64, 32)
         x = rand_sparse_semi_structured_mask(k, l, dtype=e4m3_type, device=device)
@@ -1442,9 +1411,7 @@ class TestSparseSemiStructuredCUSPARSELT(TestCase):
         torch.testing.assert_close(out_fp32, out_fp32_sparse, rtol=1e-1, atol=1e-1)
 
     # Gated on FP8_SPARSE, not FP8: this compresses an fp8 tensor, which needs
-    # cuSPARSELt v0.6.2+. No xfailIfSM89PreCUDA13 either -- the dtype mismatch
-    # is rejected before any matmul runs, so the test passes on SM89 and an
-    # expectedFailure would turn into an unexpected success.
+    # cuSPARSELt v0.6.2+.
     @unittest.skipIf(
         not PLATFORM_SUPPORTS_FP8_SPARSE,
         "FP8 sparse requires cuSPARSELt v0.6.2+ on SM 8.9+ or MI300+ on ROCm 7.12+",
@@ -1477,7 +1444,6 @@ class TestSparseSemiStructuredCUSPARSELT(TestCase):
         TEST_WITH_ROCM and not PLATFORM_SUPPORTS_FP8_SPARSE,
         "FP8 sparse requires MI300+ on ROCm 7.12+",
     )
-    @xfailIfSM89PreCUDA13
     @parametrize("out_dtype", [torch.float16, torch.bfloat16, torch.float32])
     @parametrize("dense_input_shape", [(256, 128)])
     @decorateIf(
@@ -1856,13 +1822,12 @@ class TestSparseSemiStructuredCUSPARSELT(TestCase):
         dense_result = torch.mm(A_fp8.to(torch.float32), B_fp8.to(torch.float32))
         torch.testing.assert_close(sparse_result, dense_result, rtol=1e-1, atol=1e-1)
 
-    @unittest.skipIf(IS_WINDOWS, "torch.compile not supported on windows")
     @unittest.skipIf(
         not PLATFORM_SUPPORTS_FP8_SPARSE,
         "FP8 sparse requires cuSPARSELt v0.6.2+ on SM 8.9+ or MI300+ on ROCm 7.12+",
     )
     def test_cslt_sparse_mm_fp8_compile(self, device):
-        # Exercises meta__cslt_sparse_mm with fp8 inputs (e4m3fnuz on gfx942),
+        # Exercises meta__cslt_sparse_mm with fp8 inputs,
         # including the omitted-out_dtype path where the fake tensor must be
         # fp32 on ROCm to match the eager result.
         A = rand_sparse_semi_structured_mask(256, 128, dtype=torch.float16)
@@ -1889,8 +1854,6 @@ class TestSparseSemiStructuredCUSPARSELT(TestCase):
         "FP8 sparse requires cuSPARSELt v0.6.2+ on SM 8.9+ or MI300+ on ROCm 7.12+",
     )
     @unittest.skipIf(not TEST_WITH_ROCM, "ROCm-specific out_dtype restriction")
-    # e4m3_type is named explicitly so the generated test id does not change
-    # between gfx942 (fnuz) and gfx950 (fn).
     @parametrize(
         "out_dtype",
         [torch.float16, torch.bfloat16, subtest(e4m3_type, name="fp8")],

@@ -1,10 +1,6 @@
 #include <fmt/format.h>
-#include <torch/csrc/DynamicTypes.h>
 #include <torch/csrc/THP.h>
-#include <torch/csrc/autograd/variable.h>
-#include <torch/csrc/python_headers.h>
 #include <torch/csrc/utils/invalid_arguments.h>
-#include <torch/csrc/utils/python_strings.h>
 #include <torch/csrc/utils/python_symnode.h>
 #include <torch/csrc/utils/python_tuples.h>
 
@@ -34,7 +30,6 @@ bool THPUtils_checkIndex(PyObject* obj) {
   if (torch::is_symint(py::handle(obj))) {
     return true;
   }
-  torch::jit::tracer::NoWarn no_warn_guard;
   auto index = THPObjectPtr(PyNumber_Index(obj));
   if (!index) {
     PyErr_Clear();

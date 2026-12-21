@@ -89,11 +89,9 @@ class StableLibrary final {
 #if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_16_0
     STABLE_TORCH_ERROR_CODE_CHECK(torch_library_impl_v2(
         lib_, name, fn, TORCH_ABI_VERSION, TORCH_FEATURE_VERSION));
-#elif TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0
+#else
     STABLE_TORCH_ERROR_CODE_CHECK(
         torch_library_impl(lib_, name, fn, TORCH_ABI_VERSION));
-#else
-    STABLE_TORCH_ERROR_CODE_CHECK(aoti_torch_library_impl(lib_, name, fn));
 #endif
     return *this;
   }
@@ -104,7 +102,6 @@ class StableLibrary final {
     return *this;
   }
 
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_12_0
   // corresponds to a limited, stable version of torch::library::def() with tags
   StableLibrary& def(const char* schema, const std::vector<at::Tag>& tags) {
     std::vector<int32_t> tag_ints;
@@ -117,9 +114,7 @@ class StableLibrary final {
         lib_, schema, tag_ints.data(), static_cast<int32_t>(tag_ints.size())));
     return *this;
   }
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_12_0
 
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_13_0
   // corresponds to a limited, stable version of
   // torch::library::set_python_module()
   StableLibrary& set_python_module(
@@ -128,7 +123,6 @@ class StableLibrary final {
     torch_library_set_python_module(lib_, pymodule, context);
     return *this;
   }
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_13_0
 };
 
 class StableTorchLibraryInit final {
@@ -197,7 +191,7 @@ void box_from_tuple_impl(
     StableIValue* stack,
     std::tuple<T...> vals,
     std::index_sequence<I...> /*unused*/) {
-  ((stack[I] = from<T>(std::get<I>(vals))), ...);
+  ((stack[I] = torch::stable::detail::from<T>(std::get<I>(vals))), ...);
 }
 
 template <class... T>
@@ -281,7 +275,7 @@ struct boxer_impl<
     std::tuple<unbox_type_t<ParameterTypes>...> args =
         unbox_to_tuple<unbox_type_t<ParameterTypes>...>(stack);
     auto res = std::apply(func, args);
-    stack[0] = from<ReturnType>(res);
+    stack[0] = torch::stable::detail::from<ReturnType>(res);
   }
 };
 

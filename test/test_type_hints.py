@@ -11,7 +11,6 @@ from pathlib import Path
 import torch
 from torch.testing._internal.common_utils import (
     IS_LINUX,
-    IS_S390X,
     run_tests,
     set_cwd,
     TestCase,
@@ -54,7 +53,7 @@ def get_all_examples():
         "import itertools",
         "",
         "from typing import Any, ClassVar, Generic, List, Tuple, Union",
-        "from typing_extensions import Literal, get_origin, TypeAlias",
+        "from typing import Literal, get_origin, TypeAlias",
         "T: TypeAlias = object",
         "",
         "import numpy",
@@ -62,7 +61,7 @@ def get_all_examples():
         "import torch",
         "import torch.nn.functional as F",
         "",
-        "from typing_extensions import ParamSpec as _ParamSpec",
+        "from typing import ParamSpec as _ParamSpec",
         "ParamSpec = _ParamSpec",
         "",
         # for requires_grad_ example
@@ -98,7 +97,6 @@ def get_all_examples():
 
 class TestTypeHints(TestCase):
     @unittest.skipIf(IS_LINUX, "https://github.com/pytorch/pytorch/issues/98259")
-    @unittest.skipIf(IS_S390X, "flaky on s390x")
     @unittest.skipIf(not HAVE_MYPY, "need mypy")
     def test_doc_examples(self):
         """

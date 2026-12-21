@@ -2,8 +2,6 @@
 #include <torch/csrc/autograd/function.h>
 #include <torch/csrc/autograd/python_anomaly_mode.h>
 #include <torch/csrc/profiler/python/combined_traceback.h>
-#include <torch/csrc/python_headers.h>
-#include <torch/csrc/utils/pybind.h>
 namespace py = pybind11;
 
 namespace torch {
@@ -64,7 +62,7 @@ struct PythonTraceback : public CapturedTraceback::Python {
   }
   void release(std::vector<CapturedTraceback::PyFrame>& frames) override {
     std::lock_guard<std::mutex> lock(to_free_frames_mutex);
-    to_free_frames.insert(to_free_frames.end(), frames.begin(), frames.end());
+    to_free_frames.append_range(frames);
   }
   using void_visitproc = int (*)(void* self, void* arg);
   int traverse(
@@ -159,11 +157,9 @@ struct PythonTraceback : public CapturedTraceback::Python {
 
     // Get the traceback from the metadata dict.
     // This runs from a CUDA allocator callback, so a Python exception may
-    // already be pending (e.g. the forward function just raised). The compat
-    // shim for PyDict_GetItemRef on Python < 3.13 uses PyErr_Occurred() to
-    // distinguish "not found" from "error", so a stale pending exception would
-    // be misread as a lookup failure and then cleared, destroying the real
-    // exception. Save/restore the exception state to avoid that.
+    // already be pending (e.g. the forward function just raised). Preserve it
+    // across the dictionary lookup so the callback does not replace the
+    // original exception with a lookup error.
     py::gil_scoped_acquire gil;
 
     PyObject* exc_type = nullptr;
@@ -213,49 +209,6 @@ struct PythonTraceback : public CapturedTraceback::Python {
 };
 
 } // namespace
-
-std::vector<nlohmann::json> json_symbolize(
-    std::vector<CapturedTraceback*>& to_symbolize) {
-  std::unordered_map<CapturedTraceback*, uint64_t> cached_frames;
-  std::vector<CapturedTraceback*> unique_frames;
-  for (const auto& sc : to_symbolize) {
-    auto it = cached_frames.find(sc);
-    if (it == cached_frames.end()) {
-      cached_frames.try_emplace(sc, unique_frames.size());
-      unique_frames.push_back(sc);
-    }
-  }
-  auto s = symbolize(unique_frames);
-
-  std::string line_s = "line";
-  std::string name_s = "name";
-  std::string filename_s = "filename";
-  std::vector<nlohmann::json> all_frames;
-
-  for (const auto& f : s.all_frames) {
-    nlohmann::json d;
-    d[name_s] = f.funcname;
-    d[filename_s] = f.filename;
-    d[line_s] = f.lineno;
-    all_frames.emplace_back(std::move(d));
-  }
-
-  std::vector<nlohmann::json> py_unique_frames;
-  for (const auto& t : s.tracebacks) {
-    nlohmann::json l;
-    for (const auto& e : t) {
-      l.emplace_back(all_frames.at(e));
-    }
-    py_unique_frames.push_back(std::move(l));
-  }
-
-  std::vector<nlohmann::json> result;
-  result.reserve(to_symbolize.size());
-  for (const auto& sc : to_symbolize) {
-    result.push_back(py_unique_frames.at(cached_frames.at(sc)));
-  }
-  return result;
-}
 
 std::vector<py::object> py_symbolize(
     std::vector<CapturedTraceback*>& to_symbolize) {

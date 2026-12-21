@@ -1,21 +1,17 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/native/cuda/UniqueCub.cuh>
+#include <ATen/cuda/ApplyGridUtils.cuh>
 
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/cuda/detail/KernelUtils.h>
-#include <ATen/cuda/CUDAApplyUtils.cuh>
 #include <ATen/cuda/cub.cuh>
 
 #include <c10/core/DeviceArray.h>
-#include <c10/util/Load.h>
+#include <torch/headeronly/util/Load.h>
 #include <utility>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/arange.h>
 #include <ATen/ops/empty.h>
-#endif
 
 namespace at::native::internal {
 
@@ -192,7 +188,7 @@ struct MapNumberOfTrueValues {
 };
 
 C10_LAUNCH_BOUNDS_1(at::cuda::detail::CUDA_NUM_THREADS)
-__global__ void unique_bool_write_inverse_indices(
+static __global__ void unique_bool_write_inverse_indices(
     const int numel,
     const int *num_true_p,
     const bool *self,
@@ -209,7 +205,7 @@ __global__ void unique_bool_write_inverse_indices(
 }
 
 C10_LAUNCH_BOUNDS_1(1)
-__global__ void unique_bool_write_output(
+static __global__ void unique_bool_write_output(
     const int numel,
     const int *num_true_p,
     bool *values_out,

@@ -77,7 +77,7 @@ which version of PyTorch you are using, refer to this example below::
 TensorFloat-32(TF32) on ROCm
 ----------------------------
 
-TF32 is supported on AMD Instinct MI300 (gfx942, CDNA3) via hipBLASLt. The
+TF32 is supported on AMD Instinct GPUs via hipBLASLt. The
 same ``torch.backends.cuda.matmul.fp32_precision`` and
 ``torch.backends.cuda.matmul.allow_tf32`` controls used on NVIDIA hardware
 also apply on ROCm, except that the ``"bfx9"`` precision mode is NVIDIA-only
@@ -221,11 +221,9 @@ HIP. Resetting a graph also frees every workspace cached for the stream it was c
 The workspace size per allocation can be specified via the environment variable
 ``HIPBLAS_WORKSPACE_CONFIG`` with the format ``:[SIZE]:[COUNT]``.  As an example, the environment
 variable ``HIPBLAS_WORKSPACE_CONFIG=:4096:2:16:8`` specifies a total size of ``2 * 4096 + 8 * 16
-KiB`` or 8 MIB. The default workspace size is 32 MiB; MI300 and newer defaults to 128 MiB.
-``HIPBLAS_WORKSPACE_CONFIG=:0:0`` makes rocBLAS GEMMs use kernels that need no workspace. Unlike on
-CUDA, other rocBLAS calls such as ``torch.dot`` then have rocBLAS allocate a workspace itself, outside
-the caching allocator, so they cannot be captured. For convenience, ``CUBLAS_WORKSPACE_CONFIG`` is also
-accepted.
+KiB`` or 8 MIB. The default workspace size is 32 MiB; MI350 and newer defaults to 128 MiB. To force
+hipBLAS to avoid using workspaces, set ``HIPBLAS_WORKSPACE_CONFIG=:0:0``. For convenience,
+``CUBLAS_WORKSPACE_CONFIG`` is also accepted.
 
 With caching enabled, ``torch.cuda.current_blas_handle()`` returns ATen's own handles: outside
 capture, the thread's handle for the current stream; while the current stream is capturing, the
@@ -311,7 +309,7 @@ Alternatively, if it is desired to take the code path for ROCm/HIP:
 
 Or if it is desired to take the code path for ROCm/HIP only for specific HIP versions:
 
-``#if (defined(CUDA_VERSION) && CUDA_VERSION >= 11000) || (defined(USE_ROCM) && ROCM_VERSION >= 40300)``
+``#if (defined(CUDA_VERSION) && CUDA_VERSION >= 11000) || (defined(USE_ROCM) && ROCM_VERSION >= 71400)``
 
 
 Refer to CUDA Semantics doc

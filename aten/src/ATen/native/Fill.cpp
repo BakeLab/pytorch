@@ -2,22 +2,15 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 
 #include <ATen/native/Fill.h>
-#include <ATen/core/Tensor.h>
 #include <ATen/ScalarOps.h>
 #include <ATen/TensorIterator.h>
 #include <ATen/TensorOperators.h>
 #include <c10/util/accumulate.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/fill_diagonal_native.h>
 #include <ATen/ops/fill_native.h>
-#include <ATen/ops/ones.h>
 #include <ATen/ops/zero_native.h>
-#endif
 
 namespace at::native {
 
@@ -36,20 +29,8 @@ Tensor& fill_out(Tensor& self, const Scalar& value) {
   return self;
 }
 
-static Tensor& fill_out_quantized(Tensor& self, const Scalar& value) {
-  at::Tensor out = at::ones(self.sizes()).to(kFloat) * value;
-  out = out.to(self.device()).to(self.suggest_memory_format());
-  // Trust the `copy_` to handle the quantization and the boundary checks.
-  self.copy_(out);
-  return self;
-}
-
 Tensor& fill_(Tensor& self, const Scalar& value) {
   return fill_out(self, value);
-}
-
-Tensor& fill_quantized_(Tensor& self, const Scalar& value) {
-  return fill_out_quantized(self, value);
 }
 
 Tensor& fill_(Tensor& self, const Tensor& value) {
@@ -65,11 +46,6 @@ Tensor& fill_(Tensor& self, const Tensor& value) {
     self.copy_(value);
   }
   return self;
-}
-
-Tensor& fill_quantized_(Tensor& self, const Tensor& value) {
-  TORCH_CHECK(value.dim() == 0, "fill_ only supports 0-dimension value tensor but got tensor with ", value.dim(), " dimensions.");
-  return fill_out_quantized(self, value.item());
 }
 
 Tensor& fill_meta_(Tensor& self, const Scalar& value) {

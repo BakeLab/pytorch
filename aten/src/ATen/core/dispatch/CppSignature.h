@@ -2,7 +2,7 @@
 
 #include <c10/core/DispatchKeySet.h>
 #include <c10/macros/Macros.h>
-#include <c10/util/Metaprogramming.h>
+#include <torch/headeronly/util/Metaprogramming.h>
 #include <c10/util/Type.h>
 #include <cstring>
 #include <typeindex>
@@ -57,7 +57,7 @@ class TORCH_API CppSignature final {
 
  private:
   explicit CppSignature(std::type_index signature)
-      : signature_(std::move(signature)) {}
+      : signature_(signature) {}
   std::type_index signature_;
 };
 

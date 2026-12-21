@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import functools
-import json
 import keyword
 import os
 from collections import defaultdict, namedtuple, OrderedDict
@@ -12,7 +11,6 @@ from typing import Any, assert_never, Literal, TYPE_CHECKING, TypeVar
 
 import yaml
 
-import torchgen.api.dispatcher as dispatcher
 import torchgen.api.meta as meta
 import torchgen.api.native as native
 import torchgen.api.structured as structured
@@ -33,7 +31,6 @@ from torchgen.context import (
     method_with_native_function,
     native_function_manager,
     with_native_function,
-    with_native_function_and_indices,
 )
 from torchgen.gen_aoti_c_shim import (
     gen_aoti_c_shim_files,
@@ -72,7 +69,6 @@ from torchgen.model import (
     SchemaKind,
     SelfArgument,
     STRUCTURED_DISPATCH_KEYS,
-    TensorOptionsArguments,
     Type,
     Variant,
     ViewSchemaKind,
@@ -88,7 +84,6 @@ from torchgen.native_function_generation import (
     gen_composite_out_kernel,
     pre_group_native_functions,
 )
-from torchgen.selective_build.selector import SelectiveBuilder
 from torchgen.utils import (
     concatMap,
     context,
@@ -98,7 +93,7 @@ from torchgen.utils import (
     NamespaceHelper,
     Target,
 )
-from torchgen.yaml_utils import YamlDumper, YamlLoader
+from torchgen.yaml_utils import YamlLoader
 
 
 if TYPE_CHECKING:
@@ -565,7 +560,7 @@ def static_dispatch(
     subexprs: list[str] = []
     if tensor_opts is not None:
         subexprs.append(
-            "DispatchKeySet(c10::computeDispatchKey(dtype, layout, device))"
+            "DispatchKeySet(c10::computeDispatchKey(layout, device))"
         )
     if tensor_args != "":
         subexprs.append(f"c10::detail::multi_dispatch_key_set({tensor_args})")
@@ -592,18 +587,13 @@ def static_dispatch(
     """
 
 
-# Generates RegisterSchema.cpp.  Depending on the selector, either
-# all schemas are registered, or only some are (in the case of
-# selective build)
+# Generates RegisterSchema.cpp.
 @dataclass(frozen=True)
 class RegisterSchema:
-    selector: SelectiveBuilder
     known_tags: dict[str, int] = field(default_factory=dict)
 
     @method_with_native_function
     def __call__(self, f: NativeFunction) -> str | None:
-        if not self.selector.is_native_function_selected(f):
-            return None
         tags = "{" + ", ".join(f"at::Tag::{tag}" for tag in sorted(f.tags)) + "}"
         if tags == "{}":
             return f"m.def({cpp_string(str(f.func))}, {{}});\n"
@@ -970,13 +960,11 @@ struct TORCH_API structured_{name} : public {parent_class} {{
 """
 
 
-def needs_backend_select(f: NativeFunction, selector: SelectiveBuilder) -> bool:
+def needs_backend_select(f: NativeFunction) -> bool:
     name = str(f.func.name.name)
     if name.endswith("_like") or name.startswith("new_"):
         return False
-    if f.func.arguments.tensor_options is None:
-        return False
-    return selector.is_native_function_selected(f)
+    return f.func.arguments.tensor_options is not None
 
 
 # Generates RegisterBackendSelect.cpp, a series of kernels which provide
@@ -986,13 +974,9 @@ def needs_backend_select(f: NativeFunction, selector: SelectiveBuilder) -> bool:
 class ComputeBackendSelect:
     target: Literal[Target.DEFINITION, Target.REGISTRATION]
 
-    # Selector object to determine which operators to generate
-    # registration code for.
-    selector: SelectiveBuilder
-
     @method_with_native_function
     def __call__(self, f: NativeFunction) -> str | None:
-        if not needs_backend_select(f, self.selector):
+        if not needs_backend_select(f):
             return None
 
         name = native.name(f.func)
@@ -1010,7 +994,7 @@ class ComputeBackendSelect:
         sig: NativeSignature | DispatcherSignature
         sig = dispatcher_sig
         dispatcher_exprs = dispatcher_sig.exprs()
-        dispatch_key = "c10::computeDispatchKey(dtype, layout, device)"
+        dispatch_key = "c10::computeDispatchKey(layout, device)"
 
         if self.target is Target.DEFINITION:
             # I don't think there's actually a good reason to generate
@@ -1057,21 +1041,6 @@ C10_ALWAYS_INLINE
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ #
 
 
-def format_yaml(data: object) -> str:
-    # Ignore alias in Dumper
-    YamlDumper.ignore_aliases = lambda self, data: True  # type: ignore[assignment]
-
-    # Support serializing OrderedDict
-    def dict_representer(dumper: Any, data: Any) -> Any:
-        return dumper.represent_dict(data.items())
-
-    YamlDumper.add_representer(OrderedDict, dict_representer)  # type: ignore[no-untyped-call]
-    # Some yaml parsers (e.g. Haskell's) don't understand line breaks.
-    # width=1e9 turns off optional line breaks and improves
-    # the portability of the outputted yaml.
-    return yaml.dump(data, default_flow_style=False, Dumper=YamlDumper, width=1e9)  # type: ignore[no-any-return, call-overload]
-
-
 # For some reason, some defaults we write to YAML are written as native
 # YAML objects, rather than doing them uniformly as strings.  This
 # function detects those cases and converts them into native Python
@@ -1113,310 +1082,12 @@ def dynamic_type(t: Type) -> str:
     ).cpp_type()
 
 
-def compute_method_of_yaml(variants: set[Variant]) -> list[str]:
-    # This is written out explicitly to ensure that Tensor and
-    # namespace are put into the list in the right order
-    method_of = ["Type"]
-    if Variant.method in variants:
-        method_of.append("Tensor")
-    if Variant.function in variants:
-        method_of.append("namespace")
-    return method_of
-
-
-def compute_returns_yaml(
-    f: NativeFunction,
-) -> tuple[list[dict[str, str]], dict[str, str]]:
-    # Note [name and field_name]
-    # ~~~~~~~~~~~~~~~~~~~~~~~~~~
-    # To understand name_to_field_name, we must first talk about this
-    # schema:
-    #
-    #   lstsq.X(Tensor self, Tensor A, *, Tensor(a!) X, Tensor(b!) qr) -> (Tensor(a!) solution, Tensor(b!) QR)
-    #
-    # There is something very odd about this schema: it is an out
-    # variant of the function (that is to say, it will convert into
-    # at::lstsq_out() in the C++ API), but the names of the output
-    # return arguments don't match the keyword argument names of
-    # the inputs.  It TURNS OUT that in this situation, the historical
-    # Declarations.yaml we want to output is this (abbreviated to
-    # only show relevant fields):
-    #
-    #   arguments:
-    #     ...
-    #   - field_name: solution
-    #     name: X
-    #   - field_name: QR
-    #     name: qr
-    #     ...
-    #
-    #   returns:
-    #   - field_name: solution
-    #     name: X
-    #   - field_name: QR
-    #     name: qr
-    #
-    # The name of the return fields is stored in 'field_name', and the
-    # name of the arguments is stored in 'name'.  So when we process
-    # arguments, we need a way to get at the corresponding return.  At
-    # the moment, this is most conveniently done by constructing a
-    # mapping from name (the argument concept) to field_name (the
-    # return concept) while processing return arguments, since we don't
-    # directly maintain this correspondence in the modeling of function
-    # schema itself.
-    #
-    # See also https://github.com/pytorch/pytorch/issues/43114
-    name_to_field_name: dict[str, str] = {}
-
-    # Compute the returns field of the YAML entry
-    names = cpp.return_names(f)
-    returns = []
-    for i, (r, name) in enumerate(zip(f.func.returns, names)):
-        ret = {
-            "dynamic_type": dynamic_type(r.type),
-            "name": name,
-            # legacy, report ints
-            "type": cpp.return_type(r, symint=False).cpp_type(),
-        }
-
-        if r.name:
-            # See Note [name and field_name]
-            ret["field_name"] = r.name
-            if f.func.is_out_fn():
-                name_to_field_name[f.func.arguments.out[i].name] = r.name
-
-        returns.append(ret)
-
-    return returns, name_to_field_name
-
-
-# arguments in yaml roughly corresponds to the public C++ API
-def compute_cpp_argument_yaml(
-    cpp_a: Binding,
-    *,
-    schema_order: bool,
-    kwarg_only_set: set[str],
-    out_arg_set: set[str],
-    name_to_field_name: dict[str, str],
-) -> object:
-    if isinstance(cpp_a.argument, TensorOptionsArguments):
-        arg: dict[str, object] = {
-            "annotation": None,
-            "dynamic_type": "at::TensorOptions",
-            "is_nullable": False,
-            "name": cpp_a.name,
-            "type": cpp_a.type,
-            "kwarg_only": True,
-        }
-        if cpp_a.default is not None:
-            arg["default"] = cpp_a.default
-        return arg
-    elif isinstance(cpp_a.argument, SelfArgument):
-        raise AssertionError
-    elif isinstance(cpp_a.argument, Argument):
-        return compute_argument_yaml(
-            cpp_a.argument,
-            schema_order=schema_order,
-            kwarg_only_set=kwarg_only_set,
-            out_arg_set=out_arg_set,
-            name_to_field_name=name_to_field_name,
-        )
-
-
-def compute_argument_yaml(
-    a: Argument,
-    *,
-    schema_order: bool,
-    kwarg_only_set: set[str],
-    out_arg_set: set[str],
-    name_to_field_name: dict[str, str],
-) -> object:
-    arg: dict[str, object] = {
-        "annotation": str(a.annotation) if a.annotation else None,
-        "dynamic_type": dynamic_type(a.type),
-        "is_nullable": a.type.is_nullable(),
-        "name": a.name,
-        # legacy, report ints
-        "type": cpp.argument_type(a, binds="__placeholder__", symint=False).cpp_type(),
-    }
-    if a.default is not None:
-        arg["default"] = pythonify_default(
-            cpp.default_expr(a.default, a.type, symint=False)
-        )
-    if a.name in kwarg_only_set:
-        arg["kwarg_only"] = True
-    if a.name in out_arg_set:
-        arg["output"] = True
-        arg["allocate"] = True
-        # See Note [name and field_name]
-        if a.name in name_to_field_name:
-            arg["field_name"] = name_to_field_name[a.name]
-    # Historically, booleans don't get their size recorded, because it
-    # is already built into the cpp type (e.g., std::array<bool, 4>)
-    l = a.type.is_list_like()
-    if l is not None and l.size is not None and str(l.elem) != "bool":
-        arg["size"] = l.size
-    return arg
-
-
-@with_native_function
-def compute_declaration_yaml(f: NativeFunction) -> object:
-    returns, name_to_field_name = compute_returns_yaml(f)
-
-    # These sets are used to conveniently test if an argument is a
-    # kwarg-only or out argument
-    kwarg_only_set = {a.name for a in f.func.arguments.flat_kwarg_only}
-    out_arg_set = {a.name for a in f.func.arguments.out}
-
-    sig_group = CppSignatureGroup.from_native_function(
-        f, method=False, fallback_binding=False
-    )
-    cpp_args = sig_group.signature.arguments()
-    arguments = [
-        compute_cpp_argument_yaml(
-            cpp_a,
-            schema_order=False,
-            kwarg_only_set=kwarg_only_set,
-            out_arg_set=out_arg_set,
-            name_to_field_name=name_to_field_name,
-        )
-        for cpp_a in cpp_args
-    ]
-
-    schema_order_jit_arguments = list(f.func.schema_order_arguments())
-
-    schema_order_arguments = [
-        compute_argument_yaml(
-            a,
-            schema_order=True,
-            kwarg_only_set=kwarg_only_set,
-            out_arg_set=out_arg_set,
-            name_to_field_name=name_to_field_name,
-        )
-        for a in schema_order_jit_arguments
-    ]
-
-    cpp_schema_order_types = [
-        # NB: method here doesn't matter
-        r.type
-        for a in schema_order_jit_arguments
-        for r in cpp.argument(
-            a,
-            method=False,
-            cpp_no_default_args=set(),
-            faithful=False,
-            symint=False,
-            has_tensor_options=False,
-        )
-    ]
-
-    # legacy, report ints
-    cpp_returns = cpp.returns_type(f.func.returns, symint=False).cpp_type()
-    schema_order_cpp_signature = f"{cpp_returns} ({', '.join(cpp_schema_order_types)})"
-
-    is_factory_method = (
-        any(isinstance(a.argument, TensorOptionsArguments) for a in cpp_args)
-        and Variant.method not in f.variants
-    )
-
-    return OrderedDict(
-        [
-            ("name", cpp.name(f.func)),
-            ("operator_name", str(f.func.name.name)),
-            ("overload_name", str(f.func.name.overload_name)),
-            ("manual_kernel_registration", f.manual_kernel_registration),
-            (
-                "category_override",
-                f.category_override if f.category_override is not None else "",
-            ),
-            ("schema_string", f"aten::{f.func}"),
-            ("arguments", arguments),
-            ("schema_order_cpp_signature", schema_order_cpp_signature),
-            ("schema_order_arguments", schema_order_arguments),
-            ("method_of", compute_method_of_yaml(f.variants)),
-            ("mode", "native"),
-            ("python_module", "" if f.python_module is None else f.python_module),
-            ("returns", returns),
-            ("inplace", f.func.name.name.inplace),
-            ("is_factory_method", is_factory_method),
-            ("abstract", f.is_abstract),
-            ("device_guard", f.device_guard),
-            ("with_gil", False),
-            ("deprecated", False),
-            ("has_math_kernel", f.has_composite_implicit_autograd_kernel),
-        ]
-    )
-
-
-# See Note [Auto generated composite kernels]
-def has_autogenerated_composite_kernel(f: NativeFunction) -> bool:
-    return (f.structured or f.structured_delegate is not None) and (
-        f.func.kind() == SchemaKind.functional or f.func.kind() == SchemaKind.inplace
-    )
-
-
-@with_native_function_and_indices
-def compute_registration_declarations(
-    f: NativeFunction, backend_indices: dict[DispatchKey, BackendIndex]
-) -> str:
-    name = dispatcher.name(f.func)
-    returns_type = dispatcher.returns_type(f.func.returns).cpp_type()
-    args = dispatcher.arguments(f.func)
-    args_str = ", ".join(a.no_default().decl() for a in args)
-    comment_data: dict[str, str] = {
-        "schema": f"aten::{f.func}",
-        # TODO: What exactly is the semantics of the 'dispatch' field?
-        "dispatch": str(
-            {k for k, v in backend_indices.items() if v.has_kernel(f)}
-            != {DispatchKey.CompositeImplicitAutograd}
-            and {k for k, v in backend_indices.items() if v.has_kernel(f)}
-            != {
-                DispatchKey.CompositeImplicitAutograd,
-                DispatchKey.CompositeImplicitAutogradNestedTensor,
-            }
-        ),
-        "default": str(f.has_composite_kernel or has_autogenerated_composite_kernel(f)),
-    }
-    return f"""{returns_type} {name}({args_str}); // {json.dumps(comment_data)}
-"""
-
-
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ #
 #
 #                           RUN IT ALL
 #
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ #
 
-
-def get_custom_build_selector(
-    provided_op_registration_allowlist: list[str] | None,
-    op_selection_yaml_path: str | None,
-) -> SelectiveBuilder:
-    if (
-        provided_op_registration_allowlist is not None
-        and op_selection_yaml_path is not None
-    ):
-        raise AssertionError(
-            "Both provided_op_registration_allowlist and op_selection_yaml_path "
-            "can NOT be provided at the same time."
-        )
-
-    op_registration_allowlist: set[str] | None = None
-    if provided_op_registration_allowlist is not None:
-        op_registration_allowlist = set(provided_op_registration_allowlist)
-
-    if op_registration_allowlist is not None:
-        selector = SelectiveBuilder.from_legacy_op_registration_allow_list(
-            op_registration_allowlist,
-            True,
-            False,
-        )
-    elif op_selection_yaml_path is not None:
-        selector = SelectiveBuilder.from_yaml_path(op_selection_yaml_path)
-    else:
-        selector = SelectiveBuilder.get_nop_selector()
-
-    return selector
 
 
 def get_grouped_by_view_native_functions(
@@ -1676,7 +1347,6 @@ def get_native_function_definitions(
     grouped_native_functions: Sequence[NativeFunction | NativeFunctionsGroup],
     dispatch_key: DispatchKey,
     backend_idx: BackendIndex,
-    selector: SelectiveBuilder,
     rocm: bool,
     symint: bool,
     skip_dispatcher_op_registration: bool,
@@ -1691,7 +1361,6 @@ def get_native_function_definitions(
     ns_gen = dest.RegisterDispatchKey(
         backend_idx,
         Target.NAMESPACED_DEFINITION,
-        selector,
         rocm=rocm,
         symint=symint,
         class_method_name=None,
@@ -1700,7 +1369,6 @@ def get_native_function_definitions(
     anonymous_gen = dest.RegisterDispatchKey(
         backend_idx,
         Target.ANONYMOUS_DEFINITION,
-        selector,
         rocm=rocm,
         symint=symint,
         class_method_name=None,
@@ -1710,7 +1378,6 @@ def get_native_function_definitions(
     reg_gen = dest.RegisterDispatchKey(
         backend_idx,
         Target.REGISTRATION,
-        selector,
         rocm=rocm,
         symint=symint,
         class_method_name=None,
@@ -1777,7 +1444,6 @@ def get_namespaced_declaration(
     grouped_native_functions: Sequence[NativeFunction | NativeFunctionsGroup],
     dispatch_key: DispatchKey,
     backend_idx: BackendIndex,
-    selector: SelectiveBuilder,
     rocm: bool,
     symint: bool,
 ) -> list[str]:
@@ -1787,7 +1453,6 @@ def get_namespaced_declaration(
     func = dest.RegisterDispatchKey(
         backend_idx,
         Target.NAMESPACED_DECLARATION,
-        selector,
         rocm=rocm,
         class_method_name=None,
         skip_dispatcher_op_registration=False,
@@ -1823,7 +1488,6 @@ def get_namespaced_declaration(
 def get_native_function_schema_registrations(
     *,
     native_functions: Sequence[NativeFunction],
-    schema_selector: SelectiveBuilder,
 ) -> tuple[list[str], str]:
     ns_native_functions: dict[str, list[NativeFunction]] = defaultdict(list)
     for native_function in native_functions:
@@ -1833,7 +1497,7 @@ def get_native_function_schema_registrations(
     custom_namespace = None
     for namespace, funcs in ns_native_functions.items():
         schema_registrations_body = list(
-            mapMaybe(RegisterSchema(schema_selector), funcs)
+            mapMaybe(RegisterSchema(), funcs)
         )
         # NB: we have to separate aten namespace registration from other namespaces,
         # because in the template we hardcoded an operator for ATen already.
@@ -1856,133 +1520,11 @@ def get_native_function_schema_registrations(
     return (aten_schema_registrations, schema_registrations)
 
 
-def gen_aggregated_headers(
-    *,
-    native_functions: Sequence[NativeFunction],
-    grouped_native_functions: Sequence[NativeFunction | NativeFunctionsGroup],
-    structured_native_functions: Sequence[NativeFunctionsGroup],
-    static_dispatch_idx: list[BackendIndex],
-    selector: SelectiveBuilder,
-    backend_indices: dict[DispatchKey, BackendIndex],
-    cpu_fm: FileManager,
-    device_fms: dict[str, FileManager],
-    functions_keys: set[DispatchKey],
-    dispatch_keys: Sequence[DispatchKey],
-    rocm: bool,
-) -> None:
-    # Buck doesn't support dynamic output files, so we aggregate all operator
-    # headers into a single file
-    cpu_fm.write(
-        "NativeMetaFunctions.h",
-        lambda: {
-            "NativeMetaFunctions_includes": [],
-            "NativeMetaFunctions_declarations": list(
-                mapMaybe(compute_meta_function_declaration, structured_native_functions)
-            ),
-        },
-    )
-    method_native_functions = [
-        fn for fn in native_functions if Variant.method in fn.variants
-    ]
-    non_method_native_functions = [
-        fn for fn in native_functions if fn not in method_native_functions
-    ]
-    cpu_fm.write(
-        "MethodOperators.h",
-        lambda: {
-            "MethodOperators_includes": [],
-            "MethodOperators_declarations": list(
-                mapMaybe(
-                    ComputeOperators(
-                        Target.DECLARATION,
-                        static_dispatch_backend_indices=static_dispatch_idx,
-                    ),
-                    method_native_functions,
-                )
-            ),
-        },
-    )
-    cpu_fm.write(
-        "Operators.h",
-        lambda: {
-            "Operators_includes": ["#include <ATen/MethodOperators.h>"],
-            "Operators_declarations": list(
-                mapMaybe(
-                    ComputeOperators(
-                        Target.DECLARATION,
-                        static_dispatch_backend_indices=static_dispatch_idx,
-                    ),
-                    non_method_native_functions,
-                )
-            ),
-        },
-    )
-    cpu_fm.write(
-        "Functions.h",
-        lambda: {
-            "static_dispatch_extra_headers": static_dispatch_extra_headers(
-                static_dispatch_idx
-            ),
-            "Functions_includes": ["#include <ATen/Operators.h>"],
-            "Functions_declarations": list(
-                mapMaybe(
-                    ComputeFunction(),
-                    native_functions,
-                )
-            ),
-        },
-    )
-    declarations = get_native_function_declarations(
-        grouped_native_functions=grouped_native_functions,
-        backend_indices=backend_indices,
-    )
-    cpu_fm.write(
-        "NativeFunctions.h",
-        lambda: {
-            "NativeFunctions_includes": ["#include <ATen/NativeMetaFunctions.h>"],
-            "NativeFunctions_declarations": declarations,
-        },
-    )
-
-    for dispatch_key in dispatch_keys:
-        fm = file_manager_from_dispatch_key(dispatch_key, device_fms, cpu_fm)
-        if dispatch_key in functions_keys:
-            inl_headers = f"#include <ATen/{dispatch_key}Functions_inl.h>"
-
-            fm.write_with_template(
-                f"{dispatch_key}Functions.h",
-                "DispatchKeyFunctions.h",
-                lambda: {
-                    "dispatch_key": str(dispatch_key),
-                    "inline_headers": inl_headers,
-                },
-            )
-            fm.write_with_template(
-                f"{dispatch_key}Functions_inl.h",
-                "DispatchKeyFunctions_inl.h",
-                lambda: {
-                    "DispatchKeyFunctions_inl_includes": [],
-                    "dispatch_namespace": dispatch_key.lower(),
-                    "dispatch_namespaced_declarations": get_namespaced_declaration(
-                        grouped_native_functions=grouped_native_functions,
-                        dispatch_key=dispatch_key,
-                        backend_idx=backend_indices[dispatch_key],
-                        selector=selector,
-                        rocm=rocm,
-                        symint=True,
-                    ),
-                },
-            )
-
-        del fm
-
-
 def gen_per_operator_headers(
     *,
     native_functions: Sequence[NativeFunction],
     grouped_native_functions: Sequence[NativeFunction | NativeFunctionsGroup],
     static_dispatch_idx: list[BackendIndex],
-    selector: SelectiveBuilder,
     backend_indices: dict[DispatchKey, BackendIndex],
     cpu_fm: FileManager,
     device_fms: dict[str, FileManager],
@@ -2082,7 +1624,6 @@ def gen_per_operator_headers(
     for category, suffix in [
         ("Functions", ""),
         ("Operators", "_ops"),
-        ("NativeMetaFunctions", "_meta"),
         ("NativeFunctions", "_native"),
     ]:
         cpu_fm.write(
@@ -2110,7 +1651,6 @@ def gen_per_operator_headers(
                     dest.RegisterDispatchKey(
                         backend_indices[dispatch_key],
                         Target.NAMESPACED_DECLARATION,
-                        selector,
                         rocm=rocm,
                         symint=True,
                         class_method_name=None,
@@ -2178,7 +1718,6 @@ def gen_headers(
     grouped_native_functions: Sequence[NativeFunction | NativeFunctionsGroup],
     structured_native_functions: Sequence[NativeFunctionsGroup],
     static_dispatch_idx: list[BackendIndex],
-    selector: SelectiveBuilder,
     backend_indices: dict[DispatchKey, BackendIndex],
     headeronly_fm: FileManager,
     core_fm: FileManager,
@@ -2188,7 +1727,6 @@ def gen_headers(
     dispatch_keys: Sequence[DispatchKey],
     functions_keys: set[DispatchKey],
     rocm: bool,
-    per_operator_headers: bool,
     native_aot_manifests: dict[tuple[DispatchKey, str], NativeAotManifest]
     | None = None,
 ) -> None:
@@ -2203,42 +1741,18 @@ def gen_headers(
         for (_, op), m in native_aot_manifests.items()
         if m.matches_group(g)
     }
-    native_aot_groups_by_op.update(
-        {
-            op: f
-            for f in native_functions
-            for (_, op), m in native_aot_manifests.items()
-            if not m.structured and op == str(f.func.name)
-        }
+    gen_per_operator_headers(
+        native_functions=native_functions,
+        grouped_native_functions=grouped_native_functions,
+        static_dispatch_idx=static_dispatch_idx,
+        backend_indices=backend_indices,
+        cpu_fm=cpu_fm,
+        device_fms=device_fms,
+        ops_fm=ops_fm,
+        dispatch_keys=dispatch_keys,
+        functions_keys=functions_keys,
+        rocm=rocm,
     )
-    if per_operator_headers:
-        gen_per_operator_headers(
-            native_functions=native_functions,
-            grouped_native_functions=grouped_native_functions,
-            static_dispatch_idx=static_dispatch_idx,
-            selector=selector,
-            backend_indices=backend_indices,
-            cpu_fm=cpu_fm,
-            device_fms=device_fms,
-            ops_fm=ops_fm,
-            dispatch_keys=dispatch_keys,
-            functions_keys=functions_keys,
-            rocm=rocm,
-        )
-    else:
-        gen_aggregated_headers(
-            native_functions=native_functions,
-            grouped_native_functions=grouped_native_functions,
-            structured_native_functions=structured_native_functions,
-            static_dispatch_idx=static_dispatch_idx,
-            selector=selector,
-            backend_indices=backend_indices,
-            cpu_fm=cpu_fm,
-            device_fms=device_fms,
-            dispatch_keys=dispatch_keys,
-            functions_keys=functions_keys,
-            rocm=rocm,
-        )
 
     core_fm.write(
         "TensorBody.h",
@@ -2270,16 +1784,6 @@ def gen_headers(
             "function_redispatch_definitions": list(
                 mapMaybe(ComputeRedispatchFunction(), native_functions)
             ),
-        },
-    )
-
-    cpu_fm.write(
-        "RegistrationDeclarations.h",
-        lambda: {
-            "registration_declarations": [
-                compute_registration_declarations(f, backend_indices)
-                for f in native_functions
-            ],
         },
     )
 
@@ -2341,13 +1845,188 @@ def gen_headers(
     headeronly_fm.write("enum_tag.h", gen_tags_enum)
 
 
+def gen_register_dispatch_key_files(
+    *,
+    fm: FileManager,
+    dispatch_key: DispatchKey,
+    backend_index: BackendIndex,
+    grouped_native_functions: Sequence[NativeFunction | NativeFunctionsGroup],
+    functions_keys: set[DispatchKey],
+    extra_cuda_headers: str,
+    rocm: bool,
+    skip_dispatcher_op_registration: bool,
+    native_aot_manifests: dict[tuple[DispatchKey, str], NativeAotManifest],
+) -> None:
+    dispatch_namespace = str(dispatch_key).lower()
+    native_aot_manifests_for_key = {
+        op: m for (key, op), m in native_aot_manifests.items() if key == dispatch_key
+    }
+
+    def operator_headers() -> list[str]:
+        headers = []
+        for g in grouped_native_functions:
+            is_registered = False
+            if backend_index.has_kernel(g):
+                is_registered = True
+            # The above has_kernel test on a group will only test for
+            # the existence of out dispatch, because that's how
+            # structured kernels work. But sometimes functions can be
+            # grouped but not be structured, and then you need to check
+            # each individual piece, as they may have manual dispatch
+            # entries.
+            elif isinstance(g, NativeFunctionsGroup) and any(
+                backend_index.has_kernel(fn) for fn in g.functions()
+            ):
+                is_registered = True
+            # TODO: this condition is a bit questionable
+            # (It has to do with the fact that structured kernels get generated kernels
+            # to the Meta + CompositeExplicitAutogradNonFunctional keys).
+            elif g.structured and dispatch_key in (
+                DispatchKey.Meta,
+                DispatchKey.CompositeExplicitAutogradNonFunctional,
+            ):
+                is_registered = True
+            # The generated Meta kernels of unstructured inplace ops need
+            # their TORCH_API declaration from <op>_meta_dispatch.h.
+            elif gets_generated_inplace_meta_kernel(g, backend_index):
+                is_registered = True
+            if not is_registered:
+                continue
+
+            headers.append(f"#include <ATen/ops/{g.root_name}_native.h>")
+            if (
+                dispatch_key
+                == DispatchKey.CompositeExplicitAutogradNonFunctional
+            ):
+                headers.append(f"#include <ATen/ops/{g.root_name}.h>")
+            if dispatch_key in functions_keys:
+                headers.append(
+                    f"#include <ATen/ops/{g.root_name}_{dispatch_namespace}_dispatch.h>"
+                )
+
+        return sorted(set(headers))
+
+    # CompositeImplicitAutogradNestdTensor does not currently user the helpers generated
+    # compilation will fail when `-Werror=unused-function` flag is set
+    gen_dispatch_helpers: bool = (
+        dispatch_key != DispatchKey.CompositeImplicitAutogradNestedTensor
+    )
+
+    register_dispatch_key_base_env = {
+        "extra_cuda_headers": extra_cuda_headers
+        if is_cuda_dispatch_key(dispatch_key)
+        else "",
+        "external_backend_headers": "",
+        "dispatch_headers": dest.gen_registration_headers(
+            backend_index, rocm, has_native_aot=bool(native_aot_manifests_for_key)
+        ),
+        # ops_headers *could* be sharded, but doesn't seem necessary?
+        "ops_headers": operator_headers(),
+        "dispatch_helpers": (
+            dest.gen_registration_helpers(backend_index)
+            if gen_dispatch_helpers
+            else []
+        ),
+    }
+
+    def register_dispatch_key_env_callable(
+        gnf: NativeFunction | NativeFunctionsGroup,
+    ) -> dict[str, list[str]]:
+        return {
+            "dispatch_definitions": get_native_function_definitions(
+                fm=fm,
+                grouped_native_functions=[gnf],
+                dispatch_key=dispatch_key,
+                backend_idx=backend_index,
+                rocm=rocm,
+                symint=True,
+                skip_dispatcher_op_registration=skip_dispatcher_op_registration,
+                gen_dispatch_helpers=gen_dispatch_helpers,
+                native_aot_manifests=native_aot_manifests_for_key,
+            )
+        }
+
+    fm.write_sharded_with_template(
+        f"Register{dispatch_key}.cpp",
+        "RegisterDispatchKey.cpp",
+        grouped_native_functions,
+        key_fn=lambda x: x.root_name,
+        env_callable=register_dispatch_key_env_callable,
+        num_shards=4 if dispatch_key == DispatchKey.CPU else 1,
+        base_env=register_dispatch_key_base_env,
+        sharded_keys={"dispatch_definitions"},
+    )
+
+
+
+def gen_ufunc_kernels(
+    *,
+    fm: FileManager,
+    cpu_fm: FileManager,
+    cpu_vec_fm: FileManager,
+    dispatch_key: DispatchKey,
+    structured_native_functions: Sequence[NativeFunctionsGroup],
+    backend_index: BackendIndex,
+    rocm: bool,
+) -> None:
+    if not is_ufunc_dispatch_key(dispatch_key):
+        return
+    cuda_headers = (
+        "#include <ATen/native/hip/Loops.cuh>"
+        if rocm
+        else "#include <ATen/native/cuda/Loops.cuh>"
+    )
+    for g in structured_native_functions:
+        if not g.out.ufunc_inner_loop:
+            continue
+        name = g.functional.func.name.name
+        if dispatch_key is DispatchKey.CPU:
+            if fm is not cpu_fm:
+                raise AssertionError("Expected fm to be cpu_fm for DispatchKey.CPU")
+            fm.write_with_template(
+                f"UfuncCPU_{name}.cpp",
+                "UfuncCPU.cpp",
+                lambda: {
+                    "meta_declaration": compute_meta_function_declaration(g),
+                    "native_declaration": dest.compute_native_function_declaration(
+                        g, backend_index
+                    ),
+                    "native_definitions": dest.compute_ufunc_cpu(g),
+                },
+            )
+            cpu_vec_fm.write_with_template(
+                f"UfuncCPUKernel_{name}.cpp",
+                "UfuncCPUKernel.cpp",
+                lambda: {
+                    "name": name,
+                    "native_definitions": dest.compute_ufunc_cpu_kernel(g),
+                },
+            )
+        elif dispatch_key is DispatchKey.CUDA:
+            fm.write_with_template(
+                f"UfuncCUDA_{name}.cu",
+                "UfuncCUDA.cu",
+                lambda: {
+                    "name": name,
+                    "cuda_headers": cuda_headers,
+                    "meta_declaration": compute_meta_function_declaration(g),
+                    "native_declaration": dest.compute_native_function_declaration(
+                        g, backend_index
+                    ),
+                    "native_definitions": dest.compute_ufunc_cuda(g),
+                },
+            )
+        else:
+            raise AssertionError(f"unrecognized {dispatch_key} for ufunc")
+
+
+
 def gen_source_files(
     *,
     native_functions: Sequence[NativeFunction],
     grouped_native_functions: Sequence[NativeFunction | NativeFunctionsGroup],
     structured_native_functions: Sequence[NativeFunctionsGroup],
     view_groups: Sequence[NativeFunctionsViewGroup],
-    selector: SelectiveBuilder,
     static_dispatch_idx: list[BackendIndex],
     backend_indices: dict[DispatchKey, BackendIndex],
     aoti_fm: FileManager,
@@ -2358,8 +2037,6 @@ def gen_source_files(
     dispatch_keys: Sequence[DispatchKey],
     functions_keys: set[DispatchKey],
     rocm: bool,
-    force_schema_registration: bool,
-    per_operator_headers: bool,
     skip_dispatcher_op_registration: bool,
     update_aoti_c_shim: bool,
     aoti_backends: set[DispatchKey | None],
@@ -2382,173 +2059,26 @@ def gen_source_files(
 
     for dispatch_key in dispatch_keys:
         fm = file_manager_from_dispatch_key(dispatch_key, device_fms, cpu_fm)
-        if per_operator_headers:
-
-            def operator_headers() -> list[str]:
-                headers = []
-                for g in grouped_native_functions:
-                    is_registered = False
-                    if backend_index.has_kernel(g):
-                        is_registered = True
-                    # The above has_kernel test on a group will only test for
-                    # the existence of out dispatch, because that's how
-                    # structured kernels work. But sometimes functions can be
-                    # grouped but not be structured, and then you need to check
-                    # each individual piece, as they may have manual dispatch
-                    # entries.
-                    elif isinstance(g, NativeFunctionsGroup) and any(
-                        backend_index.has_kernel(fn) for fn in g.functions()
-                    ):
-                        is_registered = True
-                    # TODO: this condition is a bit questionable
-                    # (It has to do with the fact that structured kernels get generated kernels
-                    # to the Meta + CompositeExplicitAutogradNonFunctional keys).
-                    elif g.structured and dispatch_key in (
-                        DispatchKey.Meta,
-                        DispatchKey.CompositeExplicitAutogradNonFunctional,
-                    ):
-                        is_registered = True
-                    # The generated Meta kernels of unstructured inplace ops need
-                    # their TORCH_API declaration from <op>_meta_dispatch.h.
-                    elif gets_generated_inplace_meta_kernel(g, backend_index):
-                        is_registered = True
-                    if not is_registered:
-                        continue
-
-                    headers.append(f"#include <ATen/ops/{g.root_name}_native.h>")
-                    if (
-                        dispatch_key
-                        == DispatchKey.CompositeExplicitAutogradNonFunctional
-                    ):
-                        headers.append(f"#include <ATen/ops/{g.root_name}.h>")
-                    if dispatch_key in functions_keys:
-                        headers.append(
-                            f"#include <ATen/ops/{g.root_name}_{dispatch_namespace}_dispatch.h>"
-                        )
-
-                return sorted(set(headers))
-
-        else:
-
-            def operator_headers() -> list[str]:
-                headers = ["#include <ATen/NativeFunctions.h>"]
-                if dispatch_key == DispatchKey.CompositeExplicitAutogradNonFunctional:
-                    headers.append("#include <ATen/Functions.h>")
-                if dispatch_key in functions_keys:
-                    headers.append(f"#include <ATen/{dispatch_key!s}Functions.h>")
-                return headers
-
-        backend_index = backend_indices[dispatch_key]
-        dispatch_namespace = str(dispatch_key).lower()
-
-        # CompositeImplicitAutogradNestdTensor does not currently user the helpers generated
-        # compilation will fail when `-Werror=unused-function` flag is set
-        gen_dispatch_helpers: bool = (
-            dispatch_key != DispatchKey.CompositeImplicitAutogradNestedTensor
+        gen_register_dispatch_key_files(
+            fm=fm,
+            dispatch_key=dispatch_key,
+            backend_index=backend_indices[dispatch_key],
+            grouped_native_functions=grouped_native_functions,
+            functions_keys=functions_keys,
+            extra_cuda_headers=extra_cuda_headers,
+            rocm=rocm,
+            skip_dispatcher_op_registration=skip_dispatcher_op_registration,
+            native_aot_manifests=native_aot_manifests,
         )
-
-        native_aot_manifests_for_key = {
-            op: m
-            for (key, op), m in native_aot_manifests.items()
-            if key == dispatch_key
-        }
-
-        register_dispatch_key_base_env = {
-            "extra_cuda_headers": extra_cuda_headers
-            if is_cuda_dispatch_key(dispatch_key)
-            else "",
-            "external_backend_headers": "",
-            "dispatch_headers": dest.gen_registration_headers(
-                backend_index,
-                per_operator_headers,
-                rocm,
-                has_native_aot=bool(native_aot_manifests_for_key),
-            ),
-            # ops_headers *could* be sharded, but doesn't seem necessary?
-            "ops_headers": operator_headers(),
-            "dispatch_helpers": (
-                dest.gen_registration_helpers(backend_index)
-                if gen_dispatch_helpers
-                else []
-            ),
-        }
-
-        def register_dispatch_key_env_callable(
-            gnf: NativeFunction | NativeFunctionsGroup,
-        ) -> dict[str, list[str]]:
-            return {
-                "dispatch_definitions": get_native_function_definitions(
-                    fm=fm,  # noqa: F821
-                    grouped_native_functions=[gnf],
-                    dispatch_key=dispatch_key,
-                    backend_idx=backend_index,
-                    selector=selector,
-                    rocm=rocm,
-                    symint=True,
-                    skip_dispatcher_op_registration=skip_dispatcher_op_registration,
-                    gen_dispatch_helpers=gen_dispatch_helpers,
-                    native_aot_manifests=native_aot_manifests_for_key,
-                )
-            }
-
-        fm.write_sharded_with_template(
-            f"Register{dispatch_key}.cpp",
-            "RegisterDispatchKey.cpp",
-            grouped_native_functions,
-            key_fn=lambda x: x.root_name,
-            env_callable=register_dispatch_key_env_callable,
-            num_shards=4 if dispatch_key == DispatchKey.CPU else 1,
-            base_env=register_dispatch_key_base_env,
-            sharded_keys={"dispatch_definitions"},
+        gen_ufunc_kernels(
+            fm=fm,
+            cpu_fm=cpu_fm,
+            cpu_vec_fm=cpu_vec_fm,
+            dispatch_key=dispatch_key,
+            structured_native_functions=structured_native_functions,
+            backend_index=backend_indices[dispatch_key],
+            rocm=rocm,
         )
-
-        for g in structured_native_functions:
-            if not g.out.ufunc_inner_loop or not is_ufunc_dispatch_key(dispatch_key):
-                continue
-            name = g.functional.func.name.name
-            if dispatch_key is DispatchKey.CPU:
-                if fm is not cpu_fm:
-                    raise AssertionError("Expected fm to be cpu_fm for DispatchKey.CPU")
-                fm.write_with_template(
-                    f"UfuncCPU_{name}.cpp",
-                    "UfuncCPU.cpp",
-                    lambda: {
-                        "meta_declaration": compute_meta_function_declaration(g),
-                        "native_declaration": dest.compute_native_function_declaration(
-                            g, backend_indices[dispatch_key]
-                        ),
-                        "native_definitions": dest.compute_ufunc_cpu(g),
-                    },
-                )
-                cpu_vec_fm.write_with_template(
-                    f"UfuncCPUKernel_{name}.cpp",
-                    "UfuncCPUKernel.cpp",
-                    lambda: {
-                        "name": name,
-                        "native_definitions": dest.compute_ufunc_cpu_kernel(g),
-                    },
-                )
-            elif dispatch_key is DispatchKey.CUDA:
-                cuda_headers = "#include <ATen/native/cuda/Loops.cuh>"
-                if rocm:
-                    cuda_headers = "#include <ATen/native/hip/Loops.cuh>"
-                fm.write_with_template(
-                    f"UfuncCUDA_{name}.cu",
-                    "UfuncCUDA.cu",
-                    lambda: {
-                        "name": name,
-                        "cuda_headers": cuda_headers,
-                        "meta_declaration": compute_meta_function_declaration(g),
-                        "native_declaration": dest.compute_native_function_declaration(
-                            g, backend_indices[dispatch_key]
-                        ),
-                        "native_definitions": dest.compute_ufunc_cuda(g),
-                    },
-                )
-            else:
-                raise AssertionError(f"unrecognized {dispatch_key} for ufunc")
-
-        del fm
 
     gen_aoti_c_shim_files(
         aoti_fm=aoti_fm,
@@ -2564,20 +2094,22 @@ def gen_source_files(
     # BackendSelect is generated specially
     def gen_backend_select() -> dict[str, list[str]]:
         relevant_fns = [
-            fn for fn in native_functions if needs_backend_select(fn, selector)
+            fn for fn in native_functions if needs_backend_select(fn)
         ]
         return {
-            "ops_headers": [
-                f"#include <ATen/ops/{fn.root_name}_ops.h>" for fn in relevant_fns
-            ],
+            "ops_headers": list(
+                dict.fromkeys(
+                    f"#include <ATen/ops/{fn.root_name}_ops.h>" for fn in relevant_fns
+                )
+            ),
             "backend_select_method_definitions": list(
                 mapMaybe(
-                    ComputeBackendSelect(Target.DEFINITION, selector), relevant_fns
+                    ComputeBackendSelect(Target.DEFINITION), relevant_fns
                 )
             ),
             "backend_select_function_registrations": list(
                 mapMaybe(
-                    ComputeBackendSelect(Target.REGISTRATION, selector), relevant_fns
+                    ComputeBackendSelect(Target.REGISTRATION), relevant_fns
                 )
             ),
         }
@@ -2594,16 +2126,10 @@ def gen_source_files(
         },
     )
 
-    schema_selector = selector
-    if force_schema_registration:
-        schema_selector = SelectiveBuilder.get_nop_selector()
-
     (
         aten_schema_registrations,
         schema_registrations,
-    ) = get_native_function_schema_registrations(
-        native_functions=native_functions, schema_selector=schema_selector
-    )
+    ) = get_native_function_schema_registrations(native_functions=native_functions)
     cpu_fm.write(
         "RegisterSchema.cpp",
         lambda: {
@@ -2645,6 +2171,7 @@ def gen_source_files(
             "definitions",
             "static_dispatch_extra_headers",
         },
+        dedup_keys={"operator_headers"},
     )
 
     cpu_fm.write("Functions.cpp", dict)
@@ -2703,11 +2230,9 @@ def gen_source_files(
         return {
             "ops_headers": gen_op_headers(g),
             "func_definitions": gen_functionalization_definition(
-                selector,
                 g,
             ),
             "func_registrations": gen_functionalization_registration(
-                selector,
                 g,
                 backend_indices[DispatchKey.CompositeImplicitAutograd],
             ),
@@ -2749,6 +2274,7 @@ def gen_source_files(
             "func_add_back_views_definitions",
             "func_add_back_views_registrations",
         },
+        dedup_keys={"ops_headers"},
     )
 
     cpu_fm.write(
@@ -2757,7 +2283,7 @@ def gen_source_files(
             "view_inverse_declarations": list(
                 mapMaybe(
                     lambda g: gen_functionalization_view_inverse_declaration(
-                        selector, g
+                        g
                     ),
                     view_groups,
                 )
@@ -2770,7 +2296,7 @@ def gen_source_files(
         lambda: {
             "view_meta_declarations": list(
                 concatMap(
-                    lambda g: gen_functionalization_view_meta_classes_decl(selector, g),
+                    lambda g: gen_functionalization_view_meta_classes_decl(g),
                     view_groups,
                 )
             )
@@ -2782,11 +2308,13 @@ def gen_source_files(
         lambda: {
             "view_meta_implementations": list(
                 concatMap(
-                    lambda g: gen_functionalization_view_meta_classes_impl(selector, g),
+                    lambda g: gen_functionalization_view_meta_classes_impl(g),
                     view_groups,
                 )
             ),
-            "op_headers": list(concatMap(gen_op_headers, view_groups)),
+            "op_headers": list(
+                dict.fromkeys(concatMap(gen_op_headers, view_groups))
+            ),
         },
     )
 
@@ -2809,29 +2337,37 @@ def gen_source_files(
     cpu_fm.write(
         "CompositeViewCopyKernels.cpp",
         lambda: {
-            "ops_headers": [
-                "\n".join(
-                    f"#include <ATen/ops/{f.root_name}_ops.h>\n"
-                    # NB: this include is important as it ensures we
-                    # set the visibility on generated view_copy kernels
-                    # correctly
-                    f"#include <ATen/ops/{f.root_name}_native.h>"
-                    for f in (
-                        [g.view] if g.view_copy is None else [g.view, g.view_copy]
-                    )
+            "ops_headers": list(
+                dict.fromkeys(
+                    line
+                    for block in [
+                        "\n".join(
+                            f"#include <ATen/ops/{f.root_name}_ops.h>\n"
+                            # NB: this include is important as it ensures we
+                            # set the visibility on generated view_copy kernels
+                            # correctly
+                            f"#include <ATen/ops/{f.root_name}_native.h>"
+                            for f in (
+                                [g.view]
+                                if g.view_copy is None
+                                else [g.view, g.view_copy]
+                            )
+                        )
+                        for g in view_groups
+                    ]
+                    + [
+                        "\n".join(
+                            f"#include <ATen/ops/{f.root_name}_ops.h>\n"
+                            # NB: this include is also important for correct visibility
+                            f"#include <ATen/ops/{f.root_name}_native.h>"
+                            for f in [g.inplace, g.mutable, g.functional]
+                            if f is not None and "generated" not in f.tags
+                        )
+                        for g in structured_native_functions
+                    ]
+                    for line in block.split("\n")
                 )
-                for g in view_groups
-            ]
-            + [
-                "\n".join(
-                    f"#include <ATen/ops/{f.root_name}_ops.h>\n"
-                    # NB: this include is also important for correct visibility
-                    f"#include <ATen/ops/{f.root_name}_native.h>"
-                    for f in [g.inplace, g.mutable, g.functional]
-                    if f is not None and "generated" not in f.tags
-                )
-                for g in structured_native_functions
-            ],
+            ),
             "CompositeViewCopyKernel_Definitions": list(
                 mapMaybe(
                     GenCompositeViewCopyKernel(
@@ -2855,15 +2391,6 @@ def gen_source_files(
                 )
             ),
         },
-    )
-
-
-def gen_declarations_yaml(
-    cpu_fm: FileManager, native_functions: Sequence[NativeFunction]
-) -> None:
-    cpu_fm.write(
-        "Declarations.yaml",
-        lambda: format_yaml([compute_declaration_yaml(f) for f in native_functions]),
     )
 
 
@@ -2892,11 +2419,6 @@ def main() -> None:
         "--dry-run",
         action="store_true",
         help="run without writing any files (still updates outputs)",
-    )
-    parser.add_argument(
-        "--per-operator-headers",
-        action="store_true",
-        help="generate separate headers per operator in ATen/ops",
     )
     parser.add_argument(
         "-d",
@@ -2988,18 +2510,11 @@ def main() -> None:
         help="Avoid registering operators into the dispatcher.",
     )
     parser.add_argument(
-        "--force-schema-registration",
-        "--force_schema_registration",
-        action="store_true",
-        help="force it to generate schema-only registrations for all ops, including"
-        "those that are not listed on --op-registration-whitelist",
-    )
-    parser.add_argument(
         "--generate",
         type=str,
         nargs="*",
-        choices=["headers", "sources", "declarations_yaml"],
-        default=["headers", "sources", "declarations_yaml"],
+        choices=["headers", "sources"],
+        default=["headers", "sources"],
         help="Generate only a subset of files",
     )
     parser.add_argument(
@@ -3021,10 +2536,6 @@ def main() -> None:
 
     options = parser.parse_args()
 
-    selector = get_custom_build_selector(
-        options.op_registration_whitelist,
-        options.op_selection_yaml_path,
-    )
 
     native_yaml_path = os.path.join(options.source_path, "native/native_functions.yaml")
     tags_yaml_path = os.path.join(options.source_path, "native/tags.yaml")
@@ -3179,7 +2690,6 @@ def main() -> None:
             grouped_native_functions=grouped_native_functions,
             structured_native_functions=structured_native_functions,
             view_groups=view_groups,
-            selector=selector,
             static_dispatch_idx=static_dispatch_idx,
             backend_indices=backend_indices,
             aoti_fm=aoti_fm,
@@ -3190,8 +2700,6 @@ def main() -> None:
             dispatch_keys=dispatch_keys,
             functions_keys=functions_keys,
             rocm=options.rocm,
-            force_schema_registration=options.force_schema_registration,
-            per_operator_headers=options.per_operator_headers,
             skip_dispatcher_op_registration=options.skip_dispatcher_op_registration,
             update_aoti_c_shim=options.update_aoti_c_shim,
             aoti_backends=aoti_backends,
@@ -3206,7 +2714,6 @@ def main() -> None:
             grouped_native_functions=grouped_native_functions,
             structured_native_functions=structured_native_functions,
             static_dispatch_idx=static_dispatch_idx,
-            selector=selector,
             backend_indices=backend_indices,
             headeronly_fm=headeronly_fm,
             core_fm=core_fm,
@@ -3216,12 +2723,9 @@ def main() -> None:
             dispatch_keys=dispatch_keys,
             functions_keys=functions_keys,
             rocm=options.rocm,
-            per_operator_headers=options.per_operator_headers,
             native_aot_manifests=native_aot_manifests,
         )
 
-    if "declarations_yaml" in options.generate:
-        gen_declarations_yaml(native_functions=native_functions, cpu_fm=cpu_fm)
 
     if options.output_dependencies:
         depfile_path = Path(options.output_dependencies).resolve()

@@ -5,9 +5,6 @@
 
 // Undefine the copysign macro so that at::copysign works as intended with MSVC
 // https://github.com/python/cpython/blob/c60394c7fc9cc09b16e9675a3eeb5844b6d8523f/PC/pyconfig.h#L196
-#ifdef _MSC_VER
-#undef copysign
-#endif // _MSC_VER
 
 #include "torch/csrc/DynamicTypes.h"
 #include "torch/csrc/Exceptions.h"
@@ -17,9 +14,7 @@
 #include "torch/csrc/autograd/utils/python_arg_parsing.h"
 #include "torch/csrc/autograd/utils/error_messages.h"
 #include "torch/csrc/autograd/utils/wrap_outputs.h"
-#include "torch/csrc/jit/frontend/tracer.h"
-#ifdef USE_CUDA
-#include "torch/csrc/cuda/Event.h"
+#ifdef USE_ROCM
 #endif
 #include "torch/csrc/utils/device_lazy_init.h"
 #include <torch/csrc/utils/numpy_stub.h>
@@ -42,14 +37,9 @@
 #include "c10/core/Stream.h"
 
 #include <optional>
-#include <stdexcept>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 $ops_headers
 #include <ATen/ops/_local_scalar_dense.h>
-#endif
 
 using at::device_of;
 using at::OptionalDeviceGuard;
@@ -110,12 +100,8 @@ static PyObject * THPVariable_size(PyObject* self, PyObject* args, PyObject* kwa
   if (!r.toInt64Optional(0).has_value()) {
     return THPSize_NewFromSymSizes(self_);
   }
-  if (jit::tracer::isTracing()) {
-    // will error out if a tensor has symints
-    return wrap(jit::tracer::getSizeOf(self_, r.toInt64(0)));
-  } else {
-    return torch::toPyObject(self_.sym_size(r.toInt64(0)));
-  }
+  return torch::toPyObject(self_.sym_size(r.toInt64(0)));
+
   END_HANDLE_TH_ERRORS
 }
 
@@ -222,11 +208,8 @@ static PyObject * THPVariable_numel(PyObject* self, PyObject* args)
      return handle_torch_function(self, "numel", args);
    }
    auto& self_ = THPVariable_Unpack(self);
-   if (jit::tracer::isTracing()) {
-     return wrap(jit::tracer::getNumelOf(self_));
-   } else {
-     return py::cast(self_.sym_numel()).release().ptr();
-   }
+   return py::cast(self_.sym_numel()).release().ptr();
+
    END_HANDLE_TH_ERRORS
 }
 
@@ -253,20 +236,6 @@ static PyObject * THPVariable_contiguous(PyObject* self, PyObject* args, PyObjec
   auto memory_format = r.memoryformat(0);
   // avoids touching the GIL or current device if self is already contiguous
   if (self_.is_contiguous_or_false(memory_format)) {
-    // NOTE: this logic is duplicated from VariableType.cpp. Since we need to
-    // record this call to contiguous() in the trace regardless of whether
-    // we actually call contiguous here, we need to record this information
-    // manually.
-    if (jit::tracer::isTracing()) {
-      const auto& tracer_state = jit::tracer::getTracingState();
-      auto op_name = c10::Symbol::fromQualString("aten::contiguous");
-      auto node = tracer_state->createNode(op_name, /*num_outputs=*/0);
-      jit::tracer::recordSourceLocation(node);
-      jit::tracer::addInputs(node, "self", self_);
-      jit::tracer::addInputs(node, "memory_format", memory_format);
-      tracer_state->insertNode(node);
-      jit::tracer::addOutput(node, self_);
-    }
     Py_INCREF(self);
     return self;
   }
@@ -291,8 +260,7 @@ static void maybe_warn_requires_grad(const Tensor & self) {
 {
   HANDLE_TH_ERRORS
   static PythonArgParser parser({
-    "copy_(Tensor other, bool non_blocking=False)",
-    "copy_(Tensor other, bool async=False)|deprecated"
+    "copy_(Tensor other, bool non_blocking=False)"
   });
   auto& self_ = THPVariable_Unpack(self);
   ParsedArgs<2> parsed_args;
@@ -319,7 +287,6 @@ static PyObject * THPVariable_float_scalar(PyObject* self, PyObject* args) {
   if (has_torch_function(self)) {
     return handle_torch_function(self, "__float__", args);
   }
-  jit::tracer::warn("Converting a tensor to a Python float", jit::tracer::WARN_PYTHON_DATAFLOW);
   auto& self_ = THPVariable_Unpack(self);
   maybe_warn_requires_grad(self_);
   return wrap(dispatch_to<double>(self_));
@@ -331,7 +298,6 @@ static PyObject * THPVariable_complex_scalar(PyObject* self, PyObject* args) {
   if (has_torch_function(self)) {
     return handle_torch_function(self, "__complex__", args);
   }
-  jit::tracer::warn("Converting a tensor to a Python complex", jit::tracer::WARN_PYTHON_DATAFLOW);
   auto& self_ = THPVariable_Unpack(self);
   maybe_warn_requires_grad(self_);
   return wrap(dispatch_to<c10::complex<double>>(self_));
@@ -343,7 +309,6 @@ static PyObject * THPVariable_integral_scalar(PyObject* self, PyObject* args) {
   if (has_torch_function(self)) {
     return handle_torch_function(self, "__int__", args);
   }
-  jit::tracer::warn("Converting a tensor to a Python integer", jit::tracer::WARN_PYTHON_DATAFLOW);
   auto& self_ = THPVariable_Unpack(self);
   if (isFloatingType(self_.scalar_type())) {
     // we can't dispatch to item<int64_t> here because we want to avoid ATen overflow checks;
@@ -474,8 +439,7 @@ static PyObject * THPVariable_cuda(PyObject* self, PyObject* args, PyObject* kwa
 {
   HANDLE_TH_ERRORS
   static PythonArgParser parser({
-    "cuda(Device? device=None, bool non_blocking=False, *, MemoryFormat? memory_format=None)",
-    "cuda(Device? device=None, bool async=False, *, MemoryFormat? memory_format=None)|deprecated"
+    "cuda(Device? device=None, bool non_blocking=False, *, MemoryFormat? memory_format=None)"
   });
   auto& self_ = THPVariable_Unpack(self);
   ParsedArgs<3> parsed_args;
@@ -493,35 +457,11 @@ static PyObject * THPVariable_cuda(PyObject* self, PyObject* args, PyObject* kwa
   END_HANDLE_TH_ERRORS
 }
 
-static PyObject * THPVariable_mtia(PyObject* self, PyObject* args, PyObject* kwargs)
-{
-  HANDLE_TH_ERRORS
-  static PythonArgParser parser({
-    "mtia(Device? device=None, bool non_blocking=False, *, MemoryFormat? memory_format=None)",
-    "mtia(Device? device=None, bool async=False, *, MemoryFormat? memory_format=None)|deprecated"
-  });
-  auto& self_ = THPVariable_Unpack(self);
-  ParsedArgs<3> parsed_args;
-  auto r = parser.parse(self, args, kwargs, parsed_args);
-
-  if (r.has_torch_function()) {
-    return handle_torch_function(r, self, args, kwargs, THPVariableClass, "torch.Tensor");
-  }
-
-  auto device = r.isNone(0) ? at::Device(at::DeviceType::MTIA) : r.device(0);
-  auto opt_memory_format = r.memoryformatOptional(2);
-  TORCH_CHECK(device.is_mtia(), "Invalid device, must be MTIA device");
-  torch::utils::device_lazy_init(at::kMTIA);
-  return THPVariable_Wrap(dispatch_to(self_, device, r.toBool(1), false, opt_memory_format));
-  END_HANDLE_TH_ERRORS
-}
-
 static PyObject * THPVariable_xpu(PyObject* self, PyObject* args, PyObject* kwargs)
 {
   HANDLE_TH_ERRORS
   static PythonArgParser parser({
-    "xpu(Device? device=None, bool non_blocking=False, *, MemoryFormat? memory_format=None)",
-    "xpu(Device? device=None, bool async=False, *, MemoryFormat? memory_format=None)|deprecated"
+    "xpu(Device? device=None, bool non_blocking=False, *, MemoryFormat? memory_format=None)"
   });
   auto& self_ = THPVariable_Unpack(self);
   ParsedArgs<3> parsed_args;
@@ -535,28 +475,6 @@ static PyObject * THPVariable_xpu(PyObject* self, PyObject* args, PyObject* kwar
   auto opt_memory_format = r.memoryformatOptional(2);
   TORCH_CHECK(device.is_xpu(), "Invalid device, must be xpu device");
   torch::utils::device_lazy_init(at::kXPU);
-  return THPVariable_Wrap(dispatch_to(self_, device, r.toBool(1), false, opt_memory_format));
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject * THPVariable_ipu(PyObject* self, PyObject* args, PyObject* kwargs)
-{
-  HANDLE_TH_ERRORS
-  static PythonArgParser parser({
-    "ipu(Device? device=None, bool non_blocking=False, *, MemoryFormat? memory_format=None)",
-    "ipu(Device? device=None, bool async=False, *, MemoryFormat? memory_format=None)|deprecated"
-  });
-  auto& self_ = THPVariable_Unpack(self);
-  ParsedArgs<3> parsed_args;
-  auto r = parser.parse(self, args, kwargs, parsed_args);
-
-  if (r.has_torch_function()) {
-    return handle_torch_function(r, self, args, kwargs, THPVariableClass, "torch.Tensor");
-  }
-
-  auto device = r.isNone(0) ? at::Device(at::DeviceType::IPU) : r.device(0);
-  auto opt_memory_format = r.memoryformatOptional(2);
-  TORCH_CHECK(device.is_ipu(), "Invalid device, must be ipu device");
   return THPVariable_Wrap(dispatch_to(self_, device, r.toBool(1), false, opt_memory_format));
   END_HANDLE_TH_ERRORS
 }
@@ -799,7 +717,6 @@ static PyObject * THPVariable_numpy(PyObject* self, PyObject* args, PyObject* kw
     return handle_torch_function(r, self, args, kwargs, THPVariableClass, "torch.Tensor");
   }
 
-  jit::tracer::warn("Converting a tensor to a NumPy array", jit::tracer::WARN_PYTHON_DATAFLOW);
   return torch::utils::tensor_to_numpy(self_, r.toBool(0));
   END_HANDLE_TH_ERRORS
 }
@@ -868,7 +785,6 @@ static PyObject * THPVariable_item(PyObject* self, PyObject* args)
   if (has_torch_function(self)) {
     return handle_torch_function(self, "item", args);
   }
-  jit::tracer::warn("Converting a tensor to a Python number", jit::tracer::WARN_PYTHON_DATAFLOW);
   auto& self_ = THPVariable_Unpack(self);
   auto dispatch_item_ = [](const Tensor& self) -> at::Scalar {
     pybind11::gil_scoped_release no_gil;
@@ -1013,7 +929,6 @@ static PyObject * THPVariable_tolist(PyObject* self, PyObject* args)
   if (has_torch_function(self)) {
     return handle_torch_function(self, "tolist", args);
   }
-  jit::tracer::warn("Converting a tensor to a Python list", jit::tracer::WARN_PYTHON_DATAFLOW);
   auto self_ = THPVariable_Unpack(self);
   return torch::utils::tensor_to_list(self_);
   END_HANDLE_TH_ERRORS
@@ -1023,8 +938,7 @@ static PyObject * THPVariable_type(PyObject* self, PyObject* args, PyObject* kwa
 {
   HANDLE_TH_ERRORS
   static PythonArgParser parser({
-    "type(PyObject* dtype=None, bool non_blocking=False, *, MemoryFormat? memory_format=None)",
-    "type(PyObject* dtype=None, bool async=False, *, MemoryFormat? memory_format=None)|deprecated"
+    "type(PyObject* dtype=None, bool non_blocking=False, *, MemoryFormat? memory_format=None)"
   });
   auto& self_ = THPVariable_Unpack(self);
   ParsedArgs<3> parsed_args;
@@ -1080,7 +994,6 @@ static PyObject * THPVariable_bool_scalar(PyObject* self, PyObject* args) {
     return handle_torch_function(self, "__bool__", args);
     END_HANDLE_TH_ERRORS
   }
-  jit::tracer::warn("Converting a tensor to a Python boolean", jit::tracer::WARN_PYTHON_DATAFLOW);
   return THPVariable_is_nonzero(self, args);
 }
 
@@ -1091,7 +1004,7 @@ static PyObject * THPVariable___eq__(PyObject* self_, PyObject* args, PyObject* 
   if (torch::utils::is_numpy_available()) {
     static PythonArgParser parser({
       "__eq__(PyObject* other)",
-    }, /*traceable=*/true);
+    });
 
     ParsedArgs<1> parsed_args;
     auto _r = parser.parse(self_, args, kwargs, parsed_args);
@@ -1149,8 +1062,7 @@ static PyObject* THPVariable_set_(
           "set_(Storage source, SymInt storage_offset, SymIntArrayRef size, SymIntArrayRef stride=None)",
           "set_(Tensor source)",
           "set_(Tensor source, SymInt storage_offset, SymIntArrayRef size, SymIntArrayRef stride=None)",
-      },
-      /*traceable=*/false);
+      });
 
   ParsedArgs<4> parsed_args;
   auto _r = parser.parse(args, kwargs, parsed_args);
@@ -1277,9 +1189,7 @@ PyMethodDef variable_methods[] = {
   {"copy_", castPyCFunctionWithKeywords(THPVariable_copy_), METH_VARARGS | METH_KEYWORDS, nullptr},
   {"cpu", castPyCFunctionWithKeywords(THPVariable_cpu), METH_VARARGS | METH_KEYWORDS, nullptr},
   {"cuda", castPyCFunctionWithKeywords(THPVariable_cuda), METH_VARARGS | METH_KEYWORDS, nullptr},
-  {"mtia", castPyCFunctionWithKeywords(THPVariable_mtia), METH_VARARGS | METH_KEYWORDS, nullptr},
   {"xpu", castPyCFunctionWithKeywords(THPVariable_xpu), METH_VARARGS | METH_KEYWORDS, nullptr},
-  {"ipu", castPyCFunctionWithKeywords(THPVariable_ipu), METH_VARARGS | METH_KEYWORDS, nullptr},
   {"const_data_ptr", THPVariable_const_data_ptr, METH_NOARGS, nullptr},
   {"data_ptr", THPVariable_data_ptr, METH_NOARGS, nullptr},
   {"dim", THPVariable_dim, METH_NOARGS, nullptr},
@@ -1315,7 +1225,7 @@ PyMethodDef variable_methods[] = {
   {"tolist", THPVariable_tolist, METH_NOARGS, nullptr},
   {"type", castPyCFunctionWithKeywords(THPVariable_type), METH_VARARGS | METH_KEYWORDS, nullptr},
   ${py_method_defs}
-  {nullptr}
+  {}
 };
 
 } // namespace torch::autograd

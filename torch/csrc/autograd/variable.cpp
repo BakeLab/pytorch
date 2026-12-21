@@ -357,14 +357,6 @@ void set_gradient_edge(const Variable& self, Edge edge) {
   }
 }
 
-Node* grad_fn_unsafe(const Variable& self) {
-  if (get_autograd_meta(self)) {
-    return get_autograd_meta(self)->grad_fn_.get();
-  } else {
-    return nullptr;
-  }
-}
-
 // Versions
 //~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -450,8 +442,8 @@ DifferentiableViewMeta* get_view_autograd_meta(const at::TensorBase& self) {
 
 using at::Tensor;
 
-VariableHooks variableHooks;
-at::impl::VariableHooksRegisterer registerVariableHooks(&variableHooks);
+static VariableHooks variableHooks;
+static at::impl::VariableHooksRegisterer registerVariableHooks(&variableHooks);
 
 // See [Note: multi-output view replay]. Functionalization rebuilds one output
 // of a multi-output view as a plain select or slice, which autograd would

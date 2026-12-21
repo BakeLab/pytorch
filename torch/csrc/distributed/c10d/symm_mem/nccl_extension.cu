@@ -155,7 +155,7 @@ __global__ void nccl_wait_for_signal_kernel(
         while (true) {
             unsigned long long val = *sig_ptr;
             if (val >= static_cast<unsigned long long>(target_signal_value)) break;
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 700)
+#if defined(__CUDA_ARCH__)
             __nanosleep(64);
 #endif
         }
@@ -368,14 +368,6 @@ void nccl_get_out(
   TORCH_CHECK(
       false,
       "NCCL symmetric memory get is not supported. Requires NCCL >= 2.28.0");
-#endif
-}
-
-bool is_nccl_symmem_available() {
-#ifdef NCCL_HAS_SYMMEM_SUPPORT
-    return true;
-#else
-    return false;
 #endif
 }
 

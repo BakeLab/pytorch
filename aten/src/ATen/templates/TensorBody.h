@@ -22,7 +22,7 @@
 #include <c10/core/WrapDimMinimal.h>
 #include <c10/util/Exception.h>
 #include <c10/util/ExclusivelyOwned.h>
-#include <c10/util/Deprecated.h>
+#include <torch/headeronly/util/Deprecated.h>
 #include <c10/util/MaybeOwned.h>
 #include <optional>
 #include <c10/util/OptionalArrayRef.h>
@@ -30,9 +30,7 @@
 #include <c10/macros/Export.h>
 #include <c10/macros/Macros.h>
 #include <ATen/core/CheckMemoryFormat.h>
-#include <ATen/core/DeprecatedTypePropertiesRegistry.h>
-#include <ATen/core/DeprecatedTypeProperties.h>
-#include <ATen/core/QuantizerBase.h>
+#include <ATen/core/Generator.h>
 #include <c10/core/SymInt.h>
 #include <ATen/core/TensorAccessor.h>
 #include <ATen/core/TensorBase.h>
@@ -45,9 +43,7 @@ template<class T> class List;
 template<class T> class IListRef;
 }
 namespace at {
-struct Generator;
 struct Type;
-class DeprecatedTypeProperties;
 class Tensor;
 } // namespace at
 namespace at {
@@ -129,7 +125,6 @@ class TORCH_API Tensor: public TensorBase {
       return *this;
     }
 
-    C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-enum")
     switch (this->layout()) {
       case at::kSparse:
       case at::kSparseCsr:
@@ -140,7 +135,6 @@ class TORCH_API Tensor: public TensorBase {
       default:
         return this->_conj();
     }
-    C10_DIAGNOSTIC_POP()
   }
 
   // Bring in base class methods
@@ -225,13 +219,6 @@ class TORCH_API Tensor: public TensorBase {
     return copy_(rhs);
   }
 
-  C10_DEPRECATED_MESSAGE("Tensor.type() is deprecated. Instead use Tensor.options(), which in many cases (e.g. in a constructor) is a drop-in replacement. If you were using data from type(), that is now available from Tensor itself, so instead of tensor.type().scalar_type(), use tensor.scalar_type() instead and instead of tensor.type().backend() use tensor.device().")
-  DeprecatedTypeProperties & type() const {
-    return globalDeprecatedTypePropertiesRegistry().getDeprecatedTypeProperties(
-        dispatchKeyToBackend(legacyExtractDispatchKey(key_set())),
-        scalar_type());
-  }
-
   Tensor toType(ScalarType t) const {
     return to(options().dtype(t), /*non_blocking*/ false, /*copy*/ false);
   }
@@ -249,15 +236,6 @@ class TORCH_API Tensor: public TensorBase {
 
   template <typename T>
   T item() const;
-
-  template<typename T, size_t N, template <typename U> class PtrTraits = DefaultPtrTraits, typename index_t = int64_t>
-  C10_DEPRECATED_MESSAGE("packed_accessor is deprecated, use packed_accessor32 or packed_accessor64 instead")
-  GenericPackedTensorAccessor<T,N,PtrTraits,index_t> packed_accessor() const & {
-    return generic_packed_accessor<T,N,PtrTraits,index_t>();
-  }
-  template<typename T, size_t N, template <typename U> class PtrTraits = DefaultPtrTraits, typename index_t = int64_t>
-  C10_DEPRECATED_MESSAGE("packed_accessor is deprecated, use packed_accessor32 or packed_accessor64 instead")
-  GenericPackedTensorAccessor<T,N,PtrTraits,index_t> packed_accessor() && = delete;
 
   Tensor operator~() const {
     return bitwise_not();
@@ -340,18 +318,6 @@ class TORCH_API Tensor: public TensorBase {
 
   Tensor hip() const {
     return to(options().device(c10::DeviceType::HIP), /*non_blocking*/ false, /*copy*/ false);
-  }
-
-  Tensor ve() const {
-    return to(options().device(c10::DeviceType::VE), /*non_blocking*/ false, /*copy*/ false);
-  }
-
-  Tensor vulkan() const {
-    return to(options().device(c10::DeviceType::Vulkan), /*non_blocking*/ false, /*copy*/ false);
-  }
-
-  Tensor metal() const {
-    return to(options().device(c10::DeviceType::Metal), /*non_blocking*/ false, /*copy*/ false);
   }
 
   Tensor meta() const {

@@ -282,8 +282,6 @@ autosummary_filename_map = {
     "torch.optim.adam.Adam": "torch.optim.adam.Adam_class",
     "torch.optim.adamax.adamax": "torch.optim.adamax.adamax_function",
     "torch.optim.adamax.Adamax": "torch.optim.adamax.Adamax_class",
-    "torch.mtia.stream": "torch.mtia.stream_function",
-    "torch.mtia.Stream": "torch.mtia.Stream_class",
     "torch.cpu.stream": "torch.cpu.stream_function",
     "torch.cpu.Stream": "torch.cpu.Stream_class",
     "torch.cuda.stream": "torch.cuda.stream_function",
@@ -301,7 +299,7 @@ coverage_ignore_functions = [
     "read_vitals",
     "set_vital",
     "vitals_enabled",
-    # torch.hub
+    # torch._importer
     "import_module",
     # torch.jit.unsupported_tensor_ops
     "execWrapper",
@@ -309,7 +307,6 @@ coverage_ignore_functions = [
     "disable_global_flags",
     "flags_frozen",
     # torch.nn.parallel
-    "DistributedDataParallelCPU",
     # torch.utils
     "burn_in_info",
     "get_info_and_burn_skeleton",
@@ -317,23 +314,16 @@ coverage_ignore_functions = [
     "hierarchical_pickle",
     # torch.amp.autocast_mode
     "autocast_decorator",
-    # torch.ao.nn.quantized.dynamic.modules.rnn
     "apply_permutation",
     "pack_weight_bias",
-    # torch.ao.nn.quantized.reference.modules.rnn
-    "get_quantized_weight",
-    # torch.ao.ns.fx.graph_matcher
     "get_matching_subgraph_pairs",
-    # torch.ao.ns.fx.graph_passes
     "add_loggers_to_model",
     "create_a_shadows_b",
-    # torch.ao.ns.fx.mappings
     "add_op_to_sets_of_related_ops",
     "get_base_name_for_op",
     "get_base_name_to_sets_of_related_ops",
     "get_node_type_to_io_type_map",
     "get_unmatchable_types_map",
-    # torch.ao.ns.fx.n_shadows_utils
     "create_add_loggers_graph",
     "create_n_transformed_and_logged_copies_of_subgraph",
     "create_one_transformed_and_logged_copy_of_subgraph",
@@ -342,11 +332,9 @@ coverage_ignore_functions = [
     "extract_weight_comparison",
     "group_results_by_subgraph",
     "print_n_shadows_summary",
-    # torch.ao.ns.fx.pattern_utils
     "end_node_matches_reversed_fusion",
     "get_reversed_fusions",
     "get_type_a_related_to_b",
-    # torch.ao.ns.fx.utils
     "get_arg_indices_of_inputs_to_log",
     "get_node_first_input_and_output_type",
     "get_node_input_qparams",
@@ -358,7 +346,6 @@ coverage_ignore_functions = [
     "op_type_supports_shadowing",
     "rekey_logger_info_on_node_name_of_model",
     "return_first_non_observer_node",
-    # torch.ao.ns.fx.weight_utils
     "extract_weight_from_node",
     "get_conv_fun_weight",
     "get_conv_mod_weight",
@@ -373,49 +360,35 @@ coverage_ignore_functions = [
     "mod_0_weight_detach",
     "mod_weight_bias_0",
     "mod_weight_detach",
-    # torch.ao.pruning.sparsifier.utils
     "fqn_to_module",
     "get_arg_info_from_tensor_fqn",
     "module_contains_param",
     "module_to_fqn",
     "swap_module",
-    # torch.ao.quantization.backend_config.native
     "get_native_backend_config",
     "get_native_backend_config_dict",
     "get_test_only_legacy_native_backend_config",
     "get_test_only_legacy_native_backend_config_dict",
-    # torch.ao.quantization.backend_config.qnnpack
-    "get_qnnpack_backend_config",
-    # torch.ao.quantization.backend_config.tensorrt
     "get_tensorrt_backend_config",
     "get_tensorrt_backend_config_dict",
     "get_x86_backend_config",
-    # torch.ao.quantization.fuse_modules
     "fuse_known_modules",
     "fuse_modules_qat",
-    # torch.ao.quantization.fuser_method_mappings
     "fuse_conv_bn",
     "fuse_conv_bn_relu",
     "fuse_convtranspose_bn",
     "fuse_linear_bn",
     "get_fuser_method",
     "get_fuser_method_new",
-    # torch.ao.quantization.fx.convert
     "convert",
     "convert_custom_module",
     "convert_standalone_module",
     "convert_weighted_module",
-    # torch.ao.quantization.fx.fuse
     "fuse",
-    # torch.ao.quantization.fx.lower_to_fbgemm
     "lower_to_fbgemm",
-    # torch.ao.quantization.fx.lower_to_qnnpack
-    "lower_to_qnnpack",
-    # torch.ao.quantization.fx.pattern_utils
     "get_default_fusion_patterns",
     "get_default_output_activation_post_process_map",
     "get_default_quant_patterns",
-    # torch.ao.quantization.fx.prepare
     "insert_observers_for_model",
     "prepare",
     "propagate_dtypes_for_known_nodes",
@@ -423,25 +396,18 @@ coverage_ignore_functions = [
     "find_sequential_partitions",
     "get_equivalent_types",
     "update_equivalent_types_dict",
-    # torch.ao.quantization.pt2e.prepare
     "prepare",
-    # torch.ao.quantization.pt2e.representation.rewrite
     "reference_representation_rewrite",
-    # torch.ao.quantization.pt2e.utils
     "fold_bn_weights_into_conv_node",
     "remove_tensor_overload_for_qdq_ops",
-    # torch.ao.quantization.qconfig
     "get_default_qat_qconfig_dict",
     "get_default_qconfig_dict",
-    # torch.ao.quantization.quantize
     "get_default_custom_config_dict",
     # torch.ao.quantization.quantize_pt2e
     "convert_pt2e",
     "prepare_pt2e",
     "prepare_qat_pt2e",
-    # torch.ao.quantization.quantizer.embedding_quantizer
     "get_embedding_operators_config",
-    # torch.ao.quantization.quantizer.xnnpack_quantizer_utils
     "get_bias_qspec",
     "get_input_act_qspec",
     "get_output_act_qspec",
@@ -453,19 +419,11 @@ coverage_ignore_functions = [
     "has_no_children_ignoring_parametrizations",
     "is_per_channel",
     "is_per_tensor",
-    "op_is_int8_dynamically_quantized",
     "to_underlying_dtype",
     "weight_dtype",
-    "weight_is_quantized",
-    "weight_is_statically_quantized",
     # torch.backends.cudnn.rnn
     "get_cudnn_mode",
     "init_dropout_state",
-    # torch.cuda.amp.autocast_mode
-    "custom_bwd",
-    "custom_fwd",
-    # torch.cuda.amp.common
-    "amp_definitely_not_available",
     # torch.cuda.nccl
     "all_gather",
     "all_reduce",
@@ -505,7 +463,6 @@ coverage_ignore_functions = [
     "get_elapsed_time_ms",
     "prof",
     "profile",
-    "publish_metric",
     "put_metric",
     # torch.distributed.elastic.multiprocessing.api
     "get_std_cm",
@@ -543,7 +500,6 @@ coverage_ignore_functions = [
     "get_all",
     "synchronize",
     "store_timeout",
-    # torch.distributed.fsdp.wrap
     # torch.distributed.nn.functional
     "all_to_all",
     "all_to_all_single",
@@ -557,19 +513,6 @@ coverage_ignore_functions = [
     "as_functional_optim",
     # torch.distributed.rendezvous
     "rendezvous",
-    # torch.distributed.rpc.api
-    "method_factory",
-    "new_method",
-    "remote",
-    "rpc_async",
-    "rpc_sync",
-    "shutdown",
-    # torch.distributed.rpc.backend_registry
-    "construct_rpc_backend_options",
-    "init_backend",
-    # torch.distributed.rpc.internal
-    "deserialize",
-    "serialize",
     # torch.fx.passes.dialect.common.cse_pass
     "get_CSE_banned_ops",
     # torch.fx.passes.graph_manipulation
@@ -638,7 +581,6 @@ coverage_ignore_functions = [
     # torch.jit.generate_bytecode
     "format_bytecode",
     "generate_upgraders_bytecode",
-    # torch.jit.quantized
     "apply_permutation",
     "quantize_linear_modules",
     "quantize_rnn_cell_modules",
@@ -700,8 +642,6 @@ coverage_ignore_functions = [
     "uniform",  # deprecated
     "xavier_normal",  # deprecated
     "xavier_uniform",  # deprecated
-    # torch.nn.modules.rnn
-    "apply_permutation",  # deprecated
     # torch.nn.parallel.comm
     "broadcast",
     "broadcast_coalesced",
@@ -723,1091 +663,16 @@ coverage_ignore_functions = [
     "scatter_kwargs",
     # torch.nn.utils.rnn
     "bind",  # looks unintentionally public
-    # torch.onnx.operators
-    "reshape_from_tensor_shape",
-    "shape_as_tensor",
-    # torch.onnx.symbolic_caffe2
-    "add",
-    "avg_pool2d",
-    "cat",
-    "conv2d",
-    "conv2d_relu",
-    "conv_prepack",
-    "dequantize",
-    "linear",
-    "linear_prepack",
-    "max_pool2d",
-    "nchw2nhwc",
-    "nhwc2nchw",
-    "quantize_per_tensor",
-    "register_quantized_ops",
-    "relu",
-    "reshape",
-    "sigmoid",
-    "slice",
-    "upsample_nearest2d",
-    # torch.onnx.symbolic_helper
-    "args_have_same_dtype",
-    "check_training_mode",
-    "dequantize_helper",
-    "is_complex_value",
-    "quantize_helper",
-    "quantized_args",
-    "requantize_bias_helper",
-    # torch.onnx.symbolic_opset10
-    "dequantize",
-    "div",
-    "embedding_bag",
-    "fake_quantize_per_tensor_affine",
-    "flip",
-    "fmod",
-    "isfinite",
-    "isinf",
-    "nan_to_num",
-    "quantize_per_tensor",
-    "quantized_add",
-    "quantized_add_relu",
-    "quantized_cat",
-    "quantized_conv1d",
-    "quantized_conv1d_relu",
-    "quantized_conv2d",
-    "quantized_conv2d_relu",
-    "quantized_conv3d",
-    "quantized_conv3d_relu",
-    "quantized_conv_transpose1d",
-    "quantized_conv_transpose2d",
-    "quantized_conv_transpose3d",
-    "quantized_group_norm",
-    "quantized_hardswish",
-    "quantized_instance_norm",
-    "quantized_layer_norm",
-    "quantized_leaky_relu",
-    "quantized_linear",
-    "quantized_linear_relu",
-    "quantized_mul",
-    "quantized_sigmoid",
-    "slice",
-    "sort",
-    "topk",
-    # torch.onnx.symbolic_opset11
-    "Delete",
-    "add",
-    "append",
-    "arange",
-    "argsort",
-    "atleast_1d",
-    "atleast_2d",
-    "atleast_3d",
-    "cat",
-    "chunk",
-    "clamp",
-    "clamp_max",
-    "clamp_min",
-    "constant_pad_nd",
-    "cumsum",
-    "embedding_bag",
-    "embedding_renorm",
-    "flatten",
-    "gather",
-    "hardtanh",
-    "hstack",
-    "im2col",
-    "index",
-    "index_copy",
-    "index_fill",
-    "index_put",
-    "insert",
-    "linalg_det",
-    "linalg_vector_norm",
-    "logdet",
-    "masked_scatter",
-    "masked_select",
-    "mm",
-    "narrow",
-    "normal",
-    "pad",
-    "pixel_shuffle",
-    "pop",
-    "prim_constant_chunk",
-    "reflection_pad",
-    "relu6",
-    "remainder",
-    "replication_pad",
-    "round",
-    "scatter",
-    "select",
-    "size",
-    "sort",
-    "split",
-    "split_with_sizes",
-    "squeeze",
-    "stack",
-    "topk",
-    "unbind",
-    "unique_dim",
-    "unsqueeze",
-    "vstack",
-    # torch.onnx.symbolic_opset12
-    "argmax",
-    "argmin",
-    "binary_cross_entropy_with_logits",
-    "celu",
-    "cross_entropy_loss",
-    "dropout",
-    "einsum",
-    "ge",
-    "le",
-    "native_dropout",
-    "nll_loss",
-    "nll_loss2d",
-    "nll_loss_nd",
-    "outer",
-    "pow",
-    "tensordot",
-    "unfold",
-    # torch.onnx.symbolic_opset13
-    "diagonal",
-    "fake_quantize_per_channel_affine",
-    "fake_quantize_per_tensor_affine",
-    "frobenius_norm",
-    "log_softmax",
-    "nonzero_numpy",
-    "quantized_conv1d",
-    "quantized_conv1d_relu",
-    "quantized_conv2d",
-    "quantized_conv2d_relu",
-    "quantized_conv3d",
-    "quantized_conv3d_relu",
-    "quantized_conv_transpose1d",
-    "quantized_conv_transpose2d",
-    "quantized_conv_transpose3d",
-    "quantized_linear",
-    "quantized_linear_relu",
-    "repeat_interleave",
-    "softmax",
-    "split",
-    "split_with_sizes",
-    "tensor_split",
-    "tile",
-    "unbind",
-    "unflatten",
-    "unsafe_chunk",
-    "unsafe_split",
-    "unsafe_split_with_sizes",
-    "where",
-    # torch.onnx.symbolic_opset14
-    "batch_norm",
-    "hardswish",
-    "quantized_hardswish",
-    "reshape",
-    "scaled_dot_product_attention",
-    "tril",
-    "triu",
-    # torch.onnx.symbolic_opset15
-    "aten__is_",
-    "aten__isnot_",
-    "bernoulli",
-    "prim_unchecked_cast",
-    # torch.onnx.symbolic_opset16
-    "grid_sampler",
-    "scatter_add",
-    "scatter_reduce",
-    # torch.onnx.symbolic_opset17
-    "layer_norm",
-    "stft",
-    # torch.onnx.symbolic_opset18
-    "col2im",
-    # torch.onnx.symbolic_opset7
-    "max",
-    "min",
-    "dim",
-    "export",
-    "check_export_model_diff",
-    "verify",
-    "verify_aten_graph",
-    # torch.overrides
-    "enable_reentrant_dispatch",
-    # torch.return_types
-    "pytree_register_structseq",
-    # torch.serialization
-    "load",
-    "location_tag",
-    "mkdtemp",
-    "normalize_storage_type",
-    "save",
-    "storage_to_tensor_type",
-    "validate_cuda_device",
-    "validate_hpu_device",
-    # torch.utils.backend_registration
-    "generate_methods_for_privateuse1_backend",
-    "rename_privateuse1_backend",
-    # torch.utils.benchmark.examples.op_benchmark
-    # torch.utils.benchmark.op_fuzzers.spectral
-    "power_range",
-    # torch.utils.benchmark.utils.common
-    "ordered_unique",
-    "set_torch_threads",
-    "unit_to_english",
-    # torch.utils.benchmark.utils.compare
-    "optional_min",
-    # torch.utils.benchmark.utils.compile
-    "bench_loop",
-    # torch.utils.benchmark.utils.cpp_jit
-    "compile_callgrind_template",
-    "compile_timeit_template",
-    "get_compat_bindings",
-    # torch.utils.benchmark.utils.fuzzer
-    "dtype_size",
-    # torch.utils.benchmark.utils.timer
-    "timer",
-    # torch.utils.benchmark.utils.valgrind_wrapper.timer_interface
-    "wrapper_singleton",
-    # torch.utils.bundled_inputs
-    "augment_many_model_functions_with_bundled_inputs",
-    "augment_model_with_bundled_inputs",
-    "bundle_inputs",
-    "bundle_large_tensor",
-    "bundle_randn",
-    # torch.utils.checkpoint
-    "check_backward_validity",
-    "detach_variable",
-    "get_device_states",
-    "noop_context_fn",
-    # torch.utils.cpp_extension
-    "check_compiler_is_gcc",
-    "check_compiler_ok_for_platform",
-    "get_cxx_compiler",
-    "get_default_build_root",
-    "library_paths",
-    "remove_extension_h_precompiler_headers",
-    # torch.utils.data.backward_compatibility
-    "worker_init_fn",
-    # torch.utils.data.datapipes.dataframe.dataframe_wrapper
-    "concat",
-    "create_dataframe",
-    "get_columns",
-    "get_df_wrapper",
-    "get_item",
-    "get_len",
-    "is_column",
-    "is_dataframe",
-    "iterate",
-    "set_df_wrapper",
-    # torch.utils.data.datapipes.dataframe.dataframes
-    "disable_capture",
-    "get_val",
-    # torch.utils.data.datapipes.gen_pyi
-    "extract_class_name",
-    "extract_method_name",
-    "find_file_paths",
-    "gen_from_template",
-    "get_method_definitions",
-    "materialize_lines",
-    "parse_datapipe_file",
-    "parse_datapipe_files",
-    "process_signature",
-    "split_outside_bracket",
-    # torch.utils.data.datapipes.map.callable
-    "default_fn",
-    # torch.utils.data.datapipes.utils.common
-    "get_file_binaries_from_pathnames",
-    "get_file_pathnames_from_root",
-    "match_masks",
-    "validate_pathname_binary_tuple",
-    # torch.utils.data.graph_settings
-    "apply_random_seed",
-    "apply_sharding",
-    "apply_shuffle_seed",
-    "apply_shuffle_settings",
-    "get_all_graph_pipes",
-    # torch.utils.hooks
-    "warn_if_has_hooks",
-    # torch.utils.jit.log_extract
-    "extract_ir",
-    "load_graph_and_inputs",
-    "make_tensor_from_type",
-    "no_fuser",
-    "time_cpu",
-    "time_cuda",
-    # torch.utils.mkldnn
-    "to_mkldnn",
-    # torch.utils.mobile_optimizer
-    # torch.utils.tensorboard.summary
-    "audio",
-    "compute_curve",
-    "custom_scalars",
-    "draw_boxes",
-    "half_to_int",
-    "histogram",
-    "histogram_raw",
-    "hparams",
-    "image",
-    "image_boxes",
-    "int_to_half",
-    "make_histogram",
-    "make_image",
-    "make_video",
-    "mesh",
-    "pr_curve",
-    "pr_curve_raw",
-    "scalar",
-    "tensor_proto",
-    "text",
-    "video",
-]
-
-coverage_ignore_classes = [
-    # torch
-    "FatalError",
-    "QUInt2x4Storage",
-    "Size",
-    "Storage",
-    "Stream",
-    "Tensor",
-    "finfo",
-    "iinfo",
-    "qscheme",
-    "AggregationType",
-    "AliasDb",
-    "AnyType",
-    "Argument",
-    "ArgumentSpec",
-    "AwaitType",
-    "BenchmarkConfig",
-    "BenchmarkExecutionStats",
-    "Block",
-    "BoolType",
-    "BufferDict",
-    "CallStack",
-    "Capsule",
-    "ClassType",
-    "Code",
-    "CompleteArgumentSpec",
-    "ComplexType",
-    "ConcreteModuleType",
-    "ConcreteModuleTypeBuilder",
-    "DeepCopyMemoTable",
-    "DeserializationStorageContext",
-    "DeviceObjType",
-    "DictType",
-    "DispatchKey",
-    "DispatchKeySet",
-    "EnumType",
-    "ExcludeDispatchKeyGuard",
-    "ExecutionPlan",
-    "FileCheck",
-    "FloatType",
-    "FunctionSchema",
-    "Gradient",
-    "Graph",
-    "GraphExecutorState",
-    "IODescriptor",
-    "InferredType",
-    "IntType",
-    "InterfaceType",
-    "ListType",
-    "LockingLogger",
-    "MobileOptimizerType",
-    "ModuleDict",
-    "Node",
-    "NoneType",
-    "NoopLogger",
-    "NumberType",
-    "OperatorInfo",
-    "OptionalType",
-    "ParameterDict",
-    "PyObjectType",
-    "PyTorchFileReader",
-    "PyTorchFileWriter",
-    "RRefType",
-    "ScriptClass",
-    "ScriptClassFunction",
-    "ScriptDict",
-    "ScriptDictIterator",
-    "ScriptDictKeyIterator",
-    "ScriptList",
-    "ScriptListIterator",
-    "ScriptMethod",
-    "ScriptModule",
-    "ScriptModuleSerializer",
-    "ScriptObject",
-    "ScriptObjectProperty",
-    "SerializationStorageContext",
-    "StaticModule",
-    "StringType",
-    "SymIntType",
-    "SymBoolType",
-    "ThroughputBenchmark",
-    "TracingState",
-    "TupleType",
-    "Type",
-    "UnionType",
-    "Use",
-    "Value",
-    # torch.cuda
-    "BFloat16Storage",
-    "BFloat16Tensor",
-    "BoolStorage",
-    "BoolTensor",
-    "ByteStorage",
-    "ByteTensor",
-    "CharStorage",
-    "CharTensor",
-    "ComplexDoubleStorage",
-    "ComplexFloatStorage",
-    "CudaError",
-    "DeferredCudaCallError",
-    "DoubleStorage",
-    "DoubleTensor",
-    "FloatStorage",
-    "FloatTensor",
-    "HalfStorage",
-    "HalfTensor",
-    "IntStorage",
-    "IntTensor",
-    "LongStorage",
-    "LongTensor",
-    "ShortStorage",
-    "ShortTensor",
-    "cudaStatus",
-    # torch.cuda._sanitizer
-    "Access",
-    "AccessType",
-    "Await",
-    "CUDASanitizer",
-    "CUDASanitizerDispatchMode",
-    "CUDASanitizerErrors",
-    "EventHandler",
-    "SynchronizationError",
-    "UnsynchronizedAccessError",
-    # torch.distributed.elastic.multiprocessing.errors
-    "ChildFailedError",
-    "ProcessFailure",
-    # torch.distributions.constraints
-    "cat",
-    "greater_than",
-    "greater_than_eq",
-    "half_open_interval",
-    "independent",
-    "integer_interval",
-    "interval",
-    "less_than",
-    "multinomial",
-    "stack",
-    # torch.distributions.transforms
-    "AffineTransform",
-    "CatTransform",
-    "ComposeTransform",
-    "CorrCholeskyTransform",
-    "CumulativeDistributionTransform",
-    "ExpTransform",
-    "IndependentTransform",
-    "PowerTransform",
-    "ReshapeTransform",
-    "SigmoidTransform",
-    "SoftmaxTransform",
-    "SoftplusTransform",
-    "StackTransform",
-    "StickBreakingTransform",
-    "TanhTransform",
-    "Transform",
-    # torch.jit
-    "CompilationUnit",
-    "Error",
-    "Future",
-    "ScriptFunction",
-    # torch.onnx
-    "CheckerError",
-    "ExportTypes",
-    # torch.backends
-    "ContextProp",
-    "PropModule",
-    # torch.backends.cuda
-    "cuBLASModule",
-    "cuFFTPlanCache",
-    "cuFFTPlanCacheAttrContextProp",
-    "cuFFTPlanCacheManager",
-    # torch.distributed.algorithms.ddp_comm_hooks
-    "DDPCommHookType",
-    # torch.jit.mobile
-    "LiteScriptModule",
-    # torch.ao.nn.quantized.modules
-    "DeQuantize",
-    "Quantize",
-    # torch.utils.backcompat
-    "Warning",
-    # torch.ao.nn.quantized.modules.activation
-    "ELU",
-    "Hardswish",
-    "LeakyReLU",
-    "MultiheadAttention",
-    "PReLU",
-    "ReLU6",
-    "Sigmoid",
-    "Softmax",
-    # torch.ao.nn.quantized.modules.batchnorm
-    "BatchNorm2d",
-    "BatchNorm3d",
-    # torch.ao.nn.quantized.modules.conv
-    "Conv1d",
-    "Conv2d",
-    "Conv3d",
-    "ConvTranspose1d",
-    "ConvTranspose2d",
-    "ConvTranspose3d",
-    # torch.ao.nn.quantized.modules.dropout
-    "Dropout",
-    # torch.ao.nn.quantized.modules.embedding_ops
-    "Embedding",
-    "EmbeddingBag",
-    "EmbeddingPackedParams",
-    # torch.ao.nn.quantized.modules.functional_modules
-    "FXFloatFunctional",
-    "FloatFunctional",
-    "QFunctional",
-    # torch.ao.nn.quantized.modules.linear
-    "Linear",
-    "LinearPackedParams",
-    # torch.ao.nn.quantized.modules.normalization
-    "GroupNorm",
-    "InstanceNorm1d",
-    "InstanceNorm2d",
-    "InstanceNorm3d",
-    "LayerNorm",
-    # torch.ao.nn.quantized.modules.rnn
-    "LSTM",
-    # torch.ao.nn.quantized.modules.utils
-    "WeightedQuantizedModule",
-    # torch.ao.nn.quantized.reference.modules.conv
-    "Conv1d",
-    "Conv2d",
-    "Conv3d",
-    "ConvTranspose1d",
-    "ConvTranspose2d",
-    "ConvTranspose3d",
-    # torch.ao.nn.quantized.reference.modules.linear
-    "Linear",
-    # torch.ao.nn.quantized.reference.modules.rnn
-    "GRU",
-    "GRUCell",
-    "LSTM",
-    "LSTMCell",
-    "RNNBase",
-    "RNNCell",
-    "RNNCellBase",
-    # torch.ao.nn.quantized.reference.modules.sparse
-    "Embedding",
-    "EmbeddingBag",
-    # torch.ao.nn.quantized.reference.modules.utils
-    "ReferenceQuantizedModule",
-    # torch.ao.nn.sparse.quantized.dynamic.linear
-    "Linear",
-    # torch.ao.nn.sparse.quantized.linear
-    "Linear",
-    "LinearPackedParams",
-    # torch.ao.nn.sparse.quantized.utils
-    "LinearBlockSparsePattern",
-    # torch.ao.ns.fx.graph_matcher
-    "SubgraphTypeRelationship",
-    # torch.ao.ns.fx.n_shadows_utils
-    "OutputProp",
-    # torch.ao.ns.fx.ns_types
-    "NSSingleResultValuesType",
-    "NSSubgraph",
-    # torch.ao.ns.fx.qconfig_multi_mapping
-    "QConfigMultiMapping",
-    # torch.ao.pruning.scheduler.base_scheduler
-    "BaseScheduler",
-    # torch.ao.pruning.scheduler.cubic_scheduler
-    "CubicSL",
-    # torch.ao.pruning.scheduler.lambda_scheduler
-    "LambdaSL",
-    # torch.ao.pruning.sparsifier.base_sparsifier
-    "BaseSparsifier",
-    # torch.ao.pruning.sparsifier.nearly_diagonal_sparsifier
-    "NearlyDiagonalSparsifier",
-    # torch.ao.pruning.sparsifier.utils
-    "FakeSparsity",
-    # torch.ao.pruning.sparsifier.weight_norm_sparsifier
-    "WeightNormSparsifier",
-    # torch.ao.quantization.backend_config.backend_config
-    "BackendConfig",
-    "BackendPatternConfig",
-    "DTypeConfig",
-    # torch.ao.quantization.fake_quantize
-    "FakeQuantize",
-    "FakeQuantizeBase",
-    "FixedQParamsFakeQuantize",
-    "FusedMovingAvgObsFakeQuantize",
-    # torch.ao.quantization.fx.fuse_handler
-    "DefaultFuseHandler",
-    "FuseHandler",
-    # torch.ao.quantization.fx.graph_module
-    "FusedGraphModule",
-    "ObservedGraphModule",
-    "ObservedStandaloneGraphModule",
-    # torch.ao.quantization.fx.quantize_handler
-    "BatchNormQuantizeHandler",
-    "BinaryOpQuantizeHandler",
-    "CatQuantizeHandler",
-    "ConvReluQuantizeHandler",
-    "CopyNodeQuantizeHandler",
-    "CustomModuleQuantizeHandler",
-    "DefaultNodeQuantizeHandler",
-    "EmbeddingQuantizeHandler",
-    "FixedQParamsOpQuantizeHandler",
-    "GeneralTensorShapeOpQuantizeHandler",
-    "LinearReLUQuantizeHandler",
-    "RNNDynamicQuantizeHandler",
-    "StandaloneModuleQuantizeHandler",
-    # torch.ao.quantization.fx.tracer
-    "QuantizationTracer",
-    "ScopeContextManager",
-    # torch.ao.quantization.fx.utils
-    "ObservedGraphModuleAttrs",
-    # torch.ao.quantization.observer
-    "FixedQParamsObserver",
-    "HistogramObserver",
-    "MinMaxObserver",
-    "MovingAverageMinMaxObserver",
-    "MovingAveragePerChannelMinMaxObserver",
-    "NoopObserver",
-    "ObserverBase",
-    "PerChannelMinMaxObserver",
-    "PlaceholderObserver",
-    "RecordingObserver",
-    "ReuseInputObserver",
-    "UniformQuantizationObserverBase",
-    "default_debug_observer",
-    "default_placeholder_observer",
-    "default_reuse_input_observer",
-    # torch.ao.quantization.qconfig
-    "QConfigDynamic",
-    # torch.ao.quantization.quant_type
-    "QuantType",
-    # torch.ao.quantization.stubs
-    "DeQuantStub",
-    "QuantStub",
-    "QuantWrapper",
-    # torch.ao.quantization.utils
-    "MatchAllNode",
-    # torch.backends.cudnn.rnn
-    "Unserializable",
-    # torch.amp.grad_scaler
-    "GradScaler",
-    "OptState",
-    # torch.distributed.algorithms.ddp_comm_hooks.post_localSGD_hook
-    "PostLocalSGDState",
-    # torch.distributed.algorithms.ddp_comm_hooks.powerSGD_hook
-    "PowerSGDState",
-    # torch.distributed.algorithms.join
-    "Join",
-    "JoinHook",
-    "Joinable",
-    # torch.distributed.algorithms.model_averaging.averagers
-    "ModelAverager",
-    "PeriodicModelAverager",
-    # torch.distributed.algorithms.model_averaging.hierarchical_model_averager
-    "HierarchicalModelAverager",
-    # torch.distributed.argparse_util
-    "check_env",
-    "env",
-    # torch.distributed.checkpoint.default_planner
-    "DefaultLoadPlanner",
-    "DefaultSavePlanner",
-    # torch.distributed.checkpoint.filesystem
-    "FileSystemReader",
-    "FileSystemWriter",
-    # torch.distributed.checkpoint.hf_storage
-    "HuggingFaceStorageReader",
-    "HuggingFaceStorageWriter",
-    # torch.distributed.checkpoint.quantized_hf_storage
-    "QuantizedHuggingFaceStorageReader",
-    # torch.distributed.checkpoint.planner
-    "LoadPlanner",
-    "SavePlanner",
-    # torch.distributed.checkpoint.state_dict
-    "DistributedStateDictOptions",
-    # torch.distributed.collective_utils
-    "SyncPayload",
-    # torch.distributed.distributed_c10d
-    "AllToAllOptions",
-    "AllreduceCoalescedOptions",
-    "AllreduceOptions",
-    "Backend",
-    "BackendConfig",
-    "BarrierOptions",
-    "BroadcastOptions",
-    "DebugLevel",
-    "GatherOptions",
-    "GroupMember",
-    "ProcessGroup",
-    "ProcessGroupGloo",
-    "ProcessGroupNCCL",
-    "ReduceOptions",
-    "ReduceScatterOptions",
-    "ScatterOptions",
-    "Work",
-    "group",
-    # torch.distributed.elastic.agent.server.api
-    "ElasticAgent",
-    "RunResult",
-    "SimpleElasticAgent",
-    "WorkerSpec",
-    # torch.distributed.elastic.events.api
-    "Event",
-    # torch.distributed.elastic.metrics.api
-    "ConsoleMetricHandler",
-    "MetricHandler",
-    "MetricStream",
-    "MetricsConfig",
-    "NullMetricHandler",
-    # torch.distributed.elastic.multiprocessing.api
-    "MultiprocessContext",
-    "PContext",
-    "RunProcsResult",
-    "SubprocessContext",
-    "SubprocessHandler",
-    # torch.distributed.elastic.multiprocessing.tail_log
-    "TailLog",
-    # torch.distributed.elastic.rendezvous.api
-    "RendezvousHandler",
-    "RendezvousHandlerRegistry",
-    "RendezvousParameters",
-    # torch.distributed.elastic.rendezvous.dynamic_rendezvous
-    "DynamicRendezvousHandler",
-    "RendezvousSettings",
-    # torch.distributed.elastic.rendezvous.etcd_rendezvous
-    "EtcdRendezvous",
-    "EtcdRendezvousHandler",
-    "EtcdRendezvousRetryImmediately",
-    "EtcdRendezvousRetryableFailure",
-    # torch.distributed.elastic.rendezvous.etcd_server
-    "EtcdServer",
-    # torch.distributed.elastic.rendezvous.static_tcp_rendezvous
-    "StaticTCPRendezvous",
-    # torch.distributed.elastic.timer.api
-    "RequestQueue",
-    "TimerClient",
-    "TimerServer",
-    # torch.distributed.elastic.timer.file_based_local_timer
-    "FileTimerClient",
-    "FileTimerRequest",
-    "FileTimerServer",
-    # torch.distributed.elastic.timer.local_timer
-    "LocalTimerClient",
-    "LocalTimerServer",
-    "MultiprocessingRequestQueue",
-    # torch.distributed.elastic.utils.api
-    "macros",
-    # torch.distributed.elastic.utils.data.cycling_iterator
-    "CyclingIterator",
-    # torch.distributed.elastic.utils.data.elastic_distributed_sampler
-    "ElasticDistributedSampler",
-    # torch.distributed.fsdp.fully_sharded_data_parallel
-    "FullyShardedDataParallel",
-    # torch.distributed.launcher.api
-    "LaunchConfig",
-    "elastic_launch",
-    # torch.distributed.optim.optimizer
-    "DistributedOptimizer",
-    # torch.distributed.optim.post_localSGD_optimizer
-    "PostLocalSGDOptimizer",
-    # torch.distributed.optim.zero_redundancy_optimizer
-    "ZeroRedundancyOptimizer",
-    # torch.distributed.rpc.api
-    "AllGatherStates",
-    "RRef",
-    # torch.distributed.rpc.backend_registry
-    "BackendValue",
-    # torch.distributed.rpc.internal
-    "PythonUDF",
-    "RPCExecMode",
-    "RemoteException",
-    # torch.distributed.rpc.rref_proxy
-    "RRefProxy",
-    # torch.distributed.tensor.parallel.fsdp
-    "DTensorExtensions",
-    # torch.distributions.logistic_normal
-    "LogisticNormal",
-    # torch.distributions.one_hot_categorical
-    "OneHotCategoricalStraightThrough",
-    # torch.distributions.relaxed_categorical
-    "ExpRelaxedCategorical",
-    # torch.distributions.utils
-    "lazy_property",
-    # torch.export.unflatten
-    "UnflattenedModule",
-    # torch.export.exported_program
-    "ConstantArgument",
-    "ExportedProgram",
-    # torch.fx.experimental.accelerator_partitioner
-    "DAG",
-    "DAGNode",
-    "PartitionResult",
-    "Partitioner",
-    # torch.fx.experimental.const_fold
-    "FoldedGraphModule",
-    # torch.fx.experimental.graph_gradual_typechecker
-    "Refine",
-    # torch.fx.experimental.meta_tracer
-    "MetaAttribute",
-    "MetaDeviceAttribute",
-    "MetaProxy",
-    "MetaTracer",
-    # torch.fx.experimental.migrate_gradual_types.constraint
-    "ApplyBroadcasting",
-    "BVar",
-    "BinConstraintD",
-    "BinConstraintT",
-    "BinaryConstraint",
-    "CalcConv",
-    "CalcMaxPool",
-    "CalcProduct",
-    "CanReshape",
-    "Conj",
-    "Constraint",
-    "DGreatestUpperBound",
-    "DVar",
-    "Disj",
-    "F",
-    "GetItem",
-    "GetItemTensor",
-    "IndexSelect",
-    "Prod",
-    "T",
-    "TGreatestUpperBound",
-    "TVar",
-    "Transpose",
-    # torch.fx.experimental.migrate_gradual_types.constraint_generator
-    "ConstraintGenerator",
-    # torch.fx.experimental.normalize
-    "NormalizeArgs",
-    "NormalizeOperators",
-    # torch.fx.experimental.optimization
-    "MklSubgraph",
-    "UnionFind",
-    # torch.fx.experimental.partitioner_utils
-    "Device",
-    "Partition",
-    "PartitionLatency",
-    "PartitionMode",
-    "PartitionerConfig",
-    # torch.fx.experimental.proxy_tensor
-    "DecompositionInterpreter",
-    "PreDispatchTorchFunctionMode",
-    "ProxySymDispatchMode",
-    "ProxyTorchDispatchMode",
-    "PythonKeyTracer",
-    # torch.fx.experimental.recording
-    "FakeTensorMeta",
-    "NotEqualError",
-    "ShapeEnvEvent",
-    # torch.fx.experimental.refinement_types
-    "Equality",
-    # torch.fx.experimental.rewriter
-    "AST_Rewriter",
-    "RewritingTracer",
-    # torch.fx.experimental.schema_type_annotation
-    "AnnotateTypesWithSchema",
-    # torch.fx.experimental.sym_node
-    "SymNode",
-    # torch.fx.experimental.symbolic_shapes
-    "Constraint",
-    "ConstraintViolationError",
-    "DynamicDimConstraintPrinter",
-    "GuardOnDataDependentSymNode",
-    "PendingUnbackedSymbolNotFound",
-    "LoggingShapeGuardPrinter",
-    "SymExprPrinter",
-    "RelaxedUnspecConstraint",
-    "RuntimeAssert",
-    "ShapeGuardPrinter",
-    "ShapeGuardPythonPrinter",
-    "SymDispatchMode",
-    "SymbolicContext",
-    # torch.fx.experimental.unification.match
-    "Dispatcher",
-    "VarDispatcher",
-    # torch.fx.experimental.unification.multipledispatch.conflict
-    "AmbiguityWarning",
-    # torch.fx.experimental.unification.multipledispatch.dispatcher
-    "Dispatcher",
-    "MDNotImplementedError",
-    "MethodDispatcher",
-    # torch.fx.experimental.unification.multipledispatch.variadic
-    "Variadic",
-    "VariadicSignatureMeta",
-    "VariadicSignatureType",
-    # torch.fx.experimental.unification.variable
-    "Var",
-    # torch.fx.experimental.validator
-    "BisectValidationException",
-    "PopulateValidator",
-    "SympyToZ3",
-    "ValidationException",
-    # torch.fx.graph
-    "PythonCode",
-    # torch.fx.immutable_collections
-    "immutable_dict",
-    "immutable_list",
-    # torch.fx.interpreter
-    "Interpreter",
-    # torch.fx.operator_schemas
-    "ArgsKwargsPair",
-    # torch.fx.passes.backends.cudagraphs
-    "CudaGraphsSupport",
-    # torch.fx.passes.dialect.common.cse_pass
-    "CSEPass",
-    # torch.fx.passes.fake_tensor_prop
-    "FakeTensorProp",
-    # torch.fx.passes.graph_drawer
-    "FxGraphDrawer",
-    # torch.fx.passes.graph_manipulation
-    "size_bytes",
-    # torch.fx.passes.infra.partitioner
-    "CapabilityBasedPartitioner",
-    "Partition",
-    # torch.fx.passes.infra.pass_base
-    "PassBase",
-    "PassResult",
-    # torch.fx.passes.infra.pass_manager
-    "PassManager",
-    # torch.fx.passes.net_min_base
-    "FxNetMinimizerBadModuleError",
-    "FxNetMinimizerResultMismatchError",
-    "FxNetMinimizerRunFuncError",
-    # torch.fx.passes.operator_support
-    "OpSupports",
-    "OperatorSupport",
-    "OperatorSupportBase",
-    # torch.fx.passes.pass_manager
-    "PassManager",
-    # torch.fx.passes.shape_prop
-    "ShapeProp",
-    # torch.fx.passes.split_module
-    "Partition",
-    # torch.fx.passes.split_utils
-    "Component",
-    # torch.fx.passes.splitter_base
-    "FxNetAccNodesFinder",
-    "FxNetSplitterInternalError",
-    "SplitResult",
-    "Subgraph",
-    # torch.fx.passes.tests.test_pass_manager
-    "TestPassManager",
-    # torch.fx.passes.tools_common
-    "FxNetAccFusionsFinder",
-    # torch.fx.passes.utils.common
-    "HolderModule",
-    # torch.fx.passes.utils.matcher_utils
-    "InternalMatch",
-    "SubgraphMatcher",
-    # torch.fx.passes.utils.source_matcher_utils
-    "SourcePartition",
-    # torch.fx.proxy
-    "Attribute",
-    "ParameterProxy",
-    "Proxy",
-    "Scope",
-    "ScopeContextManager",
-    "TraceError",
-    "TracerBase",
-    # torch.fx.subgraph_rewriter
-    "Match",
-    "ReplacedPatterns",
-    # torch.jit.annotations
-    "EvalEnv",
-    "Module",
-    # torch.jit.frontend
-    "Builder",
-    "ExprBuilder",
-    "FrontendError",
-    "FrontendTypeError",
-    "NotSupportedError",
-    "StmtBuilder",
-    "UnsupportedNodeError",
-    "WithItemBuilder",
-    # torch.masked.maskedtensor.core
-    "MaskedTensor",
-    # torch.multiprocessing.pool
-    "Pool",
-    # torch.multiprocessing.queue
-    "ConnectionWrapper",
-    "Queue",
-    "SimpleQueue",
-    # torch.multiprocessing.reductions
-    "SharedCache",
-    # torch.multiprocessing.spawn
-    "ProcessContext",
-    "ProcessException",
-    "ProcessExitedException",
-    "ProcessRaisedException",
-    "SpawnContext",
-    # torch.nn.cpp
-    "ModuleWrapper",
-    "OrderedDictWrapper",
-    # torch.nn.modules.container
-    "Container",  # deprecated
-    # torch.nn.modules.linear
-    "NonDynamicallyQuantizableLinear",
-    # torch.nn.modules.module
-    # TODO: causes multiple sphinx warnings
-    # WARNING: more than one target found for cross-reference 'Module'
-    "Module",
-    # torch.nn.modules.loss
-    "NLLLoss2d",  # deprecated
-    # torch.nn.modules.normalization
-    "CrossMapLRN2d",
-    # torch.nn.parallel.data_parallel
-    "DataParallel",
-    # torch.nn.parallel.distributed
-    "DistributedDataParallel",
-    # torch.nn.parameter
-    "UninitializedTensorMixin",
-    # torch.nn.utils.parametrize
-    "ParametrizationList",
-    # torch.nn.utils.prune
-    "CustomFromMask",
-    "Identity",
-    "L1Unstructured",
-    "RandomUnstructured",
-    # torch.nn.utils.rnn
-    "PackedSequence",
-    "PackedSequence_",
-    # torch.nn.utils.spectral_norm
-    "SpectralNorm",
-    "SpectralNormLoadStateDictPreHook",
-    "SpectralNormStateDictHook",
-    # torch.nn.utils.weight_norm
-    "WeightNorm",
-    # torch.onnx.errors
-    "OnnxExporterError",
-    "OnnxExporterWarning",
-    "SymbolicValueError",
-    "UnsupportedOperatorError",
-    # torch.onnx.verification
-    "OnnxBackend",
-    "OnnxTestCaseRepro",
     # torch.optim.optimizer
     "Optimizer",
     # torch.overrides
     "BaseTorchFunctionMode",
     "TorchFunctionMode",
-    # torch.package.file_structure_representation
-    "Directory",
-    # torch.package.glob_group
-    "GlobGroup",
-    # torch.package.importer
+    # torch._importer
     "Importer",
     "ObjMismatchError",
     "ObjNotFoundError",
     "OrderedImporter",
-    # torch.package.package_exporter
-    "PackageExporter",
-    "PackagingErrorReason",
-    # torch.package.package_importer
-    "PackageImporter",
     # torch.autograd.profiler_util
     "EventMetadata",
     # torch.profiler.profiler
@@ -1875,8 +740,6 @@ coverage_ignore_classes = [
     "slogdet_out",
     "sort",
     "sort_out",
-    "svd",
-    "svd_out",
     "topk",
     "topk_out",
     "triangular_solve",
@@ -1926,13 +789,6 @@ coverage_ignore_classes = [
     "CPPTimer",
     "Language",
     "Timer",
-    # torch.utils.benchmark.utils.valgrind_wrapper.timer_interface
-    "CallgrindStats",
-    "CopyIfCallgrind",
-    "FunctionCount",
-    "FunctionCounts",
-    "GlobalsBridge",
-    "Serialization",
     # torch.utils.bundled_inputs
     "InflatableArg",
     # torch.utils.checkpoint
@@ -1945,81 +801,6 @@ coverage_ignore_classes = [
     "BuildExtension",
     # torch.utils.data.dataloader
     "DataLoader",
-    # torch.utils.data.datapipes.dataframe.dataframe_wrapper
-    "PandasWrapper",
-    "default_wrapper",
-    # torch.utils.data.datapipes.dataframe.dataframes
-    "Capture",
-    "CaptureA",
-    "CaptureAdd",
-    "CaptureCall",
-    "CaptureControl",
-    "CaptureDataFrame",
-    "CaptureDataFrameWithDataPipeOps",
-    "CaptureF",
-    "CaptureGetAttr",
-    "CaptureGetItem",
-    "CaptureInitial",
-    "CaptureLikeMock",
-    "CaptureMul",
-    "CaptureSetItem",
-    "CaptureSub",
-    "CaptureVariable",
-    "CaptureVariableAssign",
-    "DataFrameTracedOps",
-    "DataFrameTracer",
-    # torch.utils.data.datapipes.dataframe.datapipes
-    "ConcatDataFramesPipe",
-    "DataFramesAsTuplesPipe",
-    "ExampleAggregateAsDataFrames",
-    "FilterDataFramesPipe",
-    "PerRowDataFramesPipe",
-    "ShuffleDataFramesPipe",
-    # torch.utils.data.datapipes.dataframe.structures
-    "DataChunkDF",
-    # torch.utils.data.datapipes.datapipe
-    "DFIterDataPipe",
-    "DataChunk",
-    "IterDataPipe",
-    "MapDataPipe",
-    # torch.utils.data.datapipes.iter.callable
-    "CollatorIterDataPipe",
-    "MapperIterDataPipe",
-    # torch.utils.data.datapipes.iter.combinatorics
-    "SamplerIterDataPipe",
-    "ShufflerIterDataPipe",
-    # torch.utils.data.datapipes.iter.combining
-    "ConcaterIterDataPipe",
-    "DemultiplexerIterDataPipe",
-    "ForkerIterDataPipe",
-    "MultiplexerIterDataPipe",
-    "ZipperIterDataPipe",
-    # torch.utils.data.datapipes.iter.filelister
-    "FileListerIterDataPipe",
-    # torch.utils.data.datapipes.iter.fileopener
-    "FileOpenerIterDataPipe",
-    # torch.utils.data.datapipes.iter.grouping
-    "BatcherIterDataPipe",
-    "GrouperIterDataPipe",
-    "UnBatcherIterDataPipe",
-    # torch.utils.data.datapipes.iter.selecting
-    "FilterIterDataPipe",
-    # torch.utils.data.datapipes.iter.sharding
-    "SHARDING_PRIORITIES",
-    "ShardingFilterIterDataPipe",
-    # torch.utils.data.datapipes.iter.utils
-    "IterableWrapperIterDataPipe",
-    # torch.utils.data.datapipes.map.callable
-    "MapperMapDataPipe",
-    # torch.utils.data.datapipes.map.combinatorics
-    "ShufflerIterDataPipe",
-    # torch.utils.data.datapipes.map.combining
-    "ConcaterMapDataPipe",
-    "ZipperMapDataPipe",
-    # torch.utils.data.datapipes.map.grouping
-    "BatcherMapDataPipe",
-    # torch.utils.data.datapipes.map.utils
-    "SequenceWrapperMapDataPipe",
     # torch.utils.data.dataset
     "ConcatDataset",
     # torch.utils.data.distributed
@@ -2051,7 +832,6 @@ coverage_ignore_classes = [
     "DumpUnpickler",
     "FakeClass",
     "FakeObject",
-    # torch.utils.tensorboard.writer
     "FileWriter",
     "SummaryWriter",
     # torch.utils.throughput_benchmark
@@ -2242,7 +1022,6 @@ ignore_duplicated_modules = {
     "torch.nn.utils.weight_norm",
     "torch.nn.utils.spectral_norm",
     "torch.nn.parallel.data_parallel",
-    "torch.ao.quantization.quantize",
 }
 
 

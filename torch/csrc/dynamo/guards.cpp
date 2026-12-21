@@ -3,7 +3,6 @@
 #include <ATen/autocast_mode.h>
 #include <ATen/core/functional.h>
 #include <c10/core/SafePyObject.h>
-#include <c10/core/impl/PyInterpreter.h>
 #include <c10/util/Exception.h>
 #include <c10/util/ScopeExit.h>
 #define PY_SSIZE_T_CLEAN
@@ -15,7 +14,6 @@
 #include <fmt/format.h>
 #include <torch/csrc/Device.h>
 #include <torch/csrc/DynamicTypes.h>
-#include <torch/csrc/autograd/grad_mode.h>
 #include <torch/csrc/autograd/utils/wrap_outputs.h>
 #include <torch/csrc/dynamo/guards.h>
 #include <torch/csrc/inductor/inductor_ops.h>
@@ -25,10 +23,9 @@
 #include <torch/csrc/utils/python_numbers.h>
 #include <torch/csrc/utils/python_strings.h>
 #include <torch/csrc/utils/python_symnode.h>
-#include <torch/csrc/utils/pythoncapi_compat.h>
 #include <torch/csrc/utils/tensor_memoryformats.h>
 #include <torch/extension.h>
-#include <array>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 
@@ -36,14 +33,12 @@
 
 #ifdef USE_CUDA
 #include <ATen/cuda/EmptyTensor.h>
+#elif defined(USE_ROCM)
+#include <ATen/hip/EmptyTensor.h>
 #endif
 
 #ifdef USE_XPU
 #include <ATen/xpu/EmptyTensor.h>
-#endif
-
-#ifdef USE_MTIA
-#include <ATen/native/mtia/EmptyTensor.h>
 #endif
 
 #include <c10/util/irange.h>
@@ -60,6 +55,7 @@
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
+#include <ranges>
 #include <unistd.h>
 #include <cstdint>
 #include <functional>
@@ -92,48 +88,16 @@ uint64_t count_instructions(const std::function<void()>& fn) {
 }
 #endif
 
-// Certain CPython data structures are defined in `.c` files in earlier Python
-// versions, e.g., for TupleIteratorGetItemAccessor, we need a fast way to
-// retrieve the underlying tuple and access the item. Before Python 3.12
-// version, the data structure is in tupleobject.c file -
-// https://github.com/python/cpython/blob/9afc6d102d16080535325f645849cd84eb04d57d/Objects/tupleobject.c#L1058-L1062
-//
-// To handle the older python versions, we manually copy the struct here and
-// manually cast it to this new struct. For newer versions, the struct is
-// included in the header file.
-#if IS_PYTHON_3_12_PLUS
+// _PyTupleIterObject / _PyRangeIterObject live in internal headers; pull them
+// in under Py_BUILD_CORE so accessors like TupleIteratorGetItemAccessor can
+// reach the underlying tuple directly.
 
 #define Py_BUILD_CORE
 #include <internal/pycore_range.h> // _PyRangeIterObject
 #include <internal/pycore_tuple.h> // _PyTupleIterObject
 #undef Py_BUILD_CORE
 
-#else
-
-// Manually create _PyTupleIterObject struct
-typedef struct {
-  PyObject_HEAD
-  Py_ssize_t it_index;
-  PyTupleObject* it_seq; /* Set to NULL when iterator is exhausted */
-} _PyTupleIterObject;
-
-// Copied from CPython, and given a unified name for different Python versions.
-// https://github.com/python/cpython/blob/7f71003b222ad398713514c2b55d34dc05dba6bc/Objects/rangeobject.c#L765-L771
-typedef struct {
-  PyObject_HEAD
-  // NOTE for Python 3.12+, `index` is removed, and `start` is updated in place
-  // instead, upon each `next(...)` call. See
-  // https://github.com/python/cpython/pull/27986
-  long index;
-  long start;
-  long step;
-  long len;
-} _PyRangeIterObject;
-
-#endif // IS_PYTHON_3_12_PLUS
-
 namespace torch::dynamo {
-
 thread_local bool tls_is_in_mode_without_ignore_compile_internals = false;
 
 void set_is_in_mode_without_ignore_compile_internals(bool value) {
@@ -396,7 +360,6 @@ std::string TensorCheck::check_verbose(
 }
 
 namespace {
-
 typedef std::vector<TensorCheck> ChecksList;
 
 typedef struct {
@@ -1009,8 +972,6 @@ static PyObject* check_obj_id(
   END_HANDLE_TH_ERRORS
 }
 
-#if IS_PYTHON_3_12_PLUS
-
 struct DictVersionState {
   std::unordered_map<PyObject*, uint64_t> map;
   uint64_t next_id = 1;
@@ -1034,11 +995,7 @@ static int dict_version_watch_callback(
   return 0;
 }
 
-#endif
-
 static uint64_t get_dict_version_unchecked(PyObject* dict) {
-#if IS_PYTHON_3_12_PLUS
-
   TORCH_CHECK(
       !PyDict_Watch(dict_version_watcher_id, dict),
       "failed to add version watcher to dict!");
@@ -1049,12 +1006,6 @@ static uint64_t get_dict_version_unchecked(PyObject* dict) {
     }
     return it->second;
   });
-
-#else
-
-  return ((PyDictObject*)dict)->ma_version_tag;
-
-#endif
 }
 
 static PyObject* dict_version(PyObject* dummy, PyObject* obj) {
@@ -1380,8 +1331,8 @@ static PyObject* _empty_strided_device(
     return THPVariable_Wrap(
         at::detail::empty_strided_cpu(sizes, strides, dtype, is_pinned));
   }
-#ifdef USE_CUDA
-  else if constexpr (device_type == c10::DeviceType::CUDA) {
+#if defined(USE_CUDA) || defined(USE_ROCM)
+  else if (device_type == c10::DeviceType::CUDA) {
     return THPVariable_Wrap(at::detail::empty_strided_cuda(
         sizes, strides, dtype, c10::DeviceType::CUDA));
   }
@@ -1390,12 +1341,6 @@ static PyObject* _empty_strided_device(
   else if constexpr (device_type == c10::DeviceType::XPU) {
     return THPVariable_Wrap(at::detail::empty_strided_xpu(
         sizes, strides, dtype, c10::DeviceType::XPU));
-  }
-#endif
-#ifdef USE_MTIA
-  else if constexpr (device_type == c10::DeviceType::MTIA) {
-    return THPVariable_Wrap(at::detail::empty_strided_mtia(
-        sizes, strides, dtype, c10::DeviceType::MTIA));
   }
 #endif
   else {
@@ -1441,20 +1386,13 @@ static PyObject* _empty_strided_xpu(
   return _empty_strided_device<c10::DeviceType::XPU>(args, nargs);
 }
 
-static PyObject* _empty_strided_mtia(
-    PyObject* /*self*/,
-    PyObject* const* args,
-    Py_ssize_t nargs) {
-  return _empty_strided_device<c10::DeviceType::MTIA>(args, nargs);
-}
-
 static PyObject* _reinterpret_tensor(
     PyObject* /*self*/,
     PyObject* const* args,
     Py_ssize_t nargs) {
   HANDLE_TH_ERRORS;
-  TORCH_CHECK(
-      nargs == 3 || nargs == 4, "expects 3 args, with 1 optional int arg");
+  static PythonArgParser parser(
+      {"_reinterpret_tensor(Tensor base, IntArrayRef sizes, IntArrayRef strides, int64_t offset_increment=0)"});
 
   TORCH_CHECK(THPVariable_CheckExact(args[0]) || THPVariable_Check(args[0]));
   const auto& self{THPVariable_Unpack(args[0])};
@@ -1707,8 +1645,8 @@ bool check_overlapping(
   // Merge the tensor lists.
   std::vector<Tensor> tensors;
   tensors.reserve(overlapping.size() + non_overlapping.size());
-  tensors.insert(tensors.end(), overlapping.begin(), overlapping.end());
-  tensors.insert(tensors.end(), non_overlapping.begin(), non_overlapping.end());
+  tensors.append_range(overlapping);
+  tensors.append_range(non_overlapping);
   // Check what is the current storage overlapping relation.
   auto indices = compute_overlapping_tensors<StaticMeta>(tensors);
   // Check that the set of indices of tensors that might overlap is equal to
@@ -1716,7 +1654,7 @@ bool check_overlapping(
   // `overlapping` tensors were in the beginning of `tensors` list.
   auto range = c10::irange(overlapping.size());
   return indices.size() == overlapping.size() &&
-      std::all_of(range.begin(), range.end(), [&](int64_t i) {
+      std::ranges::all_of(range, [&](int64_t i) {
            return indices.count(i) == 1;
          });
 }
@@ -2440,11 +2378,7 @@ class RANGE_ITERATOR_MATCH : public LeafGuard {
     }
     _PyRangeIterObject* iter = (_PyRangeIterObject*)value;
 
-#if IS_PYTHON_3_12_PLUS
     long start = iter->start;
-#else
-    long start = iter->start + iter->index * iter->step;
-#endif // IS_PYTHON_3_12_PLUS
 
     long stop = iter->start + iter->len * iter->step;
     return start == _start && stop == _stop && iter->step == _step;
@@ -3548,12 +3482,10 @@ struct WeakEntry {
 // TensorCheck expects.  All dimensions are treated as static (no nullopt).
 inline std::vector<std::optional<c10::SymInt>> to_opt_symint(
     c10::IntArrayRef vals) {
-  std::vector<std::optional<c10::SymInt>> out;
-  out.reserve(vals.size());
-  for (auto v : vals) {
-    out.emplace_back(c10::SymInt(v));
-  }
-  return out;
+  return vals
+      | std::views::transform(
+            [](auto v) { return std::optional<c10::SymInt>(c10::SymInt(v)); })
+      | std::ranges::to<std::vector>();
 }
 
 // Build a TensorCheck that validates all concrete metadata (dispatch key,
@@ -4207,11 +4139,9 @@ class GuardManager {
         TORCH_CHECK(
             register_weakref_callback(value),
             "Could not register a callback for recursive dict tag optimization");
-#if IS_PYTHON_3_12_PLUS
         // Ideally we don't need to even register a weakref callback for value.
         // But it does not hurt to be more cautious
         _dict_callback_installed = watch_dict_pointers(value);
-#endif
       }
     }
     if (!result) {
@@ -4283,7 +4213,6 @@ class GuardManager {
   }
 
   bool watch_dict_pointers(PyObject* value) {
-#if IS_PYTHON_3_12_PLUS
     // -----------------------------------------------------------------------------
     // CPython 3.12 dict-watcher integration
     // -----------------------------------------------------------------------------
@@ -4312,7 +4241,6 @@ class GuardManager {
         map[dict_pointer].push_back(this);
       });
     }
-#endif
     return true;
   }
 
@@ -4336,7 +4264,6 @@ class GuardManager {
   //    will tear down the watch automatically; skipping PyDict_Unwatch
   //    here only loses an early-cleanup optimisation.
   void unwatch_all_saved_dict_pointers(DictToGuardManagersMap& map) {
-#if IS_PYTHON_3_12_PLUS
     for (auto& value_stashed_pointers : _dict_pointers) {
       auto stashed_pointers = value_stashed_pointers.second;
 
@@ -4345,7 +4272,7 @@ class GuardManager {
         auto& managers = map[dict_pointer];
 
         // (1) Always: remove this manager from the per-dict list.
-        auto it = std::find(managers.begin(), managers.end(), this);
+        auto it = std::ranges::find(managers, this);
         if (it != managers.end()) {
           managers.erase(it);
         }
@@ -4359,7 +4286,6 @@ class GuardManager {
         }
       }
     }
-#endif
   }
 
   virtual bool check_nopybind(FrameLocalsMapping* value) {
@@ -5378,7 +5304,7 @@ class DictGuardManager : public GuardManager {
     }
     _indices.push_back(index);
     // Always keep the _indices array sorted
-    std::sort(_indices.begin(), _indices.end());
+    std::ranges::sort(_indices);
     _key_value_managers[index] = std::make_pair(nullptr, nullptr);
     return _key_value_managers[index];
   }
@@ -5406,7 +5332,6 @@ void add_relational_guard_resetter_to_cloned_root(
   root->add_relational_guard_resetter(std::move(guard));
 }
 
-#if IS_PYTHON_3_12_PLUS
 static int dict_recursive_tag_watch_callback(
     PyDict_WatchEvent event,
     PyObject* dict,
@@ -5428,7 +5353,6 @@ static int dict_recursive_tag_watch_callback(
   }
   return 0; // keep watching
 }
-#endif
 
 std::unique_ptr<GuardManager> make_guard_manager(
     RootGuardManager* root,
@@ -7040,13 +6964,10 @@ class TypeDictGuardAccessor : public GuardAccessor {
   // NB: Intentional duplication between check_nopybind and
   // check_verbose_nopybind.
   //
-  // In CPython 3.12+, types with Py_TPFLAGS_MANAGED_DICT (e.g. enum.Enum)
-  // can have tp_dict=NULL because the dict is lazily materialized. Use
-  // PyType_GetDict() which handles this transparently. It returns a new
-  // reference, so we must decref after use.
+  // PyType_GetDict() handles types with lazily materialized dicts. It returns
+  // a new reference, so we must decref after use.
   bool check_nopybind(PyObject* obj, bool matches_dict_tag = false)
       override { // borrowed ref
-#if PY_VERSION_HEX >= 0x030C0000
     PyObject* x = PyType_GetDict((PyTypeObject*)obj); // new ref
     if (x == nullptr) {
       return false;
@@ -7054,18 +6975,10 @@ class TypeDictGuardAccessor : public GuardAccessor {
     bool result = _guard_manager->check_nopybind(x);
     Py_DECREF(x);
     return result;
-#else
-    PyObject* x = ((PyTypeObject*)obj)->tp_dict; // borrowed ref
-    if (x == nullptr) {
-      return false;
-    }
-    return _guard_manager->check_nopybind(x);
-#endif
   }
 
   GuardDebugInfo check_verbose_nopybind(
       PyObject* obj) override { // borrowed ref
-#if PY_VERSION_HEX >= 0x030C0000
     PyObject* x = PyType_GetDict((PyTypeObject*)obj); // new ref
     if (x == nullptr) {
       return GuardDebugInfo(false, "null type dict on " + repr(), 0);
@@ -7073,13 +6986,6 @@ class TypeDictGuardAccessor : public GuardAccessor {
     auto result = _guard_manager->check_verbose_nopybind(x);
     Py_DECREF(x);
     return result;
-#else
-    PyObject* x = ((PyTypeObject*)obj)->tp_dict; // borrowed ref
-    if (x == nullptr) {
-      return GuardDebugInfo(false, "null type dict on " + repr(), 0);
-    }
-    return _guard_manager->check_verbose_nopybind(x);
-#endif
   }
 
   std::string repr() const override {
@@ -7868,7 +7774,6 @@ void install_storage_overlapping_guard(
       /* overlapping= */ false);
 }
 
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wdeprecated-volatile")
 char flush_cache_by_eviction() {
   constexpr size_t evict_size = 32 * 1024 * 1024;
   std::vector<char> buffer(evict_size, 1);
@@ -7879,7 +7784,6 @@ char flush_cache_by_eviction() {
   }
   return sink;
 }
-C10_DIAGNOSTIC_POP()
 
 double profile_guard_manager(
     RootGuardManager* root,
@@ -7908,7 +7812,6 @@ double profile_guard_manager(
   // Calculate the average time per iteration in microseconds
   return (total_elapsed.count() * 1e6) / n_iters;
 }
-
 } // namespace
 
 // These helpers are exported to Python as raw function pointers on the
@@ -8036,10 +7939,6 @@ PyObject* torch_c_dynamo_guards_init() {
         nullptr},
        {"_empty_strided_xpu",
         castPyCFunctionFast(_empty_strided_xpu),
-        METH_FASTCALL,
-        nullptr},
-       {"_empty_strided_mtia",
-        castPyCFunctionFast(_empty_strided_mtia),
         METH_FASTCALL,
         nullptr},
        {"_reinterpret_tensor",
@@ -9023,8 +8922,8 @@ PyObject* torch_c_dynamo_guards_init() {
             // A unique key is used to save as the accessor key.
             py::str unique_key("__defaults_accessor__");
             return self.get_child_manager<FuncDefaultsGuardAccessor>(
-                std::move(unique_key),
-                std::move(source),
+                unique_key,
+                source,
                 std::move(example_value),
                 guard_manager_enum);
           },
@@ -9044,8 +8943,8 @@ PyObject* torch_c_dynamo_guards_init() {
             // A unique key is used to save as the accessor key.
             py::str unique_key("__kwdefaults_accessor__");
             return self.get_child_manager<FuncKwDefaultsGuardAccessor>(
-                std::move(unique_key),
-                std::move(source),
+                unique_key,
+                source,
                 std::move(example_value),
                 guard_manager_enum);
           },
@@ -9074,8 +8973,8 @@ PyObject* torch_c_dynamo_guards_init() {
             // A unique key is used to save as the accessor key.
             py::str unique_key("__type_accessor__");
             return self.get_child_manager<TypeGuardAccessor>(
-                std::move(unique_key),
-                std::move(source),
+                unique_key,
+                source,
                 example_value,
                 guard_manager_enum);
           },
@@ -9094,8 +8993,8 @@ PyObject* torch_c_dynamo_guards_init() {
             // A unique key is used to save as the accessor key.
             py::str unique_key("__type_dict_accessor__");
             return self.get_child_manager<TypeDictGuardAccessor>(
-                std::move(unique_key),
-                std::move(source),
+                unique_key,
+                source,
                 example_value,
                 guard_manager_enum);
           },
@@ -9114,8 +9013,8 @@ PyObject* torch_c_dynamo_guards_init() {
             // A unique key is used to save as the accessor key.
             py::str unique_key("__type_mro_accessor__");
             return self.get_child_manager<TypeMROGuardAccessor>(
-                std::move(unique_key),
-                std::move(source),
+                unique_key,
+                source,
                 example_value,
                 guard_manager_enum);
           },
@@ -9134,8 +9033,8 @@ PyObject* torch_c_dynamo_guards_init() {
             // A unique key is used to save as the accessor key.
             py::str unique_key("__weakref_call_accessor__");
             return self.get_child_manager<WeakRefCallGuardAccessor>(
-                std::move(unique_key),
-                std::move(source),
+                unique_key,
+                source,
                 example_value,
                 guard_manager_enum);
           },
@@ -9154,8 +9053,8 @@ PyObject* torch_c_dynamo_guards_init() {
             // A unique key is used to save as the accessor key.
             py::str unique_key("__call_function_no_args_accessor__");
             return self.get_child_manager<CallFunctionNoArgsGuardAccessor>(
-                std::move(unique_key),
-                std::move(source),
+                unique_key,
+                source,
                 example_value,
                 guard_manager_enum);
           },
@@ -9192,8 +9091,8 @@ PyObject* torch_c_dynamo_guards_init() {
             // A unique key is used to save as the accessor key.
             py::str unique_key("__code_accessor__");
             return self.get_child_manager<CodeGuardAccessor>(
-                std::move(unique_key),
-                std::move(source),
+                unique_key,
+                source,
                 example_value,
                 guard_manager_enum);
           },
@@ -9212,8 +9111,8 @@ PyObject* torch_c_dynamo_guards_init() {
             // A unique key is used to save as the accessor key.
             py::str unique_key("__closure_accessor__");
             return self.get_child_manager<ClosureGuardAccessor>(
-                std::move(unique_key),
-                std::move(source),
+                unique_key,
+                source,
                 example_value,
                 guard_manager_enum);
           },
@@ -9252,8 +9151,8 @@ PyObject* torch_c_dynamo_guards_init() {
             // A unique key is used to save as the accessor key.
             py::str unique_key("__grad_accessor__");
             return self.get_child_manager<GradGuardAccessor>(
-                std::move(unique_key),
-                std::move(source),
+                unique_key,
+                source,
                 example_value,
                 guard_manager_enum);
           },
@@ -9272,8 +9171,8 @@ PyObject* torch_c_dynamo_guards_init() {
             // A unique key is used to save as the accessor key.
             py::str unique_key("__generic_dict_accessor__");
             return self.get_child_manager<GetGenericDictGuardAccessor>(
-                std::move(unique_key),
-                std::move(source),
+                unique_key,
+                source,
                 example_value,
                 guard_manager_enum);
           },
@@ -9465,8 +9364,8 @@ PyObject* torch_c_dynamo_guards_init() {
                 !self.is_exact_dict_type(),
                 "getattr_manager on a DictGuardManager is supported only for dict subclasses");
             return self.get_child_manager<GetAttrGuardAccessor>(
-                std::move(attr_name),
-                std::move(source),
+                attr_name,
+                source,
                 example_value,
                 guard_manager_enum);
           },
@@ -9497,8 +9396,7 @@ PyObject* torch_c_dynamo_guards_init() {
   py_m.def("install_symbolic_shape_guard", install_symbolic_shape_guard);
   py_m.def("profile_guard_manager", profile_guard_manager);
 
-// initialize dict version watcher for 3.12
-#if IS_PYTHON_3_12_PLUS
+  // initialize dict version watchers
 
   dict_version_watcher_id = PyDict_AddWatcher(dict_version_watch_callback);
   TORCH_CHECK(
@@ -9511,8 +9409,6 @@ PyObject* torch_c_dynamo_guards_init() {
       dict_recursive_tag_watcher_id != -1,
       "Failed to install dict_recursive_tag_watch_callback");
 
-#endif
-
   py_m.def(
       "set_is_in_mode_without_ignore_compile_internals",
       &set_is_in_mode_without_ignore_compile_internals,
@@ -9520,5 +9416,4 @@ PyObject* torch_c_dynamo_guards_init() {
 
   return m;
 }
-
 } // namespace torch::dynamo

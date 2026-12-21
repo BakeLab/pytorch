@@ -9,12 +9,6 @@
 
 namespace at::cuda::detail {
 
-// Set the callback to initialize Magma, which is set by
-// torch_cuda_cu. This indirection is required so magma_init is called
-// in the same library where Magma will be used.
-TORCH_CUDA_CPP_API void set_magma_init_fn(void (*magma_init_fn)());
-
-
 // The real implementation of CUDAHooksInterface
 struct CUDAHooks : public at::CUDAHooksInterface {
   CUDAHooks(at::CUDAHooksArgs /*unused*/) {}
@@ -26,7 +20,6 @@ struct CUDAHooks : public at::CUDAHooksInterface {
   Generator getNewGenerator(
       DeviceIndex device_index = -1) const override;
   bool hasCUDA() const override;
-  bool hasMAGMA() const override;
   bool hasCuDNN() const override;
   bool hasCuSOLVER() const override;
   bool hasCuBLASLt() const override;
@@ -34,7 +27,6 @@ struct CUDAHooks : public at::CUDAHooksInterface {
   bool hasCKSDPA() const override;
   bool hasCKGEMM() const override;
   const at::cuda::NVRTC& nvrtc() const override;
-  DeviceIndex current_device() const override;
   bool isBuilt() const override {return true;}
   bool isAvailable() const override {return hasCUDA();}
   bool hasPrimaryContext(DeviceIndex device_index) const override;
@@ -59,7 +51,6 @@ struct CUDAHooks : public at::CUDAHooksInterface {
   void cuFFTSetPlanCacheMaxSize(DeviceIndex device_index, int64_t max_size) const override;
   int64_t cuFFTGetPlanCacheSize(DeviceIndex device_index) const override;
   void cuFFTClearPlanCache(DeviceIndex device_index) const override;
-  int getNumGPUs() const override;
   DeviceIndex deviceCount() const override;
   DeviceIndex getCurrentDevice() const override;
 

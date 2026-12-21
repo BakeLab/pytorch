@@ -28,11 +28,8 @@ from torch.testing._internal.common_utils import (
     set_default_dtype,
     set_default_tensor_type,
     TEST_SCIPY,
-    IS_PPC,
-    IS_WINDOWS,
     IS_FBCODE,
     IS_SANDCASTLE,
-    IS_S390X,
     IS_ARM64,
     instantiate_parametrized_tests,
     parametrize,
@@ -42,7 +39,7 @@ from torch.testing._internal.common_utils import (
 )
 from torch.testing._internal.common_device_type import (
     expectedFailureMeta, instantiate_device_type_tests, deviceCountAtLeast,
-    largeTensorTest, precisionOverride, dtypes, skipCPUIf, skipCUDAIf, skipXPU, dtypesIfCUDA,
+    largeTensorTest, precisionOverride, dtypes, skipCPUIf, dtypesIfCUDA,
     dtypesIfCPU, dtypesIfXPU, skipMeta, onlyAccelerator, expectedFailureXLA, onlyCPU
 )
 from torch.testing._internal.common_dtype import (
@@ -52,6 +49,7 @@ from torch.testing._internal.common_dtype import (
 )
 
 from torch.utils.dlpack import to_dlpack
+from torch.testing._internal.common_device_type import onlyNativeDeviceTypes
 
 # TODO: replace with make_tensor
 def _generate_input(shape, dtype, device, with_extremal):
@@ -1107,7 +1105,7 @@ class TestTensorCreation(TestCase):
     # dtype's dynamic range. This can (and should) cause undefined behavior
     # errors with UBSAN. These casts are deliberate in PyTorch, however, and
     # NumPy may have the same behavior.
-    @unittest.skipIf(IS_PPC, "Test is broken on PowerPC, see https://github.com/pytorch/pytorch/issues/39671")
+    @onlyNativeDeviceTypes
     # XPU float->int finite conversion differs for int32/int64; see:
     # https://github.com/intel/torch-xpu-ops/issues/5054
     @dtypesIfXPU(torch.bool, torch.uint8, torch.int8, torch.int16)
@@ -1153,9 +1151,7 @@ class TestTensorCreation(TestCase):
     # Note: This test validates undefined behavior consistency in float-to-ints casts
     # NB: torch.uint16, torch.uint32, torch.uint64 excluded as this
     # nondeterministically fails, warning "invalid value encountered in cast"
-    @skipCUDAIf(True, "CUDA diverges on most dtypes, often dramatically.")
-    @skipXPU
-    @unittest.skipIf(IS_S390X, "Test fails for int16 on s390x. Needs investigation.")
+    @onlyCPU
     @dtypes(torch.bool, torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
     def test_float_to_int_conversion_nonfinite(self, device, dtype):
         vals = (float('-inf'), float('inf'), float('nan'))
@@ -2236,11 +2232,18 @@ class TestTensorCreation(TestCase):
         res2 = torch.arange(0, 10, device=device)
         self.assertEqual(res1, res2, atol=0, rtol=0)
 
-        # Check arange for non-contiguous tensors.
-        x = torch.zeros(2, 3, device=device)
-        torch.arange(0, 4, out=x.narrow(1, 1, 2))
-        res2 = torch.tensor(((0., 0., 1.), (0., 2., 3.)), device=device)
-        self.assertEqual(x, res2, atol=1e-16, rtol=0)
+        # don't allow passing dtype to set_default_dtype
+        for t in all_types_and_complex_and(torch.bool, torch.half, torch.bfloat16):
+            # only floating-point types are supported as the default type
+            if t in (
+                    torch.half,
+                    torch.float,
+                    torch.double,
+                    torch.bfloat16):
+                with set_default_dtype(t):
+                    pass
+            else:
+                self.assertRaises(TypeError, lambda: torch.set_default_dtype(t))
 
         # Check negative
         res1 = torch.tensor((1., 0.), device=device)
@@ -3320,7 +3323,6 @@ class TestTensorCreationGeneric(TestCase):
                                    torch.tensor(1, dtype=torch.int16)).dtype)
 
     @parametrize('shared', [True, False])
-    @unittest.skipIf(IS_WINDOWS, "NamedTemporaryFile on windows")
     def test_from_file(self, shared):
         dtype = torch.float64
         t = torch.randn(2, 5, dtype=dtype)

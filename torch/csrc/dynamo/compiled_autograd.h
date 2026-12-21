@@ -10,6 +10,7 @@
 #include <torch/csrc/autograd/variable_info.h>
 #include <torch/csrc/utils/python_stub.h>
 #include <torch/csrc/utils/torch_dispatch_mode.h>
+#include <algorithm>
 #include <typeindex>
 #include <vector>
 
@@ -468,7 +469,7 @@ class CompiledNodeArgs {
 
     std::vector<std::string> keys =
         c10::fmap(m, [](const auto& entry) { return entry.first; });
-    std::sort(keys.begin(), keys.end());
+    std::ranges::sort(keys);
     for (const auto& k : keys) {
       collect(k);
       collect(m.at(k));
@@ -709,7 +710,7 @@ class CompiledNodeArgs {
   // a mix of -Werror, -Wtautological-type-limit-compare and
   // -Wunknown-pragmas
   template <typename T>
-  std::enable_if_t<std::is_unsigned_v<T>, void> collect_size(T s) {
+  void collect_size(T s) requires (std::is_unsigned_v<T>) {
     // we expect sizes to be small, so try to cram them into a single byte
     constexpr uint8_t encode_as_u64 = std::numeric_limits<uint8_t>::max();
     constexpr uint8_t encode_as_u32 = encode_as_u64 - 1;
@@ -968,7 +969,7 @@ class SwapSavedVariables {
   void before(ska::flat_hash_map<std::string, V>& m) {
     std::vector<std::string> keys =
         c10::fmap(m, [](const auto& entry) { return entry.first; });
-    std::sort(keys.begin(), keys.end());
+    std::ranges::sort(keys);
     for (auto& k : keys) {
       before(m.at(k));
     }
@@ -1114,15 +1115,6 @@ struct IValuePacker {
   // That's what the TypePtr is for: it contains the information to do the
   // parsing. See torch::jit::toIValue for more information.
   static at::TypePtr packed_type() {
-    // On windows CPU is support compiled autograd.
-#if defined(_WIN32) && (defined(USE_CUDA) || defined(USE_ROCM))
-    // NB: the if-constexpr usage triggers compilation errors on Windows
-    // with certain compiler settings
-    // (see https://github.com/pytorch/pytorch/pull/144707 for examples).
-    // It's not clear what the problem is, so we're going to ignore it for now.
-    TORCH_CHECK_NOT_IMPLEMENTED(
-        false, "torch.compile not supported on Windows");
-#else
     if constexpr (::std::is_same_v<T, at::Tensor>) {
       return at::TensorType::get();
     } else if constexpr (::std::is_same_v<T, int64_t>) {
@@ -1162,7 +1154,6 @@ struct IValuePacker {
           false, "IValuePacker not implemented for type");
       return at::NoneType::get();
     }
-#endif
   }
 };
 

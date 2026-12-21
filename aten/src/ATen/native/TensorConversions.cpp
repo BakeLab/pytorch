@@ -3,14 +3,10 @@
 #include <ATen/Dispatch.h>
 #include <ATen/Parallel.h>
 #include <ATen/TensorOperators.h>
-#include <ATen/core/Tensor.h>
-#include <ATen/quantized/Quantizer.h>
+#include <algorithm>
+#include <numeric>
 #include <optional>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_autocast_to_full_precision_native.h>
 #include <ATen/ops/_autocast_to_reduced_precision_native.h>
 #include <ATen/ops/_convert_indices_from_coo_to_csr.h>
@@ -32,12 +28,10 @@
 #include <ATen/ops/arange_native.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_like.h>
-#include <ATen/ops/empty_quantized.h>
 #include <ATen/ops/empty_strided.h>
 #include <ATen/ops/empty_strided_native.h>
 #include <ATen/ops/to_dense_backward_native.h>
 #include <ATen/ops/to_dense_native.h>
-#include <ATen/ops/to_mkldnn_backward_native.h>
 #include <ATen/ops/to_native.h>
 #include <ATen/ops/to_sparse_bsc_native.h>
 #include <ATen/ops/to_sparse_bsr_native.h>
@@ -46,7 +40,6 @@
 #include <ATen/ops/to_sparse_native.h>
 #include <ATen/ops/view_native.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 #include <ATen/SparseCsrTensorUtils.h>
 #include <ATen/core/ATen_fwd.h>
@@ -347,19 +340,11 @@ Tensor _to_copy(
   if (memory_format == MemoryFormat::Preserve) {
     if (options.device().supports_as_strided()) {
       if (self.is_non_overlapping_and_dense()) {
-        Tensor r;
-        if (self.is_quantized()) {
-          r = at::empty_quantized(self.sizes(), self, options);
-          at::QuantizerPtr quantizer = r.quantizer();
-          r.copy_(self, non_blocking);
-          set_quantizer_(r, quantizer);
-        } else {
-          r = at::empty_strided(
-              self.sizes(), self.strides(), options.pinned_memory(pin_out));
-          r.copy_(self, non_blocking);
-        }
+        Tensor r = at::empty_strided(
+            self.sizes(), self.strides(), options.pinned_memory(pin_out));
+        r.copy_(self, non_blocking);
         return r;
-      } else if (!self.is_quantized() && self.layout() == kStrided) {
+      } else if (self.layout() == kStrided) {
         Tensor r;
         auto strides = infer_dense_strides(self.sizes(), self.strides());
         r = at::empty_strided(
@@ -374,18 +359,10 @@ Tensor _to_copy(
     }
   }
   // See Note [Explicit nullopt MemoryFormat argument]
-  // TODO: empty_quantized does not work here. It raises an exception in
-  // CheckMemoryFormat.h prior to
-  // empty_affine_quantized/_empty_per_channel_affine_quantized calls
-  // at::empty also does not work here because there is no proper at::empty
-  // support for quantized tensors as it would return a quantized tensor with an
-  // UnknownQuantizer
-  auto r = self.is_quantized()
-      ? at::empty_like(self, memory_format)
-      : at::empty_symint(
-            self.sym_sizes(),
-            options.memory_format(memory_format).pinned_memory(pin_out),
-            std::nullopt);
+  auto r = at::empty_symint(
+      self.sym_sizes(),
+      options.memory_format(memory_format).pinned_memory(pin_out),
+      std::nullopt);
   r.copy_(self, non_blocking);
   return r;
 }
@@ -651,17 +628,10 @@ Tensor to_dense_backward(
         return grad.to_sparse(input_layout, blocksize, input_.dense_dim());
       }
     }
-    case kMkldnn:
-      return grad.to_mkldnn(input_.scalar_type());
     default:
       TORCH_CHECK(
           false, "to_dense_backward: Unsupported input layout: ", input_layout);
   }
-}
-
-Tensor to_mkldnn_backward(const Tensor& grad, const Tensor& input_) {
-  AT_ASSERT(input_.layout() == c10::kStrided);
-  return grad.to_dense(input_.scalar_type());
 }
 
 Tensor to_dense(
@@ -932,7 +902,7 @@ Tensor view_dtype(const Tensor& self, ScalarType dtype) {
 
     auto old_sizes = self.sym_sizes();
     SymDimVector new_sizes(self.dim());
-    std::copy(old_sizes.begin(), old_sizes.end(), new_sizes.begin());
+    std::ranges::copy(old_sizes, new_sizes.begin());
     new_sizes[self.dim() - 1] *= size_ratio;
 
     auto new_storage_offset = size_ratio * self.sym_storage_offset();
@@ -972,7 +942,7 @@ Tensor view_dtype(const Tensor& self, ScalarType dtype) {
 
     auto old_sizes = self.sym_sizes();
     SymDimVector new_sizes(self.dim());
-    std::copy(old_sizes.begin(), old_sizes.end(), new_sizes.begin());
+    std::ranges::copy(old_sizes, new_sizes.begin());
     new_sizes[self.dim() - 1] /= size_ratio;
 
     auto new_storage_offset = self.sym_storage_offset() / size_ratio;
@@ -1315,7 +1285,7 @@ static Tensor dense_to_sparse_compressed(
       : self_mask;
   if (blocked_layout || dense_dim > 0) {
     std::vector<int64_t> reduce_dim((blocked_layout ? 2 : 0) + dense_dim);
-    std::iota(reduce_dim.begin(), reduce_dim.end(), n_batch_dim + 2);
+    std::ranges::iota(reduce_dim, n_batch_dim + 2);
     not_zero_mask = not_zero_mask.sum(reduce_dim) != 0;
   }
 
@@ -1586,8 +1556,7 @@ static Tensor sparse_compressed_to_flipped(
   // argument. See the comments below for detailed explanations on how exactly
   // each step is performed.
 
-  Tensor compressed_indices, plain_indices;
-  std::tie(compressed_indices, plain_indices) =
+  auto [compressed_indices, plain_indices] =
       at::sparse_csr::getCompressedPlainIndices(self);
   auto values = self.values();
   const auto nnz = plain_indices.size(-1);
@@ -2129,9 +2098,7 @@ static Tensor _compressed_to_block_compressed_cpu(
       "invalid layout template parameter for _compressed_to_block_compressed_cpu");
 
   auto input_values = self.values().contiguous();
-  Tensor input_compressed_indices;
-  Tensor input_plain_indices;
-  std::tie(input_compressed_indices, input_plain_indices) =
+  auto [input_compressed_indices, input_plain_indices] =
       sparse_csr::getCompressedPlainIndices(self);
   input_compressed_indices = input_compressed_indices.contiguous();
   input_plain_indices = input_plain_indices.contiguous();

@@ -40,7 +40,6 @@ import torch
 import torch._dynamo.testing
 import torch._inductor.config
 import torch._inductor.test_case
-import torch.onnx.operators
 import torch.utils._pytree as python_pytree
 import torch.utils.cpp_extension
 from torch import Tensor
@@ -64,10 +63,6 @@ from torch._dynamo.variables import builder
 from torch._export.utils import _compiling_state_context
 from torch._inductor.codecache import WritableTempFile
 from torch._inductor.utils import fresh_cache, run_and_get_code
-from torch.ao.quantization import MinMaxObserver
-from torch.ao.quantization.fake_quantize import FakeQuantize
-from torch.ao.quantization.qconfig import QConfig
-from torch.ao.quantization.quantize_fx import prepare_qat_fx
 from torch.fx.experimental.recording import NotEqualError, replay_shape_env_events
 from torch.fx.experimental.symbolic_shapes import (
     _constrain_range_for_size,
@@ -99,7 +94,6 @@ from torch.testing._internal.common_utils import (
     freeze_rng_state,
     instantiate_parametrized_tests,
     IS_FBCODE,
-    IS_S390X,
     parametrize,
     recover_orig_fp32_precision,
     set_default_dtype,
@@ -172,20 +166,6 @@ class MyPickledModule(torch.nn.Module):
 
     def forward(self, x, y):
         return x * x * x + y + self.z
-
-
-# These are used for test_{cond/map}_with_quantization
-default_symmetric_fake_quant = FakeQuantize.with_args(
-    observer=MinMaxObserver, qscheme=torch.per_tensor_symmetric, dtype=torch.quint8
-)
-default_weight_symmetric_fake_quant = FakeQuantize.with_args(
-    observer=MinMaxObserver, qscheme=torch.per_tensor_symmetric, dtype=torch.qint8
-)
-uniform_qconfig_8bit = QConfig(
-    activation=default_symmetric_fake_quant,
-    weight=default_weight_symmetric_fake_quant.with_args,
-)
-qconfig_dict = {"object_type": [(torch.nn.Linear, uniform_qconfig_8bit)]}
 
 
 def closure_adder(val):
@@ -7138,10 +7118,8 @@ not ___dict_contains('cccccccc', G['sys'].modules)""",
 
     def test_typing_union_and_optional(self):
         def fn(x):
-            a = torch.jit.annotate(typing.Dict[str, typing.Optional[torch.Tensor]], {})
-            b = torch.jit.annotate(
-                typing.Dict[str, typing.Union[torch.Tensor, None]], {}
-            )
+            a: typing.Dict[str, typing.Optional[torch.Tensor]] = {}  # noqa: UP006
+            b: typing.Dict[str, typing.Union[torch.Tensor, None]] = {}  # noqa: UP006
             return a, b, x + 1
 
         x = torch.randn(3)
@@ -7824,7 +7802,7 @@ not ___dict_contains('cccccccc', G['sys'].modules)""",
             return arg.is_pinned()
 
         def fn(x):
-            if pinned_memory_of(x) or x.is_pinned(None) or x.is_pinned(device=None):
+            if pinned_memory_of(x):
                 return x + 1
             return x + 2
 
@@ -9571,7 +9549,7 @@ not ___dict_contains('cccccccc', G['sys'].modules)""",
         result = f(torch.ones(6), 3)
         self.assertEqual(result, 3)
 
-    def test_onnx_shape_as_tensor(self):
+    def test_shape_as_tensor(self):
         @torch.compile(backend="eager", fullgraph=True)
         def f(x):
             return 1 + torch._shape_as_tensor(x)[0]
@@ -9583,14 +9561,6 @@ not ___dict_contains('cccccccc', G['sys'].modules)""",
         self.assertEqual(f(input_one_dim), 7)
         self.assertEqual(f(input_two_dims), 8)
         self.assertEqual(f(input_two_dims), 8)
-
-        @torch.compile(backend="eager", fullgraph=True)
-        def f_onnx(x):
-            return 1 + torch.onnx.operators.shape_as_tensor(x)[0]
-
-        self.assertEqual(f_onnx(input_one_dim), 7)
-        self.assertEqual(f_onnx(input_two_dims), 8)
-        self.assertEqual(f_onnx(input_two_dims), 8)
 
     def test_cond(self):
         from functorch.experimental.control_flow import cond
@@ -9609,58 +9579,6 @@ not ___dict_contains('cccccccc', G['sys'].modules)""",
         self.assertTrue(same(torch.cos(torch.tensor([0.25, 0.25])), a))
         b = opt_fn(torch.tensor(True), torch.tensor([0.25, 0.25]))
         self.assertTrue(same(torch.sin(torch.tensor([0.25, 0.25])), b))
-
-    def test_cond_with_quantization(self):
-        from functorch.experimental.control_flow import cond
-
-        class MyModule(torch.nn.Module):
-            def __init__(self) -> None:
-                super().__init__()
-                example_inputs = (torch.randn(5, 5),)
-                self.model = torch.nn.Linear(5, 5)
-                self.quantized_model = prepare_qat_fx(
-                    self.model, qconfig_dict, example_inputs=example_inputs
-                )
-
-            def forward(self, pred, x):
-                def true_fn(x):
-                    return x.sin() + self.quantized_model(x)
-
-                def false_fn(x):
-                    return x.cos() + self.model(x)
-
-                return cond(pred, true_fn, false_fn, [x])
-
-        module = MyModule()
-        opt_m = torch.compile(module, backend="eager", fullgraph=True)
-        x = torch.rand((5, 5))
-        pred = torch.tensor(True)
-        self.assertTrue(same(module(pred, x), opt_m(pred, x)))
-        pred = torch.tensor(False)
-        self.assertTrue(same(module(pred, x), opt_m(pred, x)))
-
-    def test_map_with_quantization(self):
-        from functorch.experimental.control_flow import map
-
-        class MyModule(torch.nn.Module):
-            def __init__(self) -> None:
-                super().__init__()
-                example_inputs = (torch.randn(5, 5),)
-                self.model = torch.nn.Linear(5, 5)
-                self.quantized_model = prepare_qat_fx(
-                    self.model, qconfig_dict, example_inputs=example_inputs
-                )
-
-            def forward(self, x):
-                def body(x):
-                    return x.sin() + self.quantized_model(x)
-
-                return map(body, x)
-
-        module = MyModule()
-        opt_m = torch.compile(module, backend="eager", fullgraph=True)
-        x = torch.rand((5, 5))
-        self.assertTrue(same(module(x), opt_m(x)))
 
     def test_cond_side_effects(self):
         from functorch.experimental.control_flow import cond
@@ -10936,30 +10854,18 @@ not ___dict_contains('cccccccc', G['sys'].modules)""",
 
     def test_is_compiling(self):
         def f1():
-            if torch._dynamo.is_compiling():
-                return torch.ones(2, 2)
-            else:
-                return torch.zeros(2, 2)
-
-        def f2():
-            if torch._utils.is_compiling():
-                return torch.ones(2, 2)
-            else:
-                return torch.zeros(2, 2)
-
-        def f3():
             if torch.compiler.is_compiling():
                 return torch.ones(2, 2)
             else:
                 return torch.zeros(2, 2)
 
-        def f4():
+        def f2():
             if torch.compiler.is_dynamo_compiling():
                 return torch.ones(2, 2)
             else:
                 return torch.zeros(2, 2)
 
-        for f in [f1, f2, f3, f4]:
+        for f in [f1, f2]:
             opt_f = torch.compile(f, backend="eager")
 
             self.assertEqual(f(), torch.zeros(2, 2))
@@ -11813,32 +11719,6 @@ not ___dict_contains('cccccccc', G['sys'].modules)""",
         mapping = torch.tensor([0, 3, 4, 5, 7])
         opt = torch.compile(fn, fullgraph=True, backend="eager")
         self.assertEqual(fn(tensor, mapping), opt(tensor, mapping))
-
-    def test_torch_package_working_with_trace(self):
-        # from torch._dynamo.test_case import run_tests
-
-        inputs = [torch.randn([2, 2]), torch.randn([2, 2])]
-
-        optimized_model = torch.compile(
-            MyPickledModule(torch.randn([2, 2])), backend="eager"
-        )
-        from torch import package
-
-        tmp_root = tempfile.gettempdir()
-        path = os.path.join(tmp_root, "MyPickledModule.pt")
-        package_name = "MyPickledModule"
-        resource_name = "MyPickledModule.pkl"
-
-        model = MyPickledModule(torch.randn([2, 2]))
-
-        with package.PackageExporter(path) as exp:
-            exp.extern("**")
-            exp.save_pickle(package_name, resource_name, model)
-
-        imp = package.PackageImporter(path)
-        loaded_model = imp.load_pickle(package_name, resource_name)
-
-        optimized_loaded_model = torch.compile(loaded_model, backend="eager")(*inputs)
 
     def test_precompile_entry_survives_reset(self):
         from torch._C._dynamo.eval_frame import (
@@ -14591,10 +14471,6 @@ not ___dict_contains('cccccccc', G['sys'].modules)""",
         res = opt_fn(x, y)
         self.assertTrue(same(ref, res))
 
-    @unittest.skipIf(
-        IS_S390X,
-        "test_recursion_depth_guards_nested_graph_breaks fails on s390x and python 3.12",
-    )
     def test_recursion_depth_guards(self):
         @torch.compile(dynamic=True, backend="eager")
         def foo(*args, **kwargs):

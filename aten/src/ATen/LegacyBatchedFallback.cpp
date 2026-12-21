@@ -7,6 +7,10 @@
 #include <c10/util/irange.h>
 #include <bit>
 
+#include <algorithm>
+
+#include <ranges>
+
 namespace at {
 
 // Given a linear index, return the actual index.
@@ -21,7 +25,7 @@ computeIndex(int64_t linear_idx, IntArrayRef sizes) {
     linear_idx -= remainder;
     linear_idx /= *it;
   }
-  std::reverse(std::begin(result), std::end(result));
+  std::ranges::reverse(result);
   return result;
 }
 
@@ -110,8 +114,8 @@ static void batchedTensorInplaceForLoopFallback(const c10::OperatorHandle& op, t
   // For each BatchedTensor, also record what position of `arguments` they came from.
   SmallVector<Tensor,kVmapTransformStaticInputSize> batched_tensor_inputs;
   VmapDimVector batched_tensor_inputs_position;
-  for (const auto idx : c10::irange(arguments.size())) {
-    const auto& ivalue = arguments[idx];
+  for (auto&& [idx, arguments_elem] : std::views::enumerate(arguments)) {
+    const auto& ivalue = arguments_elem;
     if (!ivalue.isTensor()) {
       continue;
     }
@@ -210,7 +214,7 @@ static void batchedTensorInplaceForLoopFallback(const c10::OperatorHandle& op, t
 
 static Tensor safeStack(TensorList tensors) {
   auto is_defined = [](const Tensor& t) { return t.defined(); };
-  if (std::all_of(tensors.begin(), tensors.end(), is_defined)) {
+  if (std::ranges::all_of(tensors, is_defined)) {
     return at::stack(tensors);
   }
   // NOTE [vmap through backward and undefined grad]
@@ -225,7 +229,7 @@ static Tensor safeStack(TensorList tensors) {
   // of the correct shape while stacking the tensors together. However I expect
   // this to happen very rarely (I have not been able to find an example in our
   // codebase) so we just error out in this case.
-  if (std::none_of(tensors.begin(), tensors.end(), is_defined)) {
+  if (std::ranges::none_of(tensors, is_defined)) {
     return Tensor();
   }
   TORCH_CHECK(false,
@@ -274,8 +278,8 @@ void batchedTensorForLoopFallback(const c10::OperatorHandle& op, torch::jit::Sta
   // For each BatchedTensor, also record what position of `arguments` they came from.
   SmallVector<Tensor,kVmapTransformStaticInputSize> batched_tensor_inputs;
   VmapDimVector batched_tensor_inputs_position;
-  for (const auto idx : c10::irange(arguments.size())) {
-    const auto& ivalue = arguments[idx];
+  for (auto&& [idx, argument] : std::views::enumerate(arguments)) {
+    const auto& ivalue = argument;
     if (!ivalue.isTensor()) {
       continue;
     }

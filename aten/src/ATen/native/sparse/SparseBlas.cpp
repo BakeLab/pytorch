@@ -1,5 +1,4 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/Tensor.h>
 #include <ATen/ExpandUtils.h>
 #include <ATen/SparseCsrTensorUtils.h>
 #include <ATen/native/Resize.h>
@@ -7,10 +6,6 @@
 #include <ATen/native/sparse/SparseBlasImpl.h>
 #include <ATen/native/cpu/SampledAddmmKernel.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/addmv_native.h>
 #include <ATen/ops/copy_native.h>
 #include <ATen/ops/mul.h>
@@ -18,7 +13,6 @@
 #include <ATen/ops/empty.h>
 #include <ATen/ops/sparse_sampled_addmm_native.h>
 #include <ATen/ops/triangular_solve_native.h>
-#endif
 
 #include <c10/util/MaybeOwned.h>
 

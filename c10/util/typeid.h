@@ -17,7 +17,7 @@
 #include <c10/util/Half.h>
 #include <c10/util/IdWrapper.h>
 #include <c10/util/TypeIndex.h>
-#include <c10/util/TypeTraits.h>
+#include <torch/headeronly/util/TypeTraits.h>
 #include <c10/util/irange.h>
 
 #include <c10/core/ScalarType.h>
@@ -35,7 +35,7 @@
 
 // TODO: This file is still in the caffe2 namespace, despite living
 // in the ATen directory.  This is because the macro
-// CAFFE_KNOWN_TYPE (and CAFFE_DECLARE_KNOWN_TYPE) defines a template
+// CAFFE_DECLARE_KNOWN_TYPE defines a template
 // specialization, which relies
 // on the namespace of TypeMeta matching the namespace where the macro is
 // called.  This requires us to fix all of the call-sites, which I want to do
@@ -52,8 +52,8 @@ namespace caffe2 {
 
 /**
  * A type id is a unique id for a given C++ type.
- * You need to register your types using CAFFE_KNOWN_TYPE(MyType) to be able to
- * use TypeIdentifier with custom types. This is for example used to store the
+ * You need to register your types with CAFFE_DECLARE_KNOWN_TYPE(MyType, ident)
+ * to be able to use TypeIdentifier with custom types. This is for example used to store the
  * dtype of tensors.
  */
 class C10_API TypeIdentifier final
@@ -179,18 +179,16 @@ inline void _PlacementNewNotDefault(void* /*ptr*/, size_t /*n*/) {
 }
 
 template <
-    typename T,
-    std::enable_if_t<std::is_default_constructible_v<T>>* = nullptr>
-inline constexpr TypeMetaData::PlacementNew* _PickPlacementNew() {
+    typename T>
+inline constexpr TypeMetaData::PlacementNew* _PickPlacementNew() requires (std::is_default_constructible_v<T>) {
   return (c10::guts::is_fundamental<T>::value || std::is_pointer_v<T>)
       ? nullptr
       : &_PlacementNew<T>;
 }
 
 template <
-    typename T,
-    std::enable_if_t<!std::is_default_constructible_v<T>>* = nullptr>
-inline constexpr TypeMetaData::PlacementNew* _PickPlacementNew() {
+    typename T>
+inline constexpr TypeMetaData::PlacementNew* _PickPlacementNew() requires (!std::is_default_constructible_v<T>) {
   static_assert(
       !c10::guts::is_fundamental<T>::value && !std::is_pointer_v<T>,
       "this should have picked the other SFINAE case");
@@ -210,16 +208,14 @@ inline void* _NewNotDefault() {
 }
 
 template <
-    typename T,
-    std::enable_if_t<std::is_default_constructible_v<T>>* = nullptr>
-inline constexpr TypeMetaData::New* _PickNew() {
+    typename T>
+inline constexpr TypeMetaData::New* _PickNew() requires (std::is_default_constructible_v<T>) {
   return &_New<T>;
 }
 
 template <
-    typename T,
-    std::enable_if_t<!std::is_default_constructible_v<T>>* = nullptr>
-inline constexpr TypeMetaData::New* _PickNew() {
+    typename T>
+inline constexpr TypeMetaData::New* _PickNew() requires (!std::is_default_constructible_v<T>) {
   return &_NewNotDefault<T>;
 }
 
@@ -245,17 +241,16 @@ inline void _CopyNotAllowed(const void* /*src*/, void* /*dst*/, size_t /*n*/) {
       " does not allow assignment.");
 }
 
-template <typename T, std::enable_if_t<std::is_copy_assignable_v<T>>* = nullptr>
-inline constexpr TypeMetaData::Copy* _PickCopy() {
+template <typename T>
+inline constexpr TypeMetaData::Copy* _PickCopy() requires (std::is_copy_assignable_v<T>) {
   return (c10::guts::is_fundamental<T>::value || std::is_pointer_v<T>)
       ? nullptr
       : &_Copy<T>;
 }
 
 template <
-    typename T,
-    std::enable_if_t<!std::is_copy_assignable_v<T>>* = nullptr>
-inline constexpr TypeMetaData::Copy* _PickCopy() {
+    typename T>
+inline constexpr TypeMetaData::Copy* _PickCopy() requires (!std::is_copy_assignable_v<T>) {
   static_assert(
       !c10::guts::is_fundamental<T>::value && !std::is_pointer_v<T>,
       "this should have picked the other SFINAE case");
@@ -448,16 +443,12 @@ class C10_API TypeMeta final {
     // variable template. '-Wpragmas' and '-Wunknown-warning-option' has to be
     // disabled for compilers that don't know '-Wundefined-var-template' and
     // would error at our attempt to disable it.
-#ifndef _MSC_VER
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpragmas"
 #pragma GCC diagnostic ignored "-Wunknown-warning-option"
 #pragma GCC diagnostic ignored "-Wundefined-var-template"
-#endif
     return TypeMeta(_typeMetaData<T>());
-#ifndef _MSC_VER
 #pragma GCC diagnostic pop
-#endif
   }
 
   /**
@@ -530,7 +521,7 @@ class C10_API TypeMeta final {
     const uint16_t index = nextTypeIndex++;
     TORCH_CHECK(
         index <= MaxTypeIndex,
-        "Maximum number of CAFFE_KNOWN_TYPE declarations has been exceeded. ",
+        "Maximum number of known-type declarations has been exceeded. ",
         "Please report this issue.");
     typeMetaDatas()[index] = detail::TypeMetaData{
         sizeof(T),
@@ -597,15 +588,10 @@ inline std::ostream& operator<<(
  * Register unique id for a type so it can be used in TypeMeta context, e.g. be
  * used as a type for Blob or for Tensor elements.
  *
- * CAFFE_KNOWN_TYPE is deprecated; prefer CAFFE_DECLARE_KNOWN_TYPE and
- * CAFFE_DEFINE_KNOWN_TYPE.
- *
- * CAFFE_KNOWN_TYPE does explicit instantiation of TypeIdentifier::Get<T>
- * template function and thus needs to be put in a single translation unit (.cpp
- * file) for a given type T. Other translation units that use type T as a type
- * of the caffe2::Blob or element type of caffe2::Tensor need to depend on the
- * translation unit that contains CAFFE_KNOWN_TYPE declaration via regular
- * linkage dependencies.
+ * Use CAFFE_DECLARE_KNOWN_TYPE in a header and CAFFE_DEFINE_KNOWN_TYPE in a
+ * single translation unit; other translation units that use type T as a
+ * caffe2::Blob type or Tensor element type depend on that one through regular
+ * linkage.
  *
  * NOTE: the macro needs to be invoked in ::caffe2 namespace
  */
@@ -615,21 +601,11 @@ inline std::ostream& operator<<(
 //   http://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/p0537r0.html
 //   https://gcc.gnu.org/bugzilla/show_bug.cgi?id=51930
 // and as a result, we define these two macros slightly differently.
-#if defined(_MSC_VER) || defined(__clang__)
+#if defined(__clang__)
 #define EXPORT_IF_NOT_GCC C10_EXPORT
 #else
 #define EXPORT_IF_NOT_GCC
 #endif
-
-// CAFFE_KNOWN_TYPE is deprecated! Use CAFFE_DECLARE_KNOWN_TYPE and
-// CAFFE_DEFINE_KNOWN_TYPE instead.
-#define CAFFE_KNOWN_TYPE(T)                                          \
-  template uint16_t TypeMeta::addTypeMetaData<T>();                  \
-  template <>                                                        \
-  EXPORT_IF_NOT_GCC uint16_t TypeMeta::_typeMetaData<T>() noexcept { \
-    static const uint16_t index = addTypeMetaData<T>();              \
-    return index;                                                    \
-  }
 
 #define CAFFE_DEFINE_KNOWN_TYPE(T, ident)                   \
   template uint16_t TypeMeta::addTypeMetaData<T>();         \
@@ -638,8 +614,8 @@ inline std::ostream& operator<<(
       TypeMeta::addTypeMetaData<T>();                       \
   } // namespace detail
 
-// Unlike CAFFE_KNOWN_TYPE, CAFFE_DECLARE_KNOWN_TYPE avoids a function
-// call to access _typeMetaData in the common case.
+// CAFFE_DECLARE_KNOWN_TYPE avoids a function call to access _typeMetaData in
+// the common case.
 #define CAFFE_DECLARE_KNOWN_TYPE(T, ident)                 \
   extern template uint16_t TypeMeta::addTypeMetaData<T>(); \
   namespace detail {                                       \

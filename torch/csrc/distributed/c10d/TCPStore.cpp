@@ -205,16 +205,10 @@ void TCPClient::setTimeout(std::chrono::milliseconds value) {
     return;
   }
 
-#ifdef _WIN32
-  struct timeval timeoutTV = {
-      static_cast<long>(value.count() / 1000),
-      static_cast<long>((value.count() % 1000) * 1000)};
-#else
   struct timeval timeoutTV = {
       .tv_sec = value.count() / 1000,
       .tv_usec = static_cast<suseconds_t>((value.count() % 1000) * 1000),
   };
-#endif
   SYSCHECK_ERR_RETURN_NEG1(::setsockopt(
       socket_.handle(),
       SOL_SOCKET,
@@ -223,6 +217,8 @@ void TCPClient::setTimeout(std::chrono::milliseconds value) {
       sizeof(timeoutTV)));
 }
 
+// Private to this file; TCPServer and TCPClient are named from the header.
+namespace {
 class SendBuffer {
   // ethernet mtu 1500 - 40 (ip v6 header) - 20 (tcp header)
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
@@ -246,13 +242,13 @@ class SendBuffer {
 
   void appendString(const std::string& str) {
     appendValue<uint64_t>(str.size());
-    buffer.insert(buffer.end(), str.begin(), str.end());
+    buffer.append_range(str);
     maybeFlush();
   }
 
   void appendBytes(const std::vector<uint8_t>& vec) {
     appendValue<uint64_t>(vec.size());
-    buffer.insert(buffer.end(), vec.begin(), vec.end());
+    buffer.append_range(vec);
     maybeFlush();
   }
 
@@ -270,6 +266,7 @@ class SendBuffer {
     }
   }
 };
+} // namespace
 
 } // namespace detail
 

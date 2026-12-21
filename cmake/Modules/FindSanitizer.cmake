@@ -8,7 +8,7 @@
 #  Sanitizer::memory
 include_guard(GLOBAL)
 
-option(UBSAN_FLAGS "additional UBSAN flags" OFF)
+set(UBSAN_FLAGS "" CACHE STRING "Additional UBSan compiler and linker flags")
 
 get_property(languages GLOBAL PROPERTY ENABLED_LANGUAGES)
 
@@ -31,14 +31,6 @@ foreach(sanitizer_name IN ITEMS address thread undefined leak memory)
   set(CMAKE_REQUIRED_FLAGS
       "-fsanitize=${sanitizer_name};-fno-omit-frame-pointer")
   set(CMAKE_REQUIRED_LINK_OPTIONS "")
-  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" OR CMAKE_C_COMPILER_ID STREQUAL
-                                              "MSVC")
-    if(sanitizer_name STREQUAL "address")
-      set(CMAKE_REQUIRED_FLAGS "/fsanitize=${sanitizer_name}")
-    else()
-      continue()
-    endif()
-  endif()
   set(_asan_rpath_flag "")
   if(sanitizer_name STREQUAL "address")
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_C_COMPILER_ID STREQUAL
@@ -64,7 +56,7 @@ foreach(sanitizer_name IN ITEMS address thread undefined leak memory)
   endif()
   if(sanitizer_name STREQUAL "undefined")
     # clang-21 removed vptr from the -fsanitize=undefined group; request it
-    # explicitly so USE_ASAN keeps UBSAN vtable checks. Redundant no-op on gcc
+    # explicitly so USE_UBSAN keeps UBSan vtable checks. Redundant no-op on gcc
     # and older clang where undefined already implies vptr; needs RTTI.
     list(APPEND CMAKE_REQUIRED_FLAGS "-fsanitize=vptr")
   endif()
@@ -103,22 +95,12 @@ foreach(sanitizer_name IN ITEMS address thread undefined leak memory)
         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:$__CXX_${sanitizer_name}_res>>:${CMAKE_REQUIRED_FLAGS}>
         $<$<AND:$<COMPILE_LANGUAGE:C>,$<BOOL:$__C_${sanitizer_name}_res>>:${CMAKE_REQUIRED_FLAGS}>
     )
-    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND NOT CMAKE_C_COMPILER_ID
-                                                     STREQUAL "MSVC")
-      target_link_options(
-        Sanitizer::${sanitizer_name}
-        INTERFACE
-        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:$__CXX_${sanitizer_name}_res>>:${CMAKE_REQUIRED_FLAGS}>
-        $<$<AND:$<COMPILE_LANGUAGE:C>,$<BOOL:$__C_${sanitizer_name}_res>>:${CMAKE_REQUIRED_FLAGS}>
-      )
-    else()
-      target_link_options(
-        Sanitizer::${sanitizer_name}
-        INTERFACE
-        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:$__CXX_${sanitizer_name}_res>>:/INCREMENTAL:NO>
-        $<$<AND:$<COMPILE_LANGUAGE:C>,$<BOOL:$__C_${sanitizer_name}_res>>:/INCREMENTAL:NO>
-      )
-    endif()
+    target_link_options(
+      Sanitizer::${sanitizer_name}
+      INTERFACE
+      $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:$__CXX_${sanitizer_name}_res>>:${CMAKE_REQUIRED_FLAGS}>
+      $<$<AND:$<COMPILE_LANGUAGE:C>,$<BOOL:$__C_${sanitizer_name}_res>>:${CMAKE_REQUIRED_FLAGS}>
+    )
 
     if(sanitizer_name STREQUAL "address")
       # Include HIP language so HIP-side TUs update libstdc++ container
@@ -167,6 +149,14 @@ foreach(sanitizer_name IN ITEMS address thread undefined leak memory)
         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:$__CXX_${sanitizer_name}_res>,$<CXX_COMPILER_ID:GNU>>:-lubsan>
         $<$<AND:$<COMPILE_LANGUAGE:C>,$<BOOL:$__C_${sanitizer_name}_res>,$<C_COMPILER_ID:GNU>>:-lubsan>
       )
+      add_library(Sanitizer::undefined_runtime INTERFACE IMPORTED GLOBAL)
+      get_target_property(
+        _undefined_link_options
+        Sanitizer::${sanitizer_name}
+        INTERFACE_LINK_OPTIONS)
+      set_property(
+        TARGET Sanitizer::undefined_runtime
+        PROPERTY INTERFACE_LINK_OPTIONS "${_undefined_link_options}")
     endif()
   endif()
 endforeach()

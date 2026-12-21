@@ -12,7 +12,6 @@
 #include <hip/hip_runtime_api.h>
 #endif
 
-#include <ATen/ATen.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/util/irange.h>
 #include <torch/csrc/distributed/c10d/cuda/utils.hpp>
@@ -226,7 +225,8 @@ void IpcChannel::send_fd(int dst_pid, int fd) {
       .msg_iov = &io,
       .msg_iovlen = 1,
       .msg_control = cbuf,
-      .msg_controllen = sizeof(cbuf)};
+      .msg_controllen = sizeof(cbuf),
+      .msg_flags = 0};
 
   // This points to the first control message header
   // With SCM_RIGHTS we let the kernel know that we are passing file
@@ -274,7 +274,8 @@ int IpcChannel::recv_fd() {
       .msg_iov = &io,
       .msg_iovlen = 1,
       .msg_control = cbuf,
-      .msg_controllen = sizeof(cbuf)};
+      .msg_controllen = sizeof(cbuf),
+      .msg_flags = 0};
 
   // Receive message on socket_
   TORCH_CHECK(

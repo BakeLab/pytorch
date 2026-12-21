@@ -4,18 +4,13 @@
 #include <c10/core/InferenceMode.h>
 #include <c10/core/Stream.h>
 #include <c10/util/Exception.h>
-#include <torch/csrc/inductor/aoti_runtime/utils.h>
 #include <torch/csrc/inductor/aoti_torch/c/shim.h>
 #include <torch/csrc/inductor/aoti_torch/utils.h>
 #include <torch/csrc/stable/library.h>
 #include <torch/library.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/empty_strided.h>
 #include <ATen/ops/from_blob.h>
-#endif // AT_PER_OPERATOR_HEADERS
 #include <ATen/Parallel.h>
 #include <c10/util/irange.h>
 #include <c10/util/python_stub.h>
@@ -536,7 +531,7 @@ class SchemaAdapterRegistry {
       const std::string& op_name,
       uint64_t
           applies_to_versions_below, // versions below this need the adapter
-      SchemaAdapterFn adapter) {
+      const SchemaAdapterFn& adapter) {
     adapters_[op_name].emplace_back(applies_to_versions_below, adapter);
     // Sort by version ascending - this allows us to find the first (most
     // specific) match
@@ -574,7 +569,7 @@ class SchemaAdapterRegistry {
   AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
     auto& registry = SchemaAdapterRegistry::instance();
     registry.register_adapter(
-        std::string(op_name), applies_to_versions_below, std::move(adapter_fn));
+        std::string(op_name), applies_to_versions_below, adapter_fn);
   });
 }
 
@@ -1309,7 +1304,6 @@ TORCH_TAG_IMPL(needs_exact_strides, needs_exact_strides)
 TORCH_TAG_IMPL(needs_fixed_stride_order, needs_fixed_stride_order)
 TORCH_TAG_IMPL(nondeterministic_bitwise, nondeterministic_bitwise)
 TORCH_TAG_IMPL(nondeterministic_seeded, nondeterministic_seeded)
-TORCH_TAG_IMPL(out_variant, out_variant)
 TORCH_TAG_IMPL(pointwise, pointwise)
 TORCH_TAG_IMPL(pt2_compliant_tag, pt2_compliant_tag)
 TORCH_TAG_IMPL(reduction, reduction)

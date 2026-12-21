@@ -14,7 +14,27 @@
 #include <ATen/cuda/cub_definitions.cuh>
 #include <ATen/cuda/CUDAContextLight.h>
 
+#ifdef USE_ROCM
+#include <hipcub/block/block_exchange.hpp>
+#include <hipcub/block/block_load.hpp>
+#include <hipcub/block/block_radix_sort.hpp>
+#include <hipcub/block/block_reduce.hpp>
+#include <hipcub/block/block_scan.hpp>
+#include <hipcub/block/block_store.hpp>
+#include <hipcub/device/device_radix_sort.hpp>
+#include <hipcub/device/device_reduce.hpp>
+#include <hipcub/device/device_run_length_encode.hpp>
+#include <hipcub/device/device_scan.hpp>
+#include <hipcub/device/device_segmented_radix_sort.hpp>
+#include <hipcub/device/device_segmented_reduce.hpp>
+#include <hipcub/device/device_select.hpp>
+#include <hipcub/warp/warp_load.hpp>
+#include <hipcub/warp/warp_merge_sort.hpp>
+#include <hipcub/warp/warp_store.hpp>
+#include <rocprim/functional.hpp>
+#else
 #include <cub/cub.cuh>
+#endif
 
 #include <ATen/cuda/Exceptions.h>
 #include <c10/cuda/CUDACachingAllocator.h>
@@ -32,9 +52,11 @@
 #ifdef USE_ROCM
 #define NO_ROCM(x)
 #define ROCM_HIPCUB(x) ::hipcub
+#define ATEN_CUB_MAXIMUM() ::rocprim::maximum<>()
 #else
 #define NO_ROCM(x) x
 #define ROCM_HIPCUB(x) x
+#define ATEN_CUB_MAXIMUM() ::cuda::maximum<>()
 #endif
 
 #if CUB_V3_4_PLUS()
@@ -44,7 +66,6 @@
 #define ATEN_CUB_TRANSFORM_ITERATOR(ValueType, ...) ::cuda::transform_iterator<__VA_ARGS__>
 #define ATEN_CUB_COUNTING_ITERATOR(...) ::cuda::counting_iterator<__VA_ARGS__>
 #define ATEN_CUB_CONSTANT_ITERATOR(...) ::cuda::constant_iterator<__VA_ARGS__>
-#define ATEN_CUB_MAXIMUM() ::cuda::maximum<>()
 template<class T>
 using cccl_constant_iterator = ::cuda::constant_iterator<T>;
 template<class T>
@@ -52,7 +73,7 @@ using cccl_counting_iterator = ::cuda::counting_iterator<T>;
 using cccl_discard_iterator  = ::cuda::discard_iterator;
 template<class Iter>
 auto cccl_make_reverse_iterator(Iter it) { return ::cuda::std::make_reverse_iterator(it); }
-#elif CUB_V3_PLUS()
+#else
 #include <thrust/iterator/transform_iterator.h>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/constant_iterator.h>
@@ -61,7 +82,6 @@ auto cccl_make_reverse_iterator(Iter it) { return ::cuda::std::make_reverse_iter
 #define ATEN_CUB_TRANSFORM_ITERATOR(ValueType, ...) ::thrust::transform_iterator<__VA_ARGS__>
 #define ATEN_CUB_COUNTING_ITERATOR(...) ::thrust::counting_iterator<__VA_ARGS__>
 #define ATEN_CUB_CONSTANT_ITERATOR(...) ::thrust::constant_iterator<__VA_ARGS__>
-#define ATEN_CUB_MAXIMUM() ::cuda::maximum<>()
 template<class T>
 using cccl_constant_iterator = ::thrust::constant_iterator<T>;
 template<class T>
@@ -69,51 +89,6 @@ using cccl_counting_iterator = ::thrust::counting_iterator<T>;
 using cccl_discard_iterator  = ::thrust::discard_iterator<>;
 template<class Iter>
 auto cccl_make_reverse_iterator(Iter it) { return ::thrust::make_reverse_iterator(it); }
-#else
-#include <thrust/iterator/transform_iterator.h>
-#include <thrust/iterator/counting_iterator.h>
-#include <thrust/iterator/constant_iterator.h>
-#include <thrust/iterator/discard_iterator.h>
-#include <thrust/iterator/reverse_iterator.h>
-#define ATEN_CUB_TRANSFORM_ITERATOR(...) NO_ROCM(at_cuda_detail)ROCM_HIPCUB(::cub)::TransformInputIterator<__VA_ARGS__>
-#define ATEN_CUB_COUNTING_ITERATOR(...) NO_ROCM(at_cuda_detail)ROCM_HIPCUB(::cub)::CountingInputIterator<__VA_ARGS__>
-#define ATEN_CUB_CONSTANT_ITERATOR(...) NO_ROCM(at_cuda_detail)ROCM_HIPCUB(::cub)::ConstantInputIterator<__VA_ARGS__>
-#define ATEN_CUB_MAXIMUM() NO_ROCM(at_cuda_detail)ROCM_HIPCUB(::cub)::Max()
-template<class T>
-using cccl_constant_iterator = ::thrust::constant_iterator<T>;
-template<class T>
-using cccl_counting_iterator = ::thrust::counting_iterator<T>;
-using cccl_discard_iterator  = ::thrust::discard_iterator<>;
-template<class Iter>
-auto cccl_make_reverse_iterator(Iter it) { return ::thrust::make_reverse_iterator(it); }
-#endif
-
-// Pre ROCm 8.0 we require backporting of FpLimits specialization
-// for 'c10::BFloat16'. However, ROCm 8.0 lifts the compatible
-// CUB version to 3.x which uses libhipcxx and derives numerical
-// limits from there.
-#if defined(USE_ROCM) && CUB_VERSION < 300000
-
-// backport https://github.com/NVIDIA/cub/pull/306 for c10::BFloat16
-
-template <>
-struct ROCM_HIPCUB(cub)::FpLimits<c10::BFloat16>
-{
-    static __host__ __device__ __forceinline__ c10::BFloat16 Max() {
-        unsigned short max_word = 0x7F7F;
-        return reinterpret_cast<c10::BFloat16&>(max_word);
-    }
-
-    static __host__ __device__ __forceinline__ c10::BFloat16 Lowest() {
-        unsigned short lowest_word = 0xFF7F;
-        return reinterpret_cast<c10::BFloat16&>(lowest_word);
-    }
-};
-
-template <>
-struct ROCM_HIPCUB(cub)::NumericTraits<c10::BFloat16>:
-       ROCM_HIPCUB(cub)::BaseTraits<ROCM_HIPCUB(cub)::FLOATING_POINT, true, false, unsigned short, c10::BFloat16> {};
-
 #endif
 
 #if !defined(USE_ROCM)
@@ -142,7 +117,7 @@ struct cuda_type<c10::BFloat16> {
   using type = __nv_bfloat16;
 };
 
-#elif defined(USE_ROCM)
+#else
 
 template<>
 struct cuda_type<c10::BFloat16> {
@@ -197,14 +172,21 @@ inline void unique_by_key(
   ValuesOutputIteratorT values_out,
   NumSelectedIteratorT num_selected, int64_t num_input_items)
 {
-  // TODO: use thrust::discard_iterator to handle null keys_out when https://github.com/NVIDIA/cub/issues/406 is fixed.
+#if CUB_V3_4_PLUS()
+  CUB_WRAPPER(NO_ROCM(at_cuda_detail)::cub::DeviceSelect::UniqueByKey,
+    keys_in, values_in, cccl_discard_iterator(), values_out, num_selected,
+    num_input_items, c10::cuda::getCurrentCUDAStream());
+#else
+  // TODO: use thrust::discard_iterator to handle null keys_out when
+  // https://github.com/NVIDIA/cub/issues/406 is fixed.
   using KeyT = typename std::iterator_traits<KeysInputIteratorT>::value_type;
   auto allocator = c10::cuda::CUDACachingAllocator::get();
-  c10::DataPtr keys_out_owner;
-  keys_out_owner = allocator->allocate(num_input_items * sizeof(KeyT));
-  auto keys_out_ = static_cast<KeyT *>(keys_out_owner.get());
+  auto keys_out_owner = allocator->allocate(num_input_items * sizeof(KeyT));
+  auto keys_out_ = static_cast<KeyT*>(keys_out_owner.get());
   CUB_WRAPPER(NO_ROCM(at_cuda_detail)::cub::DeviceSelect::UniqueByKey,
-    keys_in, values_in, keys_out_, values_out, num_selected, num_input_items, c10::cuda::getCurrentCUDAStream());
+    keys_in, values_in, keys_out_, values_out, num_selected, num_input_items,
+    c10::cuda::getCurrentCUDAStream());
+#endif
 }
 
 namespace impl {

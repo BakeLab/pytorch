@@ -1,5 +1,6 @@
 #include <c10/util/Exception.h>
 #include <c10/util/error.h>
+#include <numeric>
 #include <torch/csrc/distributed/c10d/ProcessGroupGloo.hpp>
 
 #ifdef USE_C10D_GLOO
@@ -13,15 +14,9 @@
 #include <chrono>
 #include <exception>
 
-#ifdef _WIN32
-#include <gloo/common/win.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <netdb.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 
 #include <utility>
 
@@ -33,6 +28,8 @@
 #include <c10/util/thread_name.h>
 #include <gloo/rendezvous/context.h>
 #include <gloo/rendezvous/prefix_store.h>
+
+#include <ranges>
 
 namespace c10d {
 
@@ -498,19 +495,12 @@ ProcessGroupGloo::Options::Options(std::chrono::milliseconds timeout)
 
 namespace {
 
-void socketInitialize() {
-#ifdef _WIN32
-  ::gloo::init_winsock();
-#endif
-}
-
 // Gloo assumes that this machine's hostname can always be resolved
 // to an address. If it doesn't it throws a runtime error saying
 // that it can't be resolved. Instead of catching it, we choose
 // to proactively check if an address can be resolved, so we can
 // gracefully fall back to an alternative if it doesn't.
 bool doesHostnameResolveToUsableAddress(const std::string& hostname) {
-  socketInitialize();
   struct addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -526,11 +516,7 @@ bool doesHostnameResolveToUsableAddress(const std::string& hostname) {
       continue;
     }
     rv = bind(fd, rp->ai_addr, rp->ai_addrlen);
-#ifdef _WIN32
-    closesocket(fd);
-#else
     close(fd);
-#endif
     if (rv == -1) {
       continue;
     }
@@ -558,13 +544,12 @@ std::shared_ptr<::gloo::transport::Device> ProcessGroupGloo::
   return ::c10d::GlooDeviceFactory::makeDeviceForHostname(hostname, lazyInit);
 }
 
-#if defined(__linux__) || defined(_WIN32)
+#ifdef __linux__
 std::shared_ptr<::gloo::transport::Device> ProcessGroupGloo::
     createDefaultDevice(bool lazyInit) {
   // Use the hostname to resolve the network address to
   // use. Note: if the hostname does not resolve to an address (e.g.
   // because of misconfigured /etc/hosts file), this will not work.
-  socketInitialize();
   std::array<char, HOST_NAME_MAX> hostname{};
   auto rv = gethostname(hostname.data(), HOST_NAME_MAX);
   if (rv != 0) {
@@ -666,8 +651,8 @@ ProcessGroupGloo::ProcessGroupGloo(
   workInProgress_.resize(options_->threads);
 
   threads_.resize(options_->threads);
-  for (const auto i : c10::irange(threads_.size())) {
-    threads_[i] = std::thread(&ProcessGroupGloo::runLoop, this, i);
+  for (auto&& [i, threads_elem] : std::views::enumerate(threads_)) {
+    threads_elem = std::thread(&ProcessGroupGloo::runLoop, this, i);
   }
   this->setGroupUid(options_->group_name);
   init();
@@ -721,7 +706,7 @@ void ProcessGroupGloo::connectContexts(
   // option is needed if you have a fast NIC that cannot be saturated
   // by a single I/O thread.
   contexts.reserve(options_->devices.size());
-  for (const auto i : c10::irange(options_->devices.size())) {
+  for (auto&& [i, device] : std::views::enumerate(options_->devices)) {
     auto context = std::make_shared<::gloo::rendezvous::Context>(rank, size);
 
 #ifdef GLOO_SHARED_STORE
@@ -741,7 +726,7 @@ void ProcessGroupGloo::connectContexts(
 
     context->setTimeout(options_->timeout);
     try {
-      context->connectFullMesh(connectStore, options_->devices[i]);
+      context->connectFullMesh(connectStore, device);
     } catch (const std::runtime_error& e) {
       auto err = e.what();
       // TORCH_CHECK to print the cpp stacktrace.
@@ -805,7 +790,7 @@ const std::vector<uint64_t>& ProcessGroupGloo::groupRanks() const {
   if (options_->global_ranks_in_group.empty()) {
     if (defaultRanks_.size() != static_cast<size_t>(size_)) {
       defaultRanks_.resize(size_);
-      std::iota(defaultRanks_.begin(), defaultRanks_.end(), 0);
+      std::ranges::iota(defaultRanks_, 0);
     }
     return defaultRanks_;
   }
@@ -831,11 +816,9 @@ c10::intrusive_ptr<Backend> ProcessGroupGloo::split(
   }
 
   // TODO: we need to get rid of globalRanksInGroup eventually.
-  std::vector<uint64_t> globalRanksInGroup;
-  globalRanksInGroup.reserve(ranks.size());
-  for (auto rank : ranks) {
-    globalRanksInGroup.emplace_back(groupRanks()[rank]);
-  }
+  auto globalRanksInGroup = ranks
+      | std::views::transform([this](auto rank) { return groupRanks()[rank]; })
+      | std::ranges::to<std::vector<uint64_t>>();
   glooOpts->global_ranks_in_group = std::move(globalRanksInGroup);
   auto pg = c10::make_intrusive<ProcessGroupGloo>(
       store->clone(), groupRank, ranks.size(), glooOpts);
@@ -924,11 +907,11 @@ class AsyncBroadcastWork : public ProcessGroupGloo::AsyncWork {
     broadcast(inputs[rootTensor]);
 
     // Copy to non-root tensors
-    for (const auto i : c10::irange(inputs.size())) {
-      if (i == static_cast<size_t>(rootTensor)) {
+    for (auto&& [i, input] : std::views::enumerate(inputs)) {
+      if (i == rootTensor) {
         continue;
       }
-      inputs[i].copy_(inputs[rootTensor]);
+      input.copy_(inputs[rootTensor]);
     }
   }
 };
@@ -1456,8 +1439,8 @@ class AsyncAllgatherWork : public ProcessGroupGloo::AsyncWork {
 
     // Unflatten into output tensors.
     for (auto& outputgroup : outputs) {
-      for (const auto j : c10::irange(outputgroup.size())) {
-        outputgroup[j].copy_(flatOutputTensor[static_cast<int64_t>(j)]);
+      for (auto&& [j, outputgroup_elem] : std::views::enumerate(outputgroup)) {
+        outputgroup_elem.copy_(flatOutputTensor[static_cast<int64_t>(j)]);
       }
     }
   }
@@ -1676,9 +1659,9 @@ c10::intrusive_ptr<Work> ProcessGroupGloo::allgather(
         "requires input/output tensor lists to have the same length");
   }
 
-  for (const auto i : c10::irange(outputs.size())) {
+  for (auto&& [i, outputs_elem] : std::views::enumerate(outputs)) {
     const auto expected = inputs.size() * getSize();
-    const auto actual = outputs[i].size();
+    const auto actual = outputs_elem.size();
     if (actual != expected) {
       invalidArgument(
           "invalid output tensor list at index " + std::to_string(i) +
@@ -2573,8 +2556,8 @@ class AsyncAlltoallListWork : public ProcessGroupGloo::AsyncWork {
     gloo::alltoall(opts);
 
     // Unflatten output into individual tensors
-    for (const auto i : c10::irange(outputTensors.size())) {
-      outputTensors[i].copy_(flatOutputTensor[static_cast<int64_t>(i)]);
+    for (auto&& [i, outputTensor] : std::views::enumerate(outputTensors)) {
+      outputTensor.copy_(flatOutputTensor[static_cast<int64_t>(i)]);
     }
   }
 

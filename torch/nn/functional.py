@@ -458,8 +458,8 @@ Args:
 def fractional_max_pool2d_with_indices(
     input: Tensor,
     kernel_size: BroadcastingList2[int],
-    output_size: Optional[BroadcastingList2[int]] = None,  # noqa: UP045
-    output_ratio: Optional[BroadcastingList2[float]] = None,  # noqa: UP045
+    output_size: Optional[BroadcastingList2[int]] = None,
+    output_ratio: Optional[BroadcastingList2[float]] = None,
     return_indices: bool = False,
     _random_samples: Tensor | None = None,
 ) -> tuple[Tensor, Tensor]:
@@ -536,8 +536,8 @@ def fractional_max_pool2d_with_indices(
 def _fractional_max_pool2d(
     input: Tensor,
     kernel_size: BroadcastingList2[int],
-    output_size: Optional[BroadcastingList2[int]] = None,  # noqa: UP045
-    output_ratio: Optional[BroadcastingList2[float]] = None,  # noqa: UP045
+    output_size: Optional[BroadcastingList2[int]] = None,
+    output_ratio: Optional[BroadcastingList2[float]] = None,
     return_indices: bool = False,
     _random_samples: Tensor | None = None,
 ) -> Tensor:
@@ -571,8 +571,8 @@ fractional_max_pool2d = boolean_dispatch(
 def fractional_max_pool3d_with_indices(
     input: Tensor,
     kernel_size: BroadcastingList3[int],
-    output_size: Optional[BroadcastingList3[int]] = None,  # noqa: UP045
-    output_ratio: Optional[BroadcastingList3[float]] = None,  # noqa: UP045
+    output_size: Optional[BroadcastingList3[int]] = None,
+    output_ratio: Optional[BroadcastingList3[float]] = None,
     return_indices: bool = False,
     _random_samples: Tensor | None = None,
 ) -> tuple[Tensor, Tensor]:
@@ -653,8 +653,8 @@ def fractional_max_pool3d_with_indices(
 def _fractional_max_pool3d(
     input: Tensor,
     kernel_size: BroadcastingList3[int],
-    output_size: Optional[BroadcastingList3[int]] = None,  # noqa: UP045
-    output_ratio: Optional[BroadcastingList3[float]] = None,  # noqa: UP045
+    output_size: Optional[BroadcastingList3[int]] = None,
+    output_ratio: Optional[BroadcastingList3[float]] = None,
     return_indices: bool = False,
     _random_samples: Tensor | None = None,
 ) -> Tensor:
@@ -688,7 +688,7 @@ fractional_max_pool3d = boolean_dispatch(
 def max_pool1d_with_indices(
     input: Tensor,
     kernel_size: BroadcastingList1[int],
-    stride: Optional[BroadcastingList1[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList1[int]] = None,
     padding: BroadcastingList1[int] = 0,
     dilation: BroadcastingList1[int] = 1,
     ceil_mode: bool = False,
@@ -732,7 +732,7 @@ def max_pool1d_with_indices(
             return_indices=return_indices,
         )
     if stride is None:
-        stride = torch.jit.annotate(list[int], [])
+        stride = []
     return torch.max_pool1d_with_indices(
         input, kernel_size, stride, padding, dilation, ceil_mode
     )
@@ -741,7 +741,7 @@ def max_pool1d_with_indices(
 def _max_pool1d(
     input: Tensor,
     kernel_size: BroadcastingList1[int],
-    stride: Optional[BroadcastingList1[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList1[int]] = None,
     padding: BroadcastingList1[int] = 0,
     dilation: BroadcastingList1[int] = 1,
     ceil_mode: bool = False,
@@ -760,7 +760,7 @@ def _max_pool1d(
             return_indices=return_indices,
         )
     if stride is None:
-        stride = torch.jit.annotate(list[int], [])
+        stride = []
     return torch.max_pool1d(input, kernel_size, stride, padding, dilation, ceil_mode)
 
 
@@ -778,7 +778,7 @@ max_pool1d = boolean_dispatch(
 def max_pool2d_with_indices(
     input: Tensor,
     kernel_size: BroadcastingList2[int],
-    stride: Optional[BroadcastingList2[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList2[int]] = None,
     padding: BroadcastingList2[int] = 0,
     dilation: BroadcastingList2[int] = 1,
     ceil_mode: bool = False,
@@ -822,7 +822,7 @@ def max_pool2d_with_indices(
             return_indices=return_indices,
         )
     if stride is None:
-        stride = torch.jit.annotate(list[int], [])
+        stride = []
     return torch._C._nn.max_pool2d_with_indices(
         input, kernel_size, stride, padding, dilation, ceil_mode
     )
@@ -831,7 +831,7 @@ def max_pool2d_with_indices(
 def _max_pool2d(
     input: Tensor,
     kernel_size: BroadcastingList2[int],
-    stride: Optional[BroadcastingList2[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList2[int]] = None,
     padding: BroadcastingList2[int] = 0,
     dilation: BroadcastingList2[int] = 1,
     ceil_mode: bool = False,
@@ -850,7 +850,7 @@ def _max_pool2d(
             return_indices=return_indices,
         )
     if stride is None:
-        stride = torch.jit.annotate(list[int], [])
+        stride = []
     return torch.max_pool2d(input, kernel_size, stride, padding, dilation, ceil_mode)
 
 
@@ -868,7 +868,7 @@ max_pool2d = boolean_dispatch(
 def max_pool3d_with_indices(
     input: Tensor,
     kernel_size: BroadcastingList3[int],
-    stride: Optional[BroadcastingList3[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList3[int]] = None,
     padding: BroadcastingList3[int] = 0,
     dilation: BroadcastingList3[int] = 1,
     ceil_mode: bool = False,
@@ -912,14 +912,13 @@ def max_pool3d_with_indices(
             return_indices=return_indices,
         )
     if stride is None:
-        stride = torch.jit.annotate(list[int], [])
-    if not torch.jit.is_scripting():
-        if input.is_cuda and torch.are_deterministic_algorithms_enabled():
-            return importlib.import_module(
-                "torch._decomp.decompositions"
-            ).max_pool3d_with_indices(
-                input, kernel_size, stride, padding, dilation, ceil_mode
-            )
+        stride = []
+    if input.is_cuda and torch.are_deterministic_algorithms_enabled():
+        return importlib.import_module(
+            "torch._decomp.decompositions"
+        ).max_pool3d_with_indices(
+            input, kernel_size, stride, padding, dilation, ceil_mode
+        )
     return torch._C._nn.max_pool3d_with_indices(
         input, kernel_size, stride, padding, dilation, ceil_mode
     )
@@ -928,7 +927,7 @@ def max_pool3d_with_indices(
 def _max_pool3d(
     input: Tensor,
     kernel_size: BroadcastingList3[int],
-    stride: Optional[BroadcastingList3[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList3[int]] = None,
     padding: BroadcastingList3[int] = 0,
     dilation: BroadcastingList3[int] = 1,
     ceil_mode: bool = False,
@@ -947,7 +946,7 @@ def _max_pool3d(
             return_indices=return_indices,
         )
     if stride is None:
-        stride = torch.jit.annotate(list[int], [])
+        stride = []
     return torch.max_pool3d(input, kernel_size, stride, padding, dilation, ceil_mode)
 
 
@@ -981,7 +980,7 @@ def _unpool_output_size(
     output_size: list[int] | None,
 ) -> list[int]:
     input_size = input.size()
-    default_size = torch.jit.annotate(list[int], [])
+    default_size = []
     for d in range(len(kernel_size)):
         default_size.append(
             (input_size[-len(kernel_size) + d] - 1) * stride[d]
@@ -1007,16 +1006,8 @@ def _unpool_output_size(
                 )
 
         ret = output_size
-    if torch.jit.is_scripting():
-        for d in range(len(kernel_size)):
-            if ret[d] < 0:
-                raise ValueError(
-                    "max_unpooling: output_size must contain non-negative spatial "
-                    f"dimensions, but got output_size[{d}]={ret[d]}"
-                )
-    else:
-        for d in range(len(kernel_size)):
-            _check_unpool_output_size(ret, d)
+    for d in range(len(kernel_size)):
+        _check_unpool_output_size(ret, d)
     return ret
 
 
@@ -1024,9 +1015,9 @@ def max_unpool1d(
     input: Tensor,
     indices: Tensor,
     kernel_size: BroadcastingList1[int],
-    stride: Optional[BroadcastingList1[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList1[int]] = None,
     padding: BroadcastingList1[int] = 0,
-    output_size: Optional[BroadcastingList1[int]] = None,  # noqa: UP045
+    output_size: Optional[BroadcastingList1[int]] = None,
 ) -> Tensor:
     r"""Compute a partial inverse of :class:`MaxPool1d`.
 
@@ -1063,9 +1054,9 @@ def max_unpool2d(
     input: Tensor,
     indices: Tensor,
     kernel_size: BroadcastingList2[int],
-    stride: Optional[BroadcastingList2[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList2[int]] = None,
     padding: BroadcastingList2[int] = 0,
-    output_size: Optional[BroadcastingList2[int]] = None,  # noqa: UP045
+    output_size: Optional[BroadcastingList2[int]] = None,
 ) -> Tensor:
     r"""Compute a partial inverse of :class:`MaxPool2d`.
 
@@ -1096,9 +1087,9 @@ def max_unpool3d(
     input: Tensor,
     indices: Tensor,
     kernel_size: BroadcastingList3[int],
-    stride: Optional[BroadcastingList3[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList3[int]] = None,
     padding: BroadcastingList3[int] = 0,
-    output_size: Optional[BroadcastingList3[int]] = None,  # noqa: UP045
+    output_size: Optional[BroadcastingList3[int]] = None,
 ) -> Tensor:
     r"""Compute a partial inverse of :class:`MaxPool3d`.
 
@@ -1129,7 +1120,7 @@ def lp_pool3d(
     input: Tensor,
     norm_type: int | float,
     kernel_size: BroadcastingList3[int],
-    stride: Optional[BroadcastingList3[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList3[int]] = None,
     ceil_mode: bool = False,
 ) -> Tensor:
     r"""
@@ -1188,7 +1179,7 @@ def lp_pool2d(
     input: Tensor,
     norm_type: int | float,
     kernel_size: BroadcastingList2[int],
-    stride: Optional[BroadcastingList2[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList2[int]] = None,
     ceil_mode: bool = False,
 ) -> Tensor:
     r"""
@@ -1245,7 +1236,7 @@ def lp_pool1d(
     input: Tensor,
     norm_type: int | float,
     kernel_size: int,
-    stride: Optional[BroadcastingList1[int]] = None,  # noqa: UP045
+    stride: Optional[BroadcastingList1[int]] = None,
     ceil_mode: bool = False,
 ) -> Tensor:
     r"""Apply a 1D power-average pooling over an input signal composed of several input planes.
@@ -2801,7 +2792,7 @@ def embedding_bag(
             f"weight has to be a 2D Tensor, but got Tensor of dimension {weight.dim()}"
         )
 
-    if not torch.jit.is_scripting() and input.dim() == 2 and input.is_nested:
+    if input.dim() == 2 and input.is_nested:
         include_last_offset = True
         # pyrefly: ignore [missing-attribute]
         offsets = input.offsets()
@@ -2814,10 +2805,7 @@ def embedding_bag(
             per_sample_weights = per_sample_weights.values().reshape(-1)
     elif input.dim() == 2:
         if offsets is not None:
-            type_str = "<unknown>"
-            # TODO: Remove this once script supports type() calls
-            if not torch.jit.is_scripting():
-                type_str = str(type(offsets))
+            type_str = str(type(offsets))
             raise ValueError(
                 "if input is 2D, then offsets has to be None"
                 ", as input is treated is a mini-batch of"
@@ -3228,9 +3216,7 @@ def nll_loss(
     input: Tensor,
     target: Tensor,
     weight: Tensor | None = None,
-    size_average: bool | None = None,
     ignore_index: int = -100,
-    reduce: bool | None = None,
     reduction: str = "mean",
 ) -> Tensor:
     r"""Compute the negative log likelihood loss.
@@ -3246,17 +3232,13 @@ def nll_loss(
             K-dimensional loss.
         weight (Tensor, optional): A manual rescaling weight given to each
             class. If given, has to be a Tensor of size `C`
-        size_average (bool, optional): Deprecated (see :attr:`reduction`).
         ignore_index (int, optional): Specifies a target value that is ignored
-            and does not contribute to the input gradient. When :attr:`size_average` is
-            ``True``, the loss is averaged over non-ignored targets. Default: -100
-        reduce (bool, optional): Deprecated (see :attr:`reduction`).
+            and does not contribute to the input gradient. The loss is averaged
+            over non-ignored targets. Default: -100
         reduction (str, optional): Specifies the reduction to apply to the output:
             ``'none'`` | ``'mean'`` | ``'sum'``. ``'none'``: no reduction will be applied,
             ``'mean'``: the sum of the output will be divided by the number of
-            elements in the output, ``'sum'``: the output will be summed. Note: :attr:`size_average`
-            and :attr:`reduce` are in the process of being deprecated, and in the meantime,
-            specifying either of those two args will override :attr:`reduction`. Default: ``'mean'``
+            elements in the output, ``'sum'``: the output will be summed. Default: ``'mean'``
 
     Example::
 
@@ -3274,13 +3256,9 @@ def nll_loss(
             input,
             target,
             weight=weight,
-            size_average=size_average,
             ignore_index=ignore_index,
-            reduce=reduce,
             reduction=reduction,
         )
-    if size_average is not None or reduce is not None:
-        reduction = _Reduction.legacy_get_string(size_average, reduce)
     return torch._C._nn.nll_loss_nd(
         input,
         target,
@@ -3296,9 +3274,7 @@ def poisson_nll_loss(
     target: Tensor,
     log_input: bool = True,
     full: bool = False,
-    size_average: bool | None = None,
     eps: float = 1e-8,
-    reduce: bool | None = None,
     reduction: str = "mean",
 ) -> Tensor:
     r"""Compute the Poisson negative log likelihood loss.
@@ -3314,16 +3290,12 @@ def poisson_nll_loss(
         full: Whether to compute full loss, i. e. to add the Stirling
             approximation term. Default: ``False``
             :math:`\text{target} * \log(\text{target}) - \text{target} + 0.5 * \log(2 * \pi * \text{target})`.
-        size_average (bool, optional): Deprecated (see :attr:`reduction`).
         eps (float, optional): Small value to avoid evaluation of :math:`\log(0)` when
             :attr:`log_input`\ =\ ``False``. Default: 1e-8
-        reduce (bool, optional): Deprecated (see :attr:`reduction`).
         reduction (str, optional): Specifies the reduction to apply to the output:
             ``'none'`` | ``'mean'`` | ``'sum'``. ``'none'``: no reduction will be applied,
             ``'mean'``: the sum of the output will be divided by the number of
-            elements in the output, ``'sum'``: the output will be summed. Note: :attr:`size_average`
-            and :attr:`reduce` are in the process of being deprecated, and in the meantime,
-            specifying either of those two args will override :attr:`reduction`. Default: ``'mean'``
+            elements in the output, ``'sum'``: the output will be summed. Default: ``'mean'``
 
     """
     if has_torch_function_variadic(input, target):
@@ -3334,13 +3306,9 @@ def poisson_nll_loss(
             target,
             log_input=log_input,
             full=full,
-            size_average=size_average,
             eps=eps,
-            reduce=reduce,
             reduction=reduction,
         )
-    if size_average is not None or reduce is not None:
-        reduction = _Reduction.legacy_get_string(size_average, reduce)
     if reduction != "none" and reduction != "mean" and reduction != "sum":
         ret = input
         raise ValueError(reduction + " is not a valid value for reduction")
@@ -3448,8 +3416,6 @@ def gaussian_nll_loss(
 def kl_div(
     input: Tensor,
     target: Tensor,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
     log_target: bool = False,
 ) -> Tensor:
@@ -3464,8 +3430,6 @@ def kl_div(
         input: Tensor of arbitrary shape in log-probabilities.
         target: Tensor of the same shape as input. See :attr:`log_target` for
             the target's interpretation.
-        size_average (bool, optional): Deprecated (see :attr:`reduction`).
-        reduce (bool, optional): Deprecated (see :attr:`reduction`).
         reduction (str, optional): Specifies the reduction to apply to the output:
             ``'none'`` | ``'batchmean'`` | ``'sum'`` | ``'mean'``.
             ``'none'``: no reduction will be applied
@@ -3478,10 +3442,6 @@ def kl_div(
             in the log space to avoid numerical issues caused by explicit ``log``.
             Default: ``False``
 
-    .. note::
-        :attr:`size_average` and :attr:`reduce` are in the process of being deprecated,
-        and in the meantime, specifying either of those two args will override :attr:`reduction`.
-
     .. warning::
         :attr:`reduction` = ``'mean'`` doesn't return the true kl divergence value, please use
         :attr:`reduction` = ``'batchmean'`` which aligns with KL math definition.
@@ -3492,27 +3452,22 @@ def kl_div(
             (input, target),
             input,
             target,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
             log_target=log_target,
         )
-    if size_average is not None or reduce is not None:
-        reduction_enum = _Reduction.legacy_get_enum(size_average, reduce)
-    else:
-        if reduction == "mean":
-            warnings.warn(
-                "reduction: 'mean' divides the total loss by both the batch size and the support size."
-                "'batchmean' divides only by the batch size, and aligns with the KL div math definition."
-                "'mean' will be changed to behave the same as 'batchmean' in the next major release.",
-                stacklevel=2,
-            )
+    if reduction == "mean":
+        warnings.warn(
+            "reduction: 'mean' divides the total loss by both the batch size and the support size."
+            "'batchmean' divides only by the batch size, and aligns with the KL div math definition."
+            "'mean' will be changed to behave the same as 'batchmean' in the next major release.",
+            stacklevel=2,
+        )
 
-        # special case for batchmean
-        if reduction == "batchmean":
-            reduction_enum = _Reduction.get_enum("sum")
-        else:
-            reduction_enum = _Reduction.get_enum(reduction)
+    # special case for batchmean
+    if reduction == "batchmean":
+        reduction_enum = _Reduction.get_enum("sum")
+    else:
+        reduction_enum = _Reduction.get_enum(reduction)
 
     reduced = torch.kl_div(input, target, reduction_enum, log_target=log_target)
 
@@ -3526,9 +3481,7 @@ def cross_entropy(
     input: Tensor,
     target: Tensor,
     weight: Tensor | None = None,
-    size_average: bool | None = None,
     ignore_index: int = -100,
-    reduce: bool | None = None,
     reduction: str = "mean",
     label_smoothing: float = 0.0,
 ) -> Tensor:
@@ -3543,19 +3496,15 @@ def cross_entropy(
             see Shape section below for supported shapes.
         weight (Tensor, optional): a manual rescaling weight given to each
             class. If given, has to be a Tensor of size `C`
-        size_average (bool, optional): Deprecated (see :attr:`reduction`).
         ignore_index (int, optional): Specifies a target value that is ignored
-            and does not contribute to the input gradient. When :attr:`size_average` is
-            ``True``, the loss is averaged over non-ignored targets. Note that
+            and does not contribute to the input gradient. The loss is averaged
+            over non-ignored targets. Note that
             :attr:`ignore_index` is only applicable when the target contains class indices.
             Default: -100
-        reduce (bool, optional): Deprecated (see :attr:`reduction`).
         reduction (str, optional): Specifies the reduction to apply to the output:
             ``'none'`` | ``'mean'`` | ``'sum'``. ``'none'``: no reduction will be applied,
             ``'mean'``: the sum of the output will be divided by the number of
-            elements in the output, ``'sum'``: the output will be summed. Note: :attr:`size_average`
-            and :attr:`reduce` are in the process of being deprecated, and in the meantime,
-            specifying either of those two args will override :attr:`reduction`. Default: ``'mean'``
+            elements in the output, ``'sum'``: the output will be summed. Default: ``'mean'``
         label_smoothing (float, optional): A float in [0.0, 1.0]. Specifies the amount
             of smoothing when computing the loss, where 0.0 means no smoothing. The targets
             become a mixture of the original ground truth and a uniform distribution as described in
@@ -3597,14 +3546,10 @@ def cross_entropy(
             input,
             target,
             weight=weight,
-            size_average=size_average,
             ignore_index=ignore_index,
-            reduce=reduce,
             reduction=reduction,
             label_smoothing=label_smoothing,
         )
-    if size_average is not None or reduce is not None:
-        reduction = _Reduction.legacy_get_string(size_average, reduce)
     return torch._C._nn.cross_entropy_loss(
         input,
         target,
@@ -3620,8 +3565,6 @@ def binary_cross_entropy(
     input: Tensor,
     target: Tensor,
     weight: Tensor | None = None,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
 ) -> Tensor:
     r"""Compute Binary Cross Entropy between the target and input probabilities.
@@ -3633,14 +3576,10 @@ def binary_cross_entropy(
         target: Tensor of the same shape as input with values between 0 and 1.
         weight (Tensor, optional): a manual rescaling weight
                 if provided it's repeated to match input tensor shape
-        size_average (bool, optional): Deprecated (see :attr:`reduction`).
-        reduce (bool, optional): Deprecated (see :attr:`reduction`).
         reduction (str, optional): Specifies the reduction to apply to the output:
             ``'none'`` | ``'mean'`` | ``'sum'``. ``'none'``: no reduction will be applied,
             ``'mean'``: the sum of the output will be divided by the number of
-            elements in the output, ``'sum'``: the output will be summed. Note: :attr:`size_average`
-            and :attr:`reduce` are in the process of being deprecated, and in the meantime,
-            specifying either of those two args will override :attr:`reduction`. Default: ``'mean'``
+            elements in the output, ``'sum'``: the output will be summed. Default: ``'mean'``
 
     Examples::
 
@@ -3656,14 +3595,9 @@ def binary_cross_entropy(
             input,
             target,
             weight=weight,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
         )
-    if size_average is not None or reduce is not None:
-        reduction_enum = _Reduction.legacy_get_enum(size_average, reduce)
-    else:
-        reduction_enum = _Reduction.get_enum(reduction)
+    reduction_enum = _Reduction.get_enum(reduction)
     if target.size() != input.size():
         raise ValueError(
             f"Using a target size ({target.size()}) that is different to the input size ({input.size()}) is deprecated. "
@@ -3682,8 +3616,6 @@ def binary_cross_entropy_with_logits(
     input: Tensor,
     target: Tensor,
     weight: Tensor | None = None,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
     pos_weight: Tensor | None = None,
 ) -> Tensor:
@@ -3697,14 +3629,10 @@ def binary_cross_entropy_with_logits(
         weight (Tensor, optional): a manual rescaling weight. If provided, the dimension
            of weight supports :ref:`broadcasting to a common shape <broadcasting-semantics>`
            with respect to the input (and target) shape.
-        size_average (bool, optional): Deprecated (see :attr:`reduction`).
-        reduce (bool, optional): Deprecated (see :attr:`reduction`).
         reduction (str, optional): Specifies the reduction to apply to the output:
             ``'none'`` | ``'mean'`` | ``'sum'``. ``'none'``: no reduction will be applied,
             ``'mean'``: the sum of the output will be divided by the number of
-            elements in the output, ``'sum'``: the output will be summed. Note: :attr:`size_average`
-            and :attr:`reduce` are in the process of being deprecated, and in the meantime,
-            specifying either of those two args will override :attr:`reduction`. Default: ``'mean'``
+            elements in the output, ``'sum'``: the output will be summed. Default: ``'mean'``
         pos_weight (Tensor, optional): a weight of positive examples to be broadcasted with target.
             Must be a tensor with equal size along the class dimension to the number of classes.
             Pay close attention to PyTorch's broadcasting semantics in order to achieve the desired
@@ -3728,15 +3656,10 @@ def binary_cross_entropy_with_logits(
             input,
             target,
             weight=weight,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
             pos_weight=pos_weight,
         )
-    if size_average is not None or reduce is not None:
-        reduction_enum = _Reduction.legacy_get_enum(size_average, reduce)
-    else:
-        reduction_enum = _Reduction.get_enum(reduction)
+    reduction_enum = _Reduction.get_enum(reduction)
 
     if not (target.size() == input.size()):
         raise ValueError(
@@ -4115,8 +4038,6 @@ def linear_cross_entropy(
 def smooth_l1_loss(
     input: Tensor,
     target: Tensor,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
     beta: float = 1.0,
 ) -> Tensor:
@@ -4130,8 +4051,6 @@ def smooth_l1_loss(
     Args:
         input (Tensor): Predicted values.
         target (Tensor): Ground truth values.
-        size_average (bool, optional): Deprecated (see :attr:`reduction`).
-        reduce (bool, optional): Deprecated (see :attr:`reduction`).
         reduction (str, optional): Specifies the reduction to apply to the output:
                                    'none' | 'mean' | 'sum'. 'mean': the mean of the output is taken.
                                    'sum': the output will be summed. 'none': no reduction will be applied.
@@ -4149,8 +4068,6 @@ def smooth_l1_loss(
             (input, target),
             input,
             target,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
             beta=beta,
         )
@@ -4161,8 +4078,6 @@ def smooth_l1_loss(
             "Please ensure they have the same size.",
             stacklevel=2,
         )
-    if size_average is not None or reduce is not None:
-        reduction = _Reduction.legacy_get_string(size_average, reduce)
 
     expanded_input, expanded_target = torch.broadcast_tensors(input, target)
 
@@ -4274,8 +4189,6 @@ def huber_loss(
 def l1_loss(
     input: Tensor,
     target: Tensor,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
     weight: Tensor | None = None,
 ) -> Tensor:
@@ -4288,8 +4201,6 @@ def l1_loss(
     Args:
         input (Tensor): Predicted values.
         target (Tensor): Ground truth values.
-        size_average (bool, optional): Deprecated (see :attr:`reduction`).
-        reduce (bool, optional): Deprecated (see :attr:`reduction`).
         reduction (str, optional): Specifies the reduction to apply to the output:
                                    'none' | 'mean' | 'sum'. 'mean': the mean of the output is taken.
                                    'sum': the output will be summed. 'none': no reduction will be applied.
@@ -4305,8 +4216,6 @@ def l1_loss(
             (input, target, weight),
             input,
             target,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
         )
     if target.size() != input.size():
@@ -4316,8 +4225,6 @@ def l1_loss(
             "Please ensure they have the same size.",
             stacklevel=2,
         )
-    if size_average is not None or reduce is not None:
-        reduction = _Reduction.legacy_get_string(size_average, reduce)
 
     expanded_input, expanded_target = torch.broadcast_tensors(input, target)
 
@@ -4350,8 +4257,6 @@ def l1_loss(
 def mse_loss(
     input: Tensor,
     target: Tensor,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
     weight: Tensor | None = None,
 ) -> Tensor:
@@ -4362,8 +4267,6 @@ def mse_loss(
     Args:
         input (Tensor): Predicted values.
         target (Tensor): Ground truth values.
-        size_average (bool, optional): Deprecated (see :attr:`reduction`).
-        reduce (bool, optional): Deprecated (see :attr:`reduction`).
         reduction (str, optional): Specifies the reduction to apply to the output:
                                    'none' | 'mean' | 'sum'. 'mean': the mean of the output is taken.
                                    'sum': the output will be summed. 'none': no reduction will be applied.
@@ -4379,8 +4282,6 @@ def mse_loss(
             (input, target, weight),
             input,
             target,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
             weight=weight,
         )
@@ -4393,8 +4294,6 @@ def mse_loss(
             stacklevel=2,
         )
 
-    if size_average is not None or reduce is not None:
-        reduction = _Reduction.legacy_get_string(size_average, reduce)
 
     expanded_input, expanded_target = torch.broadcast_tensors(input, target)
 
@@ -4430,8 +4329,6 @@ def margin_ranking_loss(
     input2: Tensor,
     target: Tensor,
     margin: float = 0,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
 ) -> Tensor:
     r"""Compute the margin ranking loss.
@@ -4442,8 +4339,6 @@ def margin_ranking_loss(
         input1 (Tensor): Predicted values.
         input2 (Tensor): Predicted values.
         target (Tensor): Ground truth values.
-        size_average (bool, optional): Deprecated (see :attr:`reduction`).
-        reduce (bool, optional): Deprecated (see :attr:`reduction`).
         reduction (str, optional): Specifies the reduction to apply to the output:
                                    'none' | 'mean' | 'sum'. 'mean': the mean of the output is taken.
                                    'sum': the output will be summed. 'none': no reduction will be applied.
@@ -4460,14 +4355,9 @@ def margin_ranking_loss(
             input2,
             target,
             margin=margin,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
         )
-    if size_average is not None or reduce is not None:
-        reduction_enum = _Reduction.legacy_get_enum(size_average, reduce)
-    else:
-        reduction_enum = _Reduction.get_enum(reduction)
+    reduction_enum = _Reduction.get_enum(reduction)
     if input1.dim() != input2.dim() or input1.dim() != target.dim():
         raise RuntimeError(
             f"margin_ranking_loss : All input tensors should have same dimension but got sizes: "
@@ -4480,8 +4370,6 @@ def hinge_embedding_loss(
     input: Tensor,
     target: Tensor,
     margin: float = 1.0,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
 ) -> Tensor:
     r"""Compute the hinge embedding loss.
@@ -4492,8 +4380,6 @@ def hinge_embedding_loss(
        input (Tensor): Predicted values.
        target (Tensor): Ground truth values.
        margin (float, optional): Margin for hinge loss. Has a default value of 1.
-       size_average (bool, optional): Deprecated (see :attr:`reduction`).
-       reduce (bool, optional): Deprecated (see :attr:`reduction`).
        reduction (str, optional): Specifies the reduction to apply to the output:
                                   'none' | 'mean' | 'sum'. 'mean': the mean of the output is taken.
                                   'sum': the output will be summed. 'none': no reduction will be applied.
@@ -4509,22 +4395,15 @@ def hinge_embedding_loss(
             input,
             target,
             margin=margin,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
         )
-    if size_average is not None or reduce is not None:
-        reduction_enum = _Reduction.legacy_get_enum(size_average, reduce)
-    else:
-        reduction_enum = _Reduction.get_enum(reduction)
+    reduction_enum = _Reduction.get_enum(reduction)
     return torch.hinge_embedding_loss(input, target, margin, reduction_enum)
 
 
 def multilabel_margin_loss(
     input: Tensor,
     target: Tensor,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
 ) -> Tensor:
     r"""Compute the multilabel margin loss.
@@ -4534,8 +4413,6 @@ def multilabel_margin_loss(
     Args:
        input (Tensor): Predicted values.
        target (Tensor): Ground truth values.
-       size_average (bool, optional): Deprecated (see :attr:`reduction`).
-       reduce (bool, optional): Deprecated (see :attr:`reduction`).
        reduction (str, optional): Specifies the reduction to apply to the output:
                                   'none' | 'mean' | 'sum'. 'mean': the mean of the output is taken.
                                   'sum': the output will be summed. 'none': no reduction will be applied.
@@ -4550,14 +4427,9 @@ def multilabel_margin_loss(
             (input, target),
             input,
             target,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
         )
-    if size_average is not None or reduce is not None:
-        reduction_enum = _Reduction.legacy_get_enum(size_average, reduce)
-    else:
-        reduction_enum = _Reduction.get_enum(reduction)
+    reduction_enum = _Reduction.get_enum(reduction)
     # pyrefly: ignore [bad-argument-type]
     return torch._C._nn.multilabel_margin_loss(input, target, reduction_enum)
 
@@ -4565,8 +4437,6 @@ def multilabel_margin_loss(
 def soft_margin_loss(
     input: Tensor,
     target: Tensor,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
 ) -> Tensor:
     r"""Compute the soft margin loss.
@@ -4576,8 +4446,6 @@ def soft_margin_loss(
     Args:
        input (Tensor): Predicted values.
        target (Tensor): Ground truth values.
-       size_average (bool, optional): Deprecated (see :attr:`reduction`).
-       reduce (bool, optional): Deprecated (see :attr:`reduction`).
        reduction (str, optional): Specifies the reduction to apply to the output:
                                   'none' | 'mean' | 'sum'. 'mean': the mean of the output is taken.
                                   'sum': the output will be summed. 'none': no reduction will be applied.
@@ -4592,14 +4460,9 @@ def soft_margin_loss(
             (input, target),
             input,
             target,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
         )
-    if size_average is not None or reduce is not None:
-        reduction_enum = _Reduction.legacy_get_enum(size_average, reduce)
-    else:
-        reduction_enum = _Reduction.get_enum(reduction)
+    reduction_enum = _Reduction.get_enum(reduction)
     # pyrefly: ignore [bad-argument-type]
     return torch._C._nn.soft_margin_loss(input, target, reduction_enum)
 
@@ -4608,8 +4471,6 @@ def multilabel_soft_margin_loss(
     input: Tensor,
     target: Tensor,
     weight: Tensor | None = None,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
 ) -> Tensor:
     r"""Compute the multilabel soft margin loss.
@@ -4622,8 +4483,6 @@ def multilabel_soft_margin_loss(
        weight (Tensor, optional): a manual rescaling weight given to each
                                class. If given, it has to be a Tensor of size `C`. Otherwise, it is
                                treated as if having all ones.
-       size_average (bool, optional): Deprecated (see :attr:`reduction`).
-       reduce (bool, optional): Deprecated (see :attr:`reduction`).
        reduction (str, optional): Specifies the reduction to apply to the output:
                                   'none' | 'mean' | 'sum'. 'mean': the mean of the output is taken.
                                   'sum': the output will be summed. 'none': no reduction will be applied.
@@ -4639,12 +4498,8 @@ def multilabel_soft_margin_loss(
             input,
             target,
             weight=weight,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
         )
-    if size_average is not None or reduce is not None:
-        reduction = _Reduction.legacy_get_string(size_average, reduce)
 
     loss = -(target * logsigmoid(input) + (1 - target) * logsigmoid(-input))
 
@@ -4672,8 +4527,6 @@ def cosine_embedding_loss(
     input2: Tensor,
     target: Tensor,
     margin: float = 0,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
 ) -> Tensor:
     r"""Compute the cosine embedding loss.
@@ -4685,8 +4538,6 @@ def cosine_embedding_loss(
        input2 (Tensor): Predicted values.
        target (Tensor): Ground truth values.
        margin (float, optional): Margin for cosine embedding. Has a default value of 0.
-       size_average (bool, optional): Deprecated (see :attr:`reduction`).
-       reduce (bool, optional): Deprecated (see :attr:`reduction`).
        reduction (str, optional): Specifies the reduction to apply to the output:
                                   'none' | 'mean' | 'sum'. 'mean': the mean of the output is taken.
                                   'sum': the output will be summed. 'none': no reduction will be applied.
@@ -4703,14 +4554,9 @@ def cosine_embedding_loss(
             input2,
             target,
             margin=margin,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
         )
-    if size_average is not None or reduce is not None:
-        reduction_enum = _Reduction.legacy_get_enum(size_average, reduce)
-    else:
-        reduction_enum = _Reduction.get_enum(reduction)
+    reduction_enum = _Reduction.get_enum(reduction)
     return torch.cosine_embedding_loss(input1, input2, target, margin, reduction_enum)
 
 
@@ -4720,8 +4566,6 @@ def multi_margin_loss(
     p: int = 1,
     margin: float = 1.0,
     weight: Tensor | None = None,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
 ) -> Tensor:
     r"""Compute the multi margin loss, with optional weighting.
@@ -4734,8 +4578,6 @@ def multi_margin_loss(
         p (int, optional): Has a default value of 1. 1 and 2 are the only supported values.
         margin (float, optional): Margin for multi margin loss. Has a default value of 1.
         weight (Tensor, optional): Weights for each sample. Default: None.
-        size_average (bool, optional): Deprecated (see :attr:`reduction`).
-        reduce (bool, optional): Deprecated (see :attr:`reduction`).
         reduction (str, optional): Specifies the reduction to apply to the output:
                                   'none' | 'mean' | 'sum'. 'mean': the mean of the output is taken.
                                   'sum': the output will be summed. 'none': no reduction will be applied.
@@ -4753,14 +4595,9 @@ def multi_margin_loss(
             p=p,
             margin=margin,
             weight=weight,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
         )
-    if size_average is not None or reduce is not None:
-        reduction_enum = _Reduction.legacy_get_enum(size_average, reduce)
-    else:
-        reduction_enum = _Reduction.get_enum(reduction)
+    reduction_enum = _Reduction.get_enum(reduction)
     if p != 1 and p != 2:
         raise ValueError("only p == 1 and p == 2 supported")
     if weight is not None:
@@ -5220,12 +5057,11 @@ def interpolate(  # noqa: F811
                     "Please provide input tensor in (N, C, d1, d2, ...,dK) format and "
                     "output size in (o1, o2, ...,oK) format."
                 )
-            if not torch.jit.is_scripting():
-                if not all(_is_integer(x) for x in size):
-                    raise TypeError(
-                        "expected size to be one of int or Tuple[int] or Tuple[int, int] or "
-                        f"Tuple[int, int, int], but got size with types {[type(x) for x in size]}"
-                    )
+            if not all(_is_integer(x) for x in size):
+                raise TypeError(
+                    "expected size to be one of int or Tuple[int] or Tuple[int, int] or "
+                    f"Tuple[int, int, int], but got size with types {[type(x) for x in size]}"
+                )
             output_size = size
         else:
             output_size = [size for _ in range(dim)]
@@ -5267,29 +5103,9 @@ def interpolate(  # noqa: F811
         # The C++ code will recompute it based on the (integer) output size.
         if scale_factors is None:
             raise AssertionError("scale_factors is unexpectedly None")
-        if not torch.jit.is_scripting() and torch._C._get_tracing_state():
-            # make scale_factor a tensor in tracing so constant doesn't get baked in
-            output_size = [
-                (
-                    torch.floor(
-                        (
-                            # pyrefly: ignore [missing-attribute]
-                            input.size(i + 2).float()
-                            * torch.tensor(scale_factors[i], dtype=torch.float32)
-                        ).float()
-                    )
-                )
-                for i in range(dim)
-            ]
-        elif torch.jit.is_scripting():
-            output_size = [
-                math.floor(float(input.size(i + 2)) * scale_factors[i])
-                for i in range(dim)
-            ]
-        else:
-            output_size = [
-                _sym_int(input.size(i + 2) * scale_factors[i]) for i in range(dim)
-            ]
+        output_size = [
+            _sym_int(input.size(i + 2) * scale_factors[i]) for i in range(dim)
+        ]
         scale_factors = None
 
     if antialias and not (
@@ -5358,21 +5174,17 @@ def interpolate(  # noqa: F811
                 align_corners,
                 scale_factors,
             )
-        # Two levels are necessary to prevent TorchScript from touching
-        # are_deterministic_algorithms_enabled.
         # Use the native path only for non-HIP CUDA; preserve fallbacks elsewhere.
-        if not torch.jit.is_scripting():
-            if (
-                not input.is_cpu
-                and not (input.is_cuda and torch.version.hip is None)
-                and torch.are_deterministic_algorithms_enabled()
-            ):
-                # Use slow decomp whose backward will be in terms of index_put
-                # importlib is required because the import cannot be top level
-                # (cycle) and cannot be nested (TS doesn't support)
-                return importlib.import_module(
-                    "torch._decomp.decompositions"
-                )._upsample_linear_vec(input, output_size, align_corners, scale_factors)
+        if (
+            not input.is_cpu
+            and not (input.is_cuda and torch.version.hip is None)
+            and torch.are_deterministic_algorithms_enabled()
+        ):
+            # Use slow decomp whose backward will be in terms of index_put.
+            # importlib is required because the import cannot be top level (cycle).
+            return importlib.import_module(
+                "torch._decomp.decompositions"
+            )._upsample_linear_vec(input, output_size, align_corners, scale_factors)
         return torch._C._nn.upsample_bilinear2d(
             input,
             # pyrefly: ignore [bad-argument-type]
@@ -5383,18 +5195,15 @@ def interpolate(  # noqa: F811
     if input.dim() == 5 and mode == "trilinear":
         if align_corners is None:
             raise AssertionError("align_corners is unexpectedly None")
-        # Two levels are necessary to prevent TorchScript from touching
-        # are_deterministic_algorithms_enabled.
-        if not torch.jit.is_scripting():
-            if (
-                input.device.type not in ("cpu", "mps")
-            ) and torch.are_deterministic_algorithms_enabled():
-                # Use slow decomp whose backward will be in terms of index_put
-                # importlib is required because the import cannot be top level
-                # (cycle) and cannot be nested (TS doesn't support)
-                return importlib.import_module(
-                    "torch._decomp.decompositions"
-                )._upsample_linear_vec(input, output_size, align_corners, scale_factors)
+        if (
+            input.device.type not in ("cpu", "mps")
+        ) and torch.are_deterministic_algorithms_enabled():
+            # Use slow decomp whose backward will be in terms of index_put
+            # importlib is required because the import cannot be top level
+            # (cycle) and cannot be nested (TS doesn't support)
+            return importlib.import_module(
+                "torch._decomp.decompositions"
+            )._upsample_linear_vec(input, output_size, align_corners, scale_factors)
         return torch._C._nn.upsample_trilinear3d(
             input,
             # pyrefly: ignore [bad-argument-type]
@@ -5413,22 +5222,19 @@ def interpolate(  # noqa: F811
                 align_corners,
                 scale_factors,
             )
-        # Use two nested guards so TorchScript does not analyze the runtime
-        # deterministic-algorithms query or the dynamic import below.
-        if not torch.jit.is_scripting():
-            # Select the decomposition during forward so autograd records its
-            # deterministic backward. The native CPU backward is deterministic.
-            if (
-                input.device.type not in ("cpu", "mps")
-            ) and torch.are_deterministic_algorithms_enabled():
-                # The decomposition accumulates through deterministic index_put.
-                # Import it lazily: a top-level import creates a cycle, while a
-                # nested import statement is unsupported by TorchScript.
-                return importlib.import_module(
-                    "torch._decomp.decompositions"
-                ).upsample_bicubic2d_vec(
-                    input, output_size, align_corners, scale_factors
-                )
+        # Select the decomposition during forward so autograd records its
+        # deterministic backward. The native CPU backward is deterministic.
+        if (
+            input.device.type not in ("cpu", "mps")
+        ) and torch.are_deterministic_algorithms_enabled():
+            # The decomposition accumulates through deterministic index_put.
+            # Import it lazily: a top-level import creates a cycle, while a
+            # nested import statement is unsupported by TorchScript.
+            return importlib.import_module(
+                "torch._decomp.decompositions"
+            ).upsample_bicubic2d_vec(
+                input, output_size, align_corners, scale_factors
+            )
         return torch._C._nn.upsample_bicubic2d(
             input,
             # pyrefly: ignore [bad-argument-type]
@@ -5954,24 +5760,20 @@ def pad(
         return handle_torch_function(
             torch.nn.functional.pad, (input,), input, pad, mode=mode, value=value
         )
-    if not torch.jit.is_scripting():
-        if torch.are_deterministic_algorithms_enabled() and (
-            input.is_cuda or input.is_xpu
-        ):
-            if mode == "replicate":
-                # Use slow decomp whose backward will be in terms of index_put.
-                if torch.compiler.is_compiling():
-                    # nonstrict_trace makes Dynamo skip the function body
-                    # (which contains Dynamo-untraceable code) while
-                    # AOTAutograd still traces into it for the backward.
-                    return torch._dynamo.decorators.nonstrict_trace(
-                        torch._decomp.decompositions._replication_pad
-                    )(input, pad)
-                # importlib is required because the import cannot be top level
-                # (cycle) and cannot be nested (TS doesn't support)
-                return importlib.import_module(
-                    "torch._decomp.decompositions"
-                )._replication_pad(input, pad)
+    if torch.are_deterministic_algorithms_enabled() and (input.is_cuda or input.is_xpu):
+        if mode == "replicate":
+            # Use slow decomp whose backward will be in terms of index_put.
+            if torch.compiler.is_compiling():
+                # nonstrict_trace makes Dynamo skip the function body
+                # (which contains Dynamo-untraceable code) while
+                # AOTAutograd still traces into it for the backward.
+                return torch._dynamo.decorators.nonstrict_trace(
+                    torch._decomp.decompositions._replication_pad
+                )(input, pad)
+            # importlib is required because the import cannot be top level (cycle)
+            return importlib.import_module(
+                "torch._decomp.decompositions"
+            )._replication_pad(input, pad)
     return torch._C._nn.pad(input, pad, mode, value)
 
 
@@ -6108,8 +5910,6 @@ def triplet_margin_loss(
     p: float = 2,
     eps: float = 1e-6,
     swap: bool = False,
-    size_average: bool | None = None,
-    reduce: bool | None = None,
     reduction: str = "mean",
 ) -> Tensor:
     r"""Compute the triplet loss between given input tensors and a margin greater than 0.
@@ -6127,14 +5927,9 @@ def triplet_margin_loss(
             p=p,
             eps=eps,
             swap=swap,
-            size_average=size_average,
-            reduce=reduce,
             reduction=reduction,
         )
-    if size_average is not None or reduce is not None:
-        reduction_enum = _Reduction.legacy_get_enum(size_average, reduce)
-    else:
-        reduction_enum = _Reduction.get_enum(reduction)
+    reduction_enum = _Reduction.get_enum(reduction)
     if margin <= 0:
         raise ValueError(f"margin must be greater than 0, got {margin}")
     return torch.triplet_margin_loss(
@@ -6156,12 +5951,6 @@ def triplet_margin_with_distance_loss(
 
     See :class:`~torch.nn.TripletMarginWithDistanceLoss` for details.
     """
-    if torch.jit.is_scripting():
-        raise NotImplementedError(
-            "F.triplet_margin_with_distance_loss does not support JIT scripting: "
-            "functions requiring Callables cannot be scripted."
-        )
-
     if has_torch_function_variadic(anchor, positive, negative):
         return handle_torch_function(
             triplet_margin_with_distance_loss,
@@ -7157,8 +6946,7 @@ def multi_head_attention_forward(
 
     # merge key padding and attention masks
     if key_padding_mask is not None:
-        if not torch.jit.is_scripting() and not torch.jit.is_tracing():
-            _check_key_padding_mask(key_padding_mask, src_len, bsz)
+        _check_key_padding_mask(key_padding_mask, src_len, bsz)
 
         key_padding_mask = (
             key_padding_mask.view(bsz, 1, 1, src_len)
@@ -7191,15 +6979,13 @@ def multi_head_attention_forward(
             )
         else:
             attn_output_weights = torch.bmm(q_scaled, k.transpose(-2, -1))
-        if not torch.jit.is_scripting():
-            del q_scaled, k
+        del q_scaled, k
         attn_output_weights = softmax(attn_output_weights, dim=-1)
         if dropout_p > 0.0:
             attn_output_weights = dropout(attn_output_weights, p=dropout_p)
 
         attn_output = torch.bmm(attn_output_weights, v)
-        if not torch.jit.is_scripting():
-            del v
+        del v
 
         attn_output = attn_output.transpose(0, 1).reshape(tgt_len * bsz, embed_dim)
         attn_output = linear(attn_output, out_proj_weight, out_proj_bias)
@@ -7239,8 +7025,7 @@ def multi_head_attention_forward(
         # reshape() below allocates.  In self-attention the three tensors are
         # views of a single packed projection, so releasing all references
         # here lets the allocator reclaim that memory immediately.
-        if not torch.jit.is_scripting():
-            del q, k, v
+        del q, k, v
         attn_output = attn_output.permute(2, 0, 1, 3).reshape(bsz * tgt_len, embed_dim)
 
         attn_output = linear(attn_output, out_proj_weight, out_proj_bias)

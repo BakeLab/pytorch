@@ -2,7 +2,6 @@
 
 #include <ATen/core/Tensor.h>
 #include <torch/csrc/python_headers.h>
-#include <torch/csrc/utils/pythoncapi_compat.h>
 
 #include <ATen/core/function_schema.h>
 #include <pybind11/pybind11.h>
@@ -10,6 +9,8 @@
 #include <torch/csrc/Export.h>
 #include <torch/csrc/autograd/variable.h>
 #include <torch/csrc/utils/pybind.h>
+
+#include <ranges>
 
 namespace py = pybind11;
 
@@ -26,10 +27,6 @@ struct THPVariable {
   // '_post_accumulate_grad_hooks', set by 'register_post_accumulate_grad_hook')
   PyObject* post_accumulate_grad_hooks = nullptr;
 };
-
-TORCH_PYTHON_API void registerPythonTensorClass(
-    const std::string& device,
-    PyObject* python_tensor_class);
 
 TORCH_PYTHON_API void activateGPUTrace();
 
@@ -101,8 +98,8 @@ py::object dispatchDTensorOp(
 inline PyObject* THPVariable_WrapList(
     const torch::autograd::variable_list& inputs) {
   PyObject* pyinput = PyList_New(static_cast<Py_ssize_t>(inputs.size()));
-  for (const auto i : c10::irange(inputs.size())) {
-    PyList_SET_ITEM(pyinput, i, THPVariable_Wrap(inputs[i]));
+  for (auto&& [i, input] : std::views::enumerate(inputs)) {
+    PyList_SET_ITEM(pyinput, i, THPVariable_Wrap(input));
   }
   return pyinput;
 }

@@ -33,7 +33,6 @@ from torch.testing._internal.common_device_type import largeTensorTest
 from torch.testing._internal.common_utils import (
     decorateIf,
     instantiate_parametrized_tests,
-    MI200_ARCH,
     NAVI_ARCH,
     parametrize,
     skipIfRocmArch,
@@ -45,7 +44,6 @@ from torch.testing._internal.inductor_utils import (
     platform_supports_tensor_descriptor,
     requires_block_ptr,
     requires_gpu,
-    skip_windows_ci,
     TRITON_HAS_CPU,
 )
 from torch.utils._ordered_set import OrderedSet
@@ -57,7 +55,6 @@ except ImportError:
     import test_torchinductor
 
 
-skip_windows_ci(__name__, __file__)
 
 importlib.import_module("filelock")
 
@@ -1107,7 +1104,7 @@ class CommonTemplate:
             ((5, 5), 1, 1, torch.var_mean),  # Reduction + pointwise fusion.
         ],
     )
-    @skipIfRocmArch(MI200_ARCH)
+    @skipIfRocmArch(NAVI_ARCH)
     def test_2d_reduction_odd_shapes(
         self,
         view_size: tuple[int, ...],

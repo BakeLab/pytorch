@@ -5,11 +5,8 @@
 #include <mkl.h>
 #endif
 
-#if AT_MKLDNN_ENABLED()
-#include <dnnl.hpp>
-#endif
 
-#include <caffe2/core/common.h>
+#include <ATen/BuildInfo.h>
 
 #include <ATen/native/DispatchStub.h>
 
@@ -17,38 +14,25 @@
 
 namespace at {
 
+const std::map<std::string, std::string>& GetBuildOptions() {
+  static const std::map<std::string, std::string> kMap = TORCH_BUILD_STRINGS;
+  return kMap;
+}
+
 std::string get_mkl_version() {
   std::string version;
   #if AT_MKL_ENABLED()
     {
       // Magic buffer number is from MKL documentation
       // https://software.intel.com/en-us/mkl-developer-reference-c-mkl-get-version-string
-      version.resize(198,'\0');
-      mkl_get_version_string(version.data(), 198);
-      version.resize(strlen(version.c_str()));
+      std::array<char, 198> buf{};
+      mkl_get_version_string(buf.data(), static_cast<int>(buf.size()));
+      version = buf.data();
     }
   #else
     version = "MKL not found";
   #endif
   return version;
-}
-
-std::string get_mkldnn_version() {
-  std::ostringstream ss;
-  #if AT_MKLDNN_ENABLED()
-    // Cribbed from mkl-dnn/src/common/verbose.cpp
-    // Too bad: can't get ISA info conveniently :(
-    // Apparently no way to get ideep version?
-    // https://github.com/intel/ideep/issues/29
-    {
-      const dnnl_version_t* ver = dnnl_version();
-      ss << "Intel(R) MKL-DNN v" << ver->major << '.' << ver->minor << '.' << ver->patch
-         << " (Git Hash " << ver->hash << ')';
-    }
-  #else
-    ss << "MKLDNN not found";
-  #endif
-  return std::move(ss).str();
 }
 
 std::string get_openmp_version() {
@@ -96,23 +80,11 @@ std::string get_cpu_capability() {
   switch (capability) {
     case native::CPUCapability::DEFAULT:
       return "DEFAULT";
-#if defined(HAVE_VSX_CPU_DEFINITION)
-    case native::CPUCapability::VSX:
-      return "VSX";
-#elif defined(HAVE_ZVECTOR_CPU_DEFINITION)
-    case native::CPUCapability::ZVECTOR:
-      return "Z VECTOR";
-#elif defined(HAVE_SVE_CPU_DEFINITION)
-    case native::CPUCapability::SVE128:
-      return "SVE128";
-    case native::CPUCapability::SVE256:
-      return "SVE256";
-#else
     case native::CPUCapability::AVX2:
       return "AVX2";
     case native::CPUCapability::AVX512:
       return "AVX512";
-#endif
+    case native::CPUCapability::NUM_OPTIONS:
     default:
       break;
   }
@@ -152,19 +124,11 @@ std::string show_config() {
   }
 #endif
 
-#if defined(_MSC_VER)
-  {
-    ss << "  - MSVC " << _MSC_FULL_VER << '\n';
-  }
-#endif
 
 #if AT_MKL_ENABLED()
   ss << "  - " << get_mkl_version() << '\n';
 #endif
 
-#if AT_MKLDNN_ENABLED()
-  ss << "  - " << get_mkldnn_version() << '\n';
-#endif
 
 #ifdef _OPENMP
   ss << "  - " << get_openmp_version() << '\n';
@@ -185,16 +149,12 @@ std::string show_config() {
     ss << detail::getCUDAHooks().showConfig();
   }
 
-  if (hasMAIA()) {
-    ss << detail::getMAIAHooks().showConfig();
-  }
-
   if (hasXPU()) {
     ss << detail::getXPUHooks().showConfig();
   }
 
   ss << "  - Build settings: ";
-  for (const auto& pair : caffe2::GetBuildOptions()) {
+  for (const auto& pair : GetBuildOptions()) {
     if (!pair.second.empty()) {
       ss << pair.first << '=' << pair.second << ", ";
     }
@@ -216,7 +176,7 @@ std::string get_cxx_flags() {
     "As a result, `get_cxx_flags` is OSS only."
   );
   #else
-  return caffe2::GetBuildOptions().at("CXX_FLAGS");
+  return GetBuildOptions().at("CXX_FLAGS");
   #endif
 }
 

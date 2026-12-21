@@ -1,7 +1,7 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/native/ReduceOps.h>
+#include <ATen/NumericUtils.h>
 
-#include <ATen/core/Tensor.h>
 #include <ATen/AccumulateType.h>
 #include <ATen/Dispatch.h>
 #include <ATen/Dispatch_v2.h>
@@ -17,10 +17,6 @@
 #include <ATen/core/grad_mode.h>
 #include <ATen/TensorSubclassLikeUtils.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_cummax_helper.h>
 #include <ATen/ops/_cummax_helper_native.h>
 #include <ATen/ops/_cummin_helper.h>
@@ -122,10 +118,8 @@
 #include <ATen/ops/where.h>
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/zeros_like.h>
-#endif
 
 #include <c10/util/irange.h>
-#include <c10/util/SmallBuffer.h>
 
 #include <algorithm>
 #include <cmath>
@@ -848,25 +842,6 @@ Tensor cumprod_backward(const Tensor& grad, const Tensor& input, int64_t dim, co
   }
 }
 
-// Implement std::is_nan<IntegralType> for MSVC.
-namespace {
-#ifdef _MSC_VER
-template<typename T>
-inline std::enable_if_t<std::is_integral_v<T>, bool> isnan_(T x) {
-  return false;
-}
-template<typename T>
-inline std::enable_if_t<!std::is_integral_v<T>, bool> isnan_(T x) {
-  return std::isnan(x);
-}
-#else
-template<typename T>
-inline bool isnan_(T x) {
-  return std::isnan(x);
-}
-#endif
-}
-
 template<typename T1, typename T2, typename Operation>
 static void cummax_cummin_helper(const T1* self_data, T1* values_data, T2* indices_data,
           int self_dim_size, int self_stride, int values_stride, int indices_stride) {
@@ -875,7 +850,7 @@ static void cummax_cummin_helper(const T1* self_data, T1* values_data, T2* indic
       int idx = 0;
       for (const auto i : c10::irange(self_dim_size)) {
         T1 curr_elem = c10::load(&self_data[i*self_stride]);
-        if(isnan_(curr_elem) || (!isnan_(out) && op(curr_elem, out))) {
+        if(at::_isnan(curr_elem) || (!at::_isnan(out) && op(curr_elem, out))) {
             out = curr_elem;
             idx = i;
         }
@@ -1207,7 +1182,7 @@ static std::vector<int64_t> gradient_dim_preprocess(const Tensor& self, std::opt
   }
 
   std::vector<int64_t> axis(self.dim());
-  std::iota(axis.begin(), axis.end(), 0);
+  std::ranges::iota(axis, 0);
   return axis;
 }
 
@@ -2278,7 +2253,7 @@ bool cpu_equal(const Tensor& self, const Tensor& other) {
         }
         char* self_data = data[0];
         for ([[maybe_unused]] const auto i : c10::irange(dim_size)) {
-          if (isnan_(c10::load<scalar_t>(self_data))) {
+          if (at::_isnan(c10::load<scalar_t>(self_data))) {
             result = false;
             return;
           }

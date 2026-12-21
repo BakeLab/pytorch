@@ -11,7 +11,6 @@
 #include <ATen/cuda/CUDAGraphsUtils.cuh>
 #include <c10/cuda/CUDAMathCompat.h>
 #include <c10/util/Exception.h>
-#include <c10/util/bit_cast.h>
 
 #include <c10/core/TensorImpl.h>
 #include <ATen/native/nested/NestedTensorTransformerFunctions.h>
@@ -21,10 +20,6 @@
 #include <ATen/native/transformers/sdp_utils_cpp.h>
 #include <ATen/cuda/CUDAGeneratorImpl.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/zeros.h>
 #include <ATen/ops/zeros_like.h>
 #include <ATen/ops/empty_strided.h>
@@ -39,7 +34,6 @@
 #include <ATen/ops/_efficient_attention_backward.h>
 #include <ATen/ops/_efficient_attention_backward_native.h>
 #include <ATen/ops/_scaled_dot_product_flash_attention_backward_native.h>
-#endif
 
 #ifdef USE_FLASH_ATTENTION
 // FlashAttention Specific Imports
@@ -638,8 +632,8 @@ _efficient_attention_backward(
     auto ret = aotriton::v2::flash::check_gpu(stream);
     if (hipSuccess != ret) {
       TORCH_CHECK(false,
-                "[AOTriton] Accelerated SDPA only supports MI200/MI300X/7900XTX/9070XT GPUs"
-                " (gfx90a/gfx942/gfx1100/gfx1201)")
+                "[AOTriton] Accelerated SDPA only supports MI350X/Strix Halo/RDNA4 GPUs"
+                " (gfx950/gfx1151/gfx1200/gfx1201/gfx1250)")
     }
     bool deterministic{false};
     auto& ctx = at::globalContext();
@@ -658,11 +652,6 @@ _efficient_attention_backward(
       is_causal = false;
     } else {
       is_causal = true;
-#if AOTRITON_V3_API == 0
-      if (static_cast<int64_t>(sdp::CustomMaskType::CausalFromTopLeft) != custom_mask_type) {
-        TORCH_CHECK(false, "[_efficient_attention_forward] Unsupported mask type on ROCM, for now");
-      }
-#endif
     }
     at::Tensor q_t = query.permute({0,2,1,3});
     at::Tensor k_t = key.permute({0,2,1,3});
@@ -1002,13 +991,6 @@ _efficient_attention_backward(
     // error C3495: 'kernel_fn': a simple capture must be a variable
     // with automatic storage duration declared
     // in the reaching scope of the lambda
-#ifdef _WIN32
-    cudaFuncAttributes attr;
-    AT_CUDA_CHECK(cudaFuncGetAttributes(&attr, kernel_fn));
-    TORCH_INTERNAL_ASSERT(
-        attr.binaryVersion >= Kernel::ArchTag::kMinComputeCapability,
-        "Something went wrong in the build process");
-#else
     auto checkBinaryArchMatches = [&]() {
       cudaFuncAttributes attr;
       AT_CUDA_CHECK(cudaFuncGetAttributes(&attr, kernel_fn));
@@ -1016,7 +998,6 @@ _efficient_attention_backward(
     };
     TORCH_INTERNAL_ASSERT(
         checkBinaryArchMatches(), "Something went wrong in the build process");
-#endif
 
     auto blocks = p.getBlocksGrid();
     // Match forward's logical batch/head indices, including workspace and RNG.

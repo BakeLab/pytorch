@@ -12,9 +12,12 @@
 #include <c10/util/hash.h>
 #include <c10/util/irange.h>
 #include <c10/util/overflows.h>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <utility>
+
+#include <ranges>
 
 namespace c10 {
 bool _fastEqualsForContainer(const IValue& lhs, const IValue& rhs) {
@@ -111,8 +114,6 @@ c10::TypePtr IValue::TagType<c10::Type>::get(const IValue& v) {
         return BoolType::get();
       case Tag::String:
         return StringType::get();
-      case Tag::Blob:
-        return AnyType::get();
       case Tag::GenericDict: {
         auto d = v.toGenericDict();
         return DictType::create(d.keyType(), d.valueType());
@@ -141,8 +142,6 @@ c10::TypePtr IValue::TagType<c10::Type>::get(const IValue& v) {
         return v.toTupleRef().type();
       case Tag::Generator:
         return GeneratorType::get();
-      case Tag::Quantizer:
-        return QuantizerType::get();
       case Tag::Enum:
         return v.toEnumHolder()->type();
   }
@@ -346,7 +345,6 @@ IValue IValue::equals(const IValue& rhs) const {
       return rhs.isDevice() && lhs.toDevice() == rhs.toDevice();
     case Tag::GenericList:
       return rhs.isList() && lhs.toList() == rhs.toList();
-    case Tag::Blob:
     case Tag::Future:
     case Tag::Await:
     case Tag::RRef:
@@ -354,7 +352,6 @@ IValue IValue::equals(const IValue& rhs) const {
     case Tag::PyObject:
     case Tag::Capsule:
     case Tag::Generator:
-    case Tag::Quantizer:
       return ptrEqual(lhs, rhs);
     case Tag::Enum:
       return lhs.toEnumHolder()->is(*rhs.toEnumHolder());
@@ -401,7 +398,6 @@ size_t IValue::hash(const IValue& v) {
       return c10::get_hash(v.toDevice());
     case Tag::GenericDict:
     case Tag::GenericList:
-    case Tag::Blob:
     case Tag::Future:
     case Tag::Await:
     case Tag::RRef:
@@ -409,7 +405,6 @@ size_t IValue::hash(const IValue& v) {
     case Tag::PyObject:
     case Tag::Capsule:
     case Tag::Generator:
-    case Tag::Quantizer:
     case Tag::ComplexDouble:
     case Tag::Enum:
     case Tag::Stream:
@@ -831,8 +826,6 @@ std::ostream& operator<<(std::ostream & out, const IValue & v) {
     }
     case IValue::Tag::String:
       return out << v.toStringRef();
-    case IValue::Tag::Blob:
-      return out << *v.toBlob();
     case IValue::Tag::Capsule:
       return out << "Capsule";
     case IValue::Tag::GenericList:
@@ -857,8 +850,6 @@ std::ostream& operator<<(std::ostream & out, const IValue & v) {
     }
     case IValue::Tag::Generator:
       return out << "Generator";
-    case IValue::Tag::Quantizer:
-      return out << "Quantizer";
     case IValue::Tag::Object: {
       // TODO we should attempt to call __str__ if the object defines it.
       auto obj = v.toObject();
@@ -1018,8 +1009,8 @@ void ivalue::Object::resizeObject(size_t slot) {
 
 c10::intrusive_ptr<ivalue::Object> ivalue::Object::copy() const {
   auto object = ivalue::Object::create(type_, type()->numAttributes());
-  for (const auto i : c10::irange(slots_.size())) {
-    object->setSlot(i, slots_[i]);
+  for (auto&& [i, slot] : std::views::enumerate(slots_)) {
+    object->setSlot(i, slot);
   }
   return object;
 }
@@ -1027,8 +1018,8 @@ c10::intrusive_ptr<ivalue::Object> ivalue::Object::copy() const {
 c10::intrusive_ptr<ivalue::Object> ivalue::Object::copy_to_weak_compilation_ref() const {
   auto object = ivalue::Object::create(
       WeakOrStrongTypePtr(type_.asWeakTypePtr()), type()->numAttributes());
-  for (const auto i : c10::irange(slots_.size())) {
-    object->setSlot(i, slots_[i]);
+  for (auto&& [i, slot] : std::views::enumerate(slots_)) {
+    object->setSlot(i, slot);
   }
   return object;
 }
@@ -1044,8 +1035,8 @@ c10::intrusive_ptr<ivalue::Object> ivalue::Object::deepcopy(
     std::optional<at::Device> device) const {
   auto cu = type_.cu_;
   auto object = ivalue::Object::create(WeakOrStrongTypePtr(type_.cu_, type_.type_), type()->numAttributes());
-  for (const auto i : c10::irange(slots_.size())) {
-    if (*slots_[i].type() == *c10::TypeFactory::get<CapsuleType>()) {
+  for (auto&& [i, slot] : std::views::enumerate(slots_)) {
+    if (*slot.type() == *c10::TypeFactory::get<CapsuleType>()) {
       // If we've gotten here, it means that we have *not* copied this
       // class via __getstate__ and __setstate__. That fact and the
       // fact that we have a Capsule attribute mean that this is a
@@ -1059,7 +1050,7 @@ c10::intrusive_ptr<ivalue::Object> ivalue::Object::deepcopy(
             "this class.";
       TORCH_CHECK(false, std::move(err).str());
     }
-    object->setSlot(i, slots_[i].deepcopy(memo, device));
+    object->setSlot(i, slot.deepcopy(memo, device));
   }
   return object;
 }
@@ -1179,75 +1170,6 @@ TORCH_API intrusive_ptr<ivalue::Future> collectAll(
       };
       ctx->srcFutures.get(i)->addCallback(func);
     }
-  }
-  return ctx->dstFuture;
-}
-
-namespace {
-
-#ifndef STRIP_ERROR_MESSAGES
-std::string formatSetOfDevices(const std::vector<c10::Device>& devices) {
-  std::ostringstream oss;
-  std::copy(
-      devices.begin(),
-      devices.end(),
-      std::ostream_iterator<c10::Device>(oss, ", "));
-  return std::move(oss).str();
-}
-#endif
-
-}
-
-TORCH_API intrusive_ptr<ivalue::Future> collectAny(
-    const List<intrusive_ptr<ivalue::Future>>& srcs) {
-  if (srcs.empty()) {
-    auto res = make_intrusive<ivalue::Future>(NoneType::get());
-    res->markCompleted();
-    return res;
-  }
-  const TypePtr& typePtr = srcs.get(0)->elementType();
-  const std::vector<c10::Device>& devices = srcs.get(0)->devices();
-  for (const auto i : c10::irange(srcs.size())) {
-    if (srcs.get(i)->completed()) {
-      return srcs.get(i);
-    }
-    TORCH_CHECK_TYPE(
-        i == 0 || (*typePtr == *srcs.get(i)->elementType()),
-        "Expected all futures to have the same type, but found ", *typePtr,
-        " in position 0 and ", *srcs.get(i)->elementType(), " in position ", i);
-    TORCH_CHECK_VALUE(
-        i == 0 || (devices == srcs.get(i)->devices()),
-        "Expected all futures to have the same devices, but found ",
-        formatSetOfDevices(devices), " in position 0 and ",
-        formatSetOfDevices(srcs.get(i)->devices()), " in position ", i);
-  }
-  struct Ctx {
-    explicit Ctx(
-        const List<intrusive_ptr<ivalue::Future>>& srcs,
-        TypePtr typePtr,
-        std::vector<c10::Device> devices)
-        : srcFutures(srcs),
-          dstFuture(make_intrusive<ivalue::Future>(std::move(typePtr), std::move(devices))) {}
-    std::atomic<bool> done{false};
-    List<intrusive_ptr<ivalue::Future>> srcFutures;
-    intrusive_ptr<ivalue::Future> dstFuture;
-  };
-  auto ctx = std::make_shared<Ctx>(srcs, typePtr, devices);
-  std::function<void(ivalue::Future&)> func = [ctx](ivalue::Future& src) {
-    if (!ctx->done.exchange(true)) {
-      intrusive_ptr<ivalue::Future> dst = ctx->dstFuture;
-      ctx->dstFuture.reset(); // Once future is satisfied, remove refs.
-      ctx->srcFutures =
-          List<intrusive_ptr<ivalue::Future>>(ctx->srcFutures.elementType());
-      if (src.hasError()) {
-        dst->setError(src.exception_ptr());
-      } else {
-        dst->markCompleted(src.constValue(), src.storages());
-      }
-    }
-  };
-  for (const auto i : c10::irange(ctx->srcFutures.size())) {
-    ctx->srcFutures.get(i)->addCallback(func);
   }
   return ctx->dstFuture;
 }

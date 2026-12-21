@@ -14,7 +14,6 @@
 #include <ATen/TensorAccessor.h>
 #include <ATen/TensorOperators.h>
 #include <c10/util/Logging.h>
-#include <c10/util/bit_cast.h>
 
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/cuda/CUDAGraphsUtils.cuh>
@@ -27,10 +26,6 @@
 #include <ATen/native/cuda/block_reduce.cuh>
 #include <optional>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_cudnn_attention_forward.h>
 #include <ATen/ops/_cudnn_attention_forward_native.h>
 #include <ATen/ops/_cudnn_attention_forward_no_dropout_inplace_native.h>
@@ -60,7 +55,6 @@
 #include <ATen/ops/scaled_dot_product_attention.h>
 #include <ATen/ops/split_native.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 #ifdef __HIP_PLATFORM_AMD__
 #include <ATen/native/cudnn/hip/MHA.h>
@@ -1782,8 +1776,8 @@ std::tuple<Tensor, Tensor, Tensor, Tensor, c10::SymInt, c10::SymInt> _efficient_
     auto ret = aotriton::v2::flash::check_gpu(stream);
     if (hipSuccess != ret) {
         TORCH_CHECK(false,
-                  "[AOTriton] Accelerated SDPA only supports MI200/MI300X/Navi31 GPUs"
-                  " (gfx90a:sramecc+:xnack-/gfx942:sramecc+:xnack-/gfx1100)")
+                  "[AOTriton] Accelerated SDPA only supports MI350X/Strix Halo/RDNA4 GPUs"
+                  " (gfx950/gfx1151/gfx1200/gfx1201/gfx1250)")
     }
 
     // AOTriton may accept aligned on logsumexp tensor in the future for better
@@ -1809,11 +1803,6 @@ std::tuple<Tensor, Tensor, Tensor, Tensor, c10::SymInt, c10::SymInt> _efficient_
       is_causal = false;
     } else {
       is_causal = true;
-#if AOTRITON_V3_API == 0
-      if (static_cast<int64_t>(sdp::CustomMaskType::CausalFromTopLeft) != custom_mask_type) {
-        TORCH_CHECK(false, "[_efficient_attention_forward] Unsupported mask type on ROCM, for now");
-      }
-#endif
     }
 
     at::Tensor atomic_counter;

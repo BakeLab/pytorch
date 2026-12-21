@@ -1,5 +1,4 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/Config.h>
 #include <ATen/Dispatch.h>
 #include <ATen/native/Resize.h>
@@ -7,15 +6,10 @@
 #include <c10/util/accumulate.h>
 #include <c10/util/irange.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_fft_c2c_native.h>
 #include <ATen/ops/_fft_c2r_native.h>
 #include <ATen/ops/_fft_r2c_native.h>
 #include <ATen/ops/empty.h>
-#endif
 
 #if AT_MKL_ENABLED() || AT_POCKETFFT_ENABLED()
 #include <ATen/Parallel.h>
@@ -95,7 +89,7 @@ void _fft_fill_with_conjugate_symmetry_slice(
     if (iter_index[0] > 0) {
       auto end = std::min(signal_half_sizes[0], iter_index[0] + numel_remaining);
       for (const auto i : c10::irange(iter_index[0], end)) {
-        out_ptr[(signal_half_sizes[0] - i) * out_strides[0]] = std::conj(in_ptr[i * in_strides[0]]);
+        out_ptr[(signal_half_sizes[0] - i) * out_strides[0]] = ::conj(in_ptr[i * in_strides[0]]);
       }
       numel_remaining -= (end - iter_index[0]);
       iter_index[0] = 0;
@@ -104,9 +98,9 @@ void _fft_fill_with_conjugate_symmetry_slice(
 
     while (numel_remaining > 0) {
       auto end = std::min(signal_half_sizes[0], numel_remaining);
-      out_ptr[0] = std::conj(in_ptr[0]);
+      out_ptr[0] = ::conj(in_ptr[0]);
       for (const auto i : c10::irange(1, end)) {
-        out_ptr[(signal_half_sizes[0] - i) * out_strides[0]] = std::conj(in_ptr[i * in_strides[0]]);
+        out_ptr[(signal_half_sizes[0] - i) * out_strides[0]] = ::conj(in_ptr[i * in_strides[0]]);
       }
       numel_remaining -= end;
       advance_index();
@@ -116,7 +110,7 @@ void _fft_fill_with_conjugate_symmetry_slice(
     while (numel_remaining > 0) {
       auto end = std::min(signal_half_sizes[0], iter_index[0] + numel_remaining);
       for (int64_t i = iter_index[0]; i != end; ++i) {
-        out_ptr[i * out_strides[0]] = std::conj(in_ptr[i * in_strides[0]]);
+        out_ptr[i * out_strides[0]] = ::conj(in_ptr[i * in_strides[0]]);
       }
       numel_remaining -= (end - iter_index[0]);
       iter_index[0] = 0;

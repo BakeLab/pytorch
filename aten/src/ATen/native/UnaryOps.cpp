@@ -1,20 +1,17 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
-#include <ATen/ExpandUtils.h>
 #include <ATen/ScalarOps.h>
 #include <ATen/TensorIterator.h>
 #include <ATen/TensorOperators.h>
 
+// ComplexHelper.h defines view_as_real and view_as_complex as non-inline
+// functions, so this include is where they get emitted. Dropping it links
+// clean and fails at import with an undefined symbol.
+#include <ATen/native/ComplexHelper.h>
 #include <ATen/native/Resize.h>
 #include <ATen/native/UnaryOps.h>
-#include <ATen/native/ComplexHelper.h>
 
-#include <c10/util/MathConstants.h>
+#include <torch/headeronly/util/MathConstants.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_conj_native.h>
 #include <ATen/ops/_conj_physical.h>
 #include <ATen/ops/_conj_physical_native.h>
@@ -162,7 +159,6 @@
 #include <ATen/ops/trunc.h>
 #include <ATen/ops/trunc_native.h>
 #include <ATen/ops/view_as_real.h>
-#endif
 
 #include <cmath>
 

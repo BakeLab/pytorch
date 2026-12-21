@@ -19,7 +19,7 @@ namespace at::accelerator {
 // - It provides a set of common APIs as defined by AcceleratorHooksInterface
 //
 // As of today, accelerator devices are (in no particular order):
-// CUDA, MTIA, XPU, HIP, MPS, PrivateUse1
+// CUDA, XPU, HIP, MPS, PrivateUse1
 
 // Ensures that only one accelerator is available (at
 // compile time if possible) and return it.
@@ -31,12 +31,11 @@ TORCH_API bool isAccelerator(c10::DeviceType device_type);
 
 // Check if the given device type is an accelerator, not the excluded ones.
 template <
-    typename... T,
-    typename = std::enable_if_t<(std::is_same_v<T, c10::DeviceType> && ...)>>
+    typename... T>
 inline bool isAcceleratorExcluded(
     c10::DeviceType device_type,
     c10::DeviceType first_excluded,
-    T... rest_excluded) {
+    T... rest_excluded) requires ((std::is_same_v<T, c10::DeviceType> && ...)) {
   if constexpr (sizeof...(rest_excluded) > 0) {
     return device_type != first_excluded &&
         isAcceleratorExcluded(device_type, rest_excluded...);

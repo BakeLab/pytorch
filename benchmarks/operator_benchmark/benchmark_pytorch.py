@@ -62,18 +62,13 @@ class TorchBenchmarkBase(torch.nn.Module):
     def extract_inputs_tuple(self):
         self.inputs_tuple = tuple(self.inputs.values())
 
-    def get_inputs(self):
-        return self.inputs_tuple
+    def forward_impl(self):
+        return self.forward(*self.inputs_tuple)
 
-    def forward_impl_eager(self):
-        # This is to supply the inputs to the forward function which
-        # will be called in both the eager and compile mode of local runs
-        return self.forward(*self.get_inputs())
-
-    def forward_consume_eager(self, iters: int):
-        # _consume prevents dead-code elimination in compiled loops.
+    def forward_consume(self, iters: int):
+        #  _consume is used to avoid the dead-code-elimination optimization
         for _ in range(iters):
-            torch.ops.operator_benchmark._consume(self.forward_impl_eager())
+            torch.ops.operator_benchmark._consume(self.forward_impl())
 
     def module_name(self):
         """this is used to label the operator being benchmarked"""
@@ -148,29 +143,23 @@ class PyTorchOperatorTestCase:
     which includes input and operator, .etc
     test_config: a namedtuple includes test_name, input_shape, tag, run_backward.
     When run_backward is false, the run_forward method will be executed,
-    When run_backward is true, run_forward_eager and _output_mean will be
+    When run_backward is true, run_forward and _output_mean will be
     executed to generate output. Then, run_backward will be executed.
     """
 
     def __init__(self, op_bench, test_config):
         self.test_config = test_config
         self.op_bench = op_bench
-        self.place_holder_tensor = torch.ones(1)
         self.framework = "PyTorch"
         self.time_series = []
         self._compile_forward_graph = None
 
-    def _generate_compile_forward_graph(self):
-        """generate a compiled graph for the forward function via torch.compile"""
-        compiled_forward_consume = torch.compile(
-            self.op_bench.forward_consume_eager, backend="inductor"
-        )
-        return compiled_forward_consume
-
     def run_compile_forward(self, num_runs, print_per_iter=False, gpu_sync=False):
         """Run the forward path of an op with compile mode"""
         if self._compile_forward_graph is None:
-            self._compile_forward_graph = self._generate_compile_forward_graph()
+            self._compile_forward_graph = torch.compile(
+                self.op_bench.forward_consume, backend="inductor"
+            )
         self._compile_forward_graph(num_runs)
         if gpu_sync:
             torch.accelerator.synchronize()
@@ -196,14 +185,14 @@ class PyTorchOperatorTestCase:
         if print_per_iter:
             for _ in range(num_runs):
                 start_time = time.time()
-                self.output = self.op_bench.forward_impl_eager()
+                self.output = self.op_bench.forward_impl()
                 if gpu_sync:
                     torch.accelerator.synchronize()
                 end_time = time.time()
                 self.time_series.append((end_time - start_time) * 1e3)
         else:
             for _ in range(num_runs):
-                self.output = self.op_bench.forward_impl_eager()
+                self.output = self.op_bench.forward_impl()
             if gpu_sync:
                 torch.accelerator.synchronize()
 

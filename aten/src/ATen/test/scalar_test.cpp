@@ -3,23 +3,16 @@
 #include <iostream>
 #include <random>
 #include <c10/core/SymInt.h>
+#include <c10/util/Exception.h>
 // define constants like M_PI and C keywords for MSVC
-#ifdef _MSC_VER
-#ifndef _USE_MATH_DEFINES
-#define _USE_MATH_DEFINES
-#endif
-#include <math.h>
-#endif
 #include <ATen/ATen.h>
 #include <ATen/Dispatch.h>
 
 // We intentionally test self assignment/move in this file, suppress warnings
 // on them
-#ifndef _MSC_VER
 #pragma GCC diagnostic ignored "-Wpragmas"
 #pragma GCC diagnostic ignored "-Wunknown-warning-option"
 #pragma GCC diagnostic ignored "-Wself-move"
-#endif
 
 #ifdef __clang__
 #pragma clang diagnostic ignored "-Wself-assign-overloaded"
@@ -27,21 +20,6 @@
 
 using std::cout;
 using namespace at;
-
-template<typename scalar_type>
-struct Foo {
-  static void apply(Tensor a, [[maybe_unused]] Tensor b) {
-    scalar_type s = 1;
-    std::stringstream ss;
-    ss << "hello, dispatch: " << a.toString() << s << '\n';
-    auto data = (scalar_type*)a.data_ptr();
-    (void)data;
-  }
-};
-template<>
-struct Foo<Half> {
-  static void apply(Tensor a, Tensor b) {}
-};
 
 void test_overflow() {
   auto s1 = Scalar(M_PI);
@@ -127,9 +105,11 @@ TEST(TestScalar, TestScalar) {
     AT_DISPATCH_ALL_TYPES(x.scalar_type(), "foo", [&] {
       scalar_t s = 1;
       std::stringstream ss;
-      // NOLINTNEXTLINE(cppcoreguidelines-avoid-goto,hicpp-avoid-goto)
-      ASSERT_NO_THROW(
-          ss << "hello, dispatch" << x.toString() << s << '\n');
+      ss << s;
+      // int8_t and uint8_t are character types, so streaming a dispatched
+      // scalar_t writes them as characters unless it is widened first. This
+      // asserted only that the insertion did not throw, which it never does.
+      ASSERT_EQ(ss.str(), "1");
       auto data = (scalar_t*)x.data_ptr();
       (void)data;
     });

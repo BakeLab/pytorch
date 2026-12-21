@@ -13,19 +13,18 @@
 #include <ATen/native/Resize.h>
 #include <ATen/TensorIteratorInternal.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_like.h>
 #include <ATen/ops/empty_strided.h>
-#endif
 
 #include <c10/util/irange.h>
 #include <c10/util/SmallBuffer.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <numeric>
+#include <ranges>
 
 namespace at {
 
@@ -37,7 +36,7 @@ using StrideVector = TensorIteratorBase::StrideVector;
 namespace {
 
 inline void get_base_ptrs(char** ptrs, ArrayRef<OperandInfo> operands) {
-  std::transform(operands.begin(), operands.end(), ptrs, [](const OperandInfo& op) {
+  std::ranges::transform(operands, ptrs, [](const OperandInfo& op) {
     return static_cast<char*>(op.data);
   });
 }
@@ -237,7 +236,7 @@ void TensorIteratorBase::reorder_dimensions() {
   }
 
   // initialize perm with n-1, n-2, ..., 1, 0
-  std::iota(perm_.rbegin(), perm_.rend(), 0);
+  std::ranges::iota(std::views::reverse(perm_), 0);
 
   // Reordering dimensions changes iteration order
   if (enforce_linear_iteration_) {
@@ -1384,6 +1383,7 @@ bool TensorIteratorBase::fast_set_up(const TensorIteratorConfig& config) {
         }
         break;
       }
+    case FastSetupType::NONE:
     default:
       TORCH_INTERNAL_ASSERT(false, "Unsupported fast setup type", std::to_string((int)setup_type));
   }
@@ -1520,15 +1520,7 @@ void TensorIteratorBase::build(TensorIteratorConfig& config) {
     privateuse1_without_storage = !has_storage;
   }
 
-  // XLA and lazy tensors don't have storage, so they don't have an underlying data pointer.
-  // Nothing beyond this point is important for meta functions, so it's fine to exit early here.
-  // Extend the condition to MAIA tensors as MAIA tensors also don't have storage.
-  if (privateuse1_without_storage  ||
-      common_device_.type() == DeviceType::XLA  ||
-      common_device_.type() == DeviceType::IPU  ||
-      common_device_.type() == DeviceType::Lazy ||
-      common_device_.type() == DeviceType::MAIA  ||
-      common_device_.type() == DeviceType::HPU) return;
+  if (privateuse1_without_storage) return;
 
   for (auto& op : operands_) {
     TORCH_INTERNAL_ASSERT(op.tensor_base().defined());
@@ -1698,7 +1690,7 @@ DimCounter::DimCounter(IntArrayRef shape, Range range)
   , range(range)
   , values(shape.size())
   , offset(range.begin) {
-  std::fill(values.begin(), values.end(), 0);
+  std::ranges::fill(values, 0);
   if (range.begin == 0) {
     return;
   }

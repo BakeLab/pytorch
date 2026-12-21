@@ -28,18 +28,18 @@ from torch.testing._internal.common_device_type import (
 )
 
 from torch.testing._internal.common_utils import \
-    (TestCase, run_tests, TEST_SCIPY, IS_MACOS, IS_WINDOWS, slowTest,
+    (TestCase, run_tests, TEST_SCIPY, IS_MACOS, slowTest,
      TEST_WITH_ROCM, IS_FBCODE, IS_REMOTE_GPU, iter_indices,
      make_fullrank_matrices_with_distinct_singular_values,
      freeze_rng_state, IS_SANDCASTLE, TEST_OPT_EINSUM, isRocmArchAnyOf, parametrize, subtest, skipIfTorchDynamo,
      skipIfRocmArch, skipIfRocmVersionInRange, setBlasBackendsToDefaultFinally, setLinalgBackendsToDefaultFinally, serialTest, skipIfRocm,
      skipIfNoLapack,
-     MI200_ARCH, MI300_ARCH, MI350_ARCH, NAVI_ARCH, TEST_CUDA,
+     MI350_ARCH, NAVI_ARCH, TEST_CUDA,
      skipIfNoNvmath, _restore_fp32_precision, _snapshot_fp32_precision, DeterministicGuard)
 from torch.testing._internal.common_device_type import \
     (instantiate_device_type_tests, dtypes, has_cusolver, onlyCPU, skipCPUIfNoLapack, precisionOverride,
      skipCUDAIf,
-     skipCUDAIfNoCusolver, onlyNativeDeviceTypes, dtypesIfCUDA,
+     skipCUDAIfNoCusolver, skipCUDAIfNoLinalgsolver, onlyNativeDeviceTypes, dtypesIfCUDA,
      onlyCUDA, onlyAccelerator, onlyOn, skipMeta, skipCUDAIfNotRocm, skipCUDAIfRocm, dtypesIfMPS, largeTensorTest,
      e4m3_type, e5m2_type, largeMPSBufferTest, preserves_device_selection)
 from torch.testing import make_tensor
@@ -47,8 +47,8 @@ from torch.testing._internal.common_dtype import (
     all_types, all_types_and_complex_and, floating_and_complex_types, integral_types,
     floating_and_complex_types_and, floating_types_and, complex_types,
 )
-from torch.testing._internal.common_cuda import BF16X9_SUPPORTED, CDNA2OrLater, RDNA3OrLater, IS_SM90, SM80OrLater, SM90OrLater, tf32_enabled, tf32_on_and_off, \
-    _get_magma_version, _get_torch_cuda_version, TEST_MULTIGPU, PLATFORM_SUPPORTS_FP8, PLATFORM_SUPPORTS_MX_GEMM, blas_library_context, ROCM_VERSION, \
+from torch.testing._internal.common_cuda import BF16X9_SUPPORTED, IS_SM90, SM80OrLater, SM90OrLater, tf32_enabled, tf32_on_and_off, \
+    TEST_MULTIGPU, PLATFORM_SUPPORTS_FP8, PLATFORM_SUPPORTS_MX_GEMM, blas_library_context, \
     PLATFORM_SUPPORTS_CUBLASLT_GROUPED_GEMM
 from torch.testing._internal.common_quantization import _group_quantize_tensor, _dynamically_quantize_per_channel, \
     _group_quantize_tensor_symmetric
@@ -77,13 +77,7 @@ if TEST_SCIPY:
 def blaslt_supported_device():
     if torch.cuda.is_available():
         if torch.version.hip:
-            archs = ['gfx90a', 'gfx94']
-            if ROCM_VERSION >= (6, 3):
-                archs.extend(['gfx110', 'gfx120'])
-            if ROCM_VERSION >= (6, 5):
-                archs.append('gfx95')
-            if ROCM_VERSION >= (7, 14):
-                archs.append('gfx1250')
+            archs = ['gfx95', 'gfx120', 'gfx1250']
             for arch in archs:
                 if arch in torch.cuda.get_device_properties(0).gcnArchName:
                     return True
@@ -615,7 +609,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                                     r"input tensors but got shapes \[2, 3\] and \[2, 2\]"):
             torch.randn(2, 3, device=device, dtype=dtype).inner(torch.randn(2, 2, device=device, dtype=dtype))
 
-    # Tests torch.outer, and its alias, torch.ger, vs. NumPy
+    # Tests torch.outer vs. NumPy
     @precisionOverride({torch.bfloat16: 1e-1})
     @dtypes(*all_types_and_complex_and(torch.half, torch.bfloat16, torch.bool))
     def test_outer(self, device, dtype):
@@ -633,16 +627,9 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             self.assertEqual(torch.outer(a, b), expected, exact_dtype=False)
             self.assertEqual(torch.Tensor.outer(a, b), expected, exact_dtype=False)
 
-            self.assertEqual(torch.ger(a, b), expected, exact_dtype=False)
-            self.assertEqual(torch.Tensor.ger(a, b), expected, exact_dtype=False)
-
             # test out variant
             out = torch.empty(a.size(0), b.size(0), device=device, dtype=dtype)
             torch.outer(a, b, out=out)
-            self.assertEqual(out, expected, exact_dtype=False)
-
-            out = torch.empty(a.size(0), b.size(0), device=device, dtype=dtype)
-            torch.ger(a, b, out=out)
             self.assertEqual(out, expected, exact_dtype=False)
 
         a = torch.randn(50).to(device=device, dtype=dtype)
@@ -1138,6 +1125,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             with self.assertRaisesRegex(RuntimeError, "Expected all tensors to be on the same device"):
                 torch.linalg.cholesky(A, out=out)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_cholesky_ex(self, device, dtype):
@@ -1293,7 +1281,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
     def test_outer_type_promotion(self, device, dtypes):
         a = torch.randn(5).to(device=device, dtype=dtypes[0])
         b = torch.randn(5).to(device=device, dtype=dtypes[1])
-        for op in (torch.outer, torch.Tensor.outer, torch.ger, torch.Tensor.ger):
+        for op in (torch.outer, torch.Tensor.outer):
             result = op(a, b)
             self.assertEqual(result.dtype, torch.result_type(a, b))
 
@@ -1319,7 +1307,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             b = torch.rand(size[1], device=device)
 
             self.assertEqual(torch.outer(a, b).shape, size)
-            self.assertEqual(torch.ger(a, b).shape, size)
 
             m = torch.empty(size, device=device)
             self.assertEqual(torch.addr(m, a, b).shape, size)
@@ -1329,12 +1316,11 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         b = torch.tensor(6, device=device)
         self.assertRaises(RuntimeError, lambda: torch.outer(a, b))
         self.assertRaises(RuntimeError, lambda: torch.outer(b, a))
-        self.assertRaises(RuntimeError, lambda: torch.ger(a, b))
-        self.assertRaises(RuntimeError, lambda: torch.ger(b, a))
         self.assertRaises(RuntimeError, lambda: torch.addr(m, a, b))
         self.assertRaises(RuntimeError, lambda: torch.addr(m, b, a))
 
     # Tests torch.det and its alias, torch.linalg.det, vs. NumPy
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.double, torch.cdouble)
     def test_det(self, device, dtype):
@@ -1432,6 +1418,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             Href = torch.autograd.functional.hessian(torch.linalg.det, M)
             self.assertEqual(H, Href, atol=1e-9, rtol=1e-7)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     @precisionOverride({torch.float32: 1e-4, torch.complex64: 1e-4})
@@ -1813,7 +1800,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                     continue
 
                 # We need LAPACK or equivalent
-                if ((torch.device(device).type == 'cuda' and not torch.cuda.has_magma and not has_cusolver()) or
+                if ((torch.device(device).type == 'cuda' and not has_cusolver()) or
                    (torch.device(device).type == 'cpu' and not torch._C.has_lapack)):
                     continue
             run_test_case((S, S) , ord, keepdim, norm_dtype)
@@ -1975,6 +1962,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
     # This test compares torch.linalg.norm, torch.linalg.matrix_norm and numpy.linalg.norm to
     # ensure that their matrix norm results match.
     @skipMeta  # https://github.com/pytorch/pytorch/issues/54082
+    @skipCUDAIfNoLinalgsolver
     @dtypes(torch.float, torch.double)
     @precisionOverride({torch.float32: 2e-4})
     def test_norm_matrix(self, device, dtype):
@@ -2011,7 +1999,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                 if dtype == torch.float16 or dtype == torch.bfloat16:
                     continue
                 # We need LAPACK or equivalent
-                if ((torch.device(device).type == 'cuda' and not torch.cuda.has_magma and not has_cusolver()) or
+                if ((torch.device(device).type == 'cuda' and not has_cusolver()) or
                    (torch.device(device).type == 'cpu' and not torch._C.has_lapack)):
                     continue
             run_test_case(make_arg(shape), ord, dim, keepdim)
@@ -2035,6 +2023,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
 
     @skipMeta  # https://github.com/pytorch/pytorch/issues/53739
     @skipCPUIfNoLapack
+    @skipCUDAIfNoLinalgsolver
     @dtypes(*floating_and_complex_types())
     @precisionOverride({torch.float32: 1e-3})
     def test_cond(self, device, dtype):
@@ -2094,6 +2083,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
 
     @skipMeta  # https://github.com/pytorch/pytorch/issues/53739
     @skipCPUIfNoLapack
+    @skipCUDAIfNoLinalgsolver
     @dtypes(*floating_and_complex_types())
     @precisionOverride({torch.float32: 1e-3})
     def test_cond_errors_and_warnings(self, device, dtype):
@@ -2206,6 +2196,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                     run_error_test_case(input, ord, dim, keepdim, error_type, error_regex)
 
     # Test complex number inputs for linalg.norm
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.cfloat, torch.cdouble)
     @precisionOverride({torch.cfloat: 5e-4})
@@ -2519,6 +2510,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                 self.assertEqual(r.dtype, torch.float32)
                 self.assertEqual(r, expected)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double)
     @precisionOverride({torch.float32: 2e-5})
@@ -2544,8 +2536,8 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
 
     # Test that linal.norm gives the same result as numpy when inputs
     # contain extreme values (inf, -inf, nan)
-    @unittest.skipIf(IS_WINDOWS, "Skipped on Windows!")
     @unittest.skipIf(IS_MACOS, "Skipped on MacOS!")
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     def test_norm_extreme_values(self, device):
         vector_ords = [0, 1, 2, 3, inf, -1, -2, -3, -inf]
@@ -2594,6 +2586,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                     self.assertEqual(result, result_n, msg=msg)
 
     # Test degenerate shape results match numpy for linalg.norm vector norms
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.cfloat, torch.cdouble)
     def test_norm_vector_degenerate_shapes(self, device, dtype):
@@ -2627,6 +2620,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                     run_test_case(input, ord, dim, keepdim)
 
     # Test degenerate shape results match numpy for linalg.norm matrix norms
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.cfloat, torch.cdouble)
     def test_norm_matrix_degenerate_shapes(self, device, dtype):
@@ -2729,10 +2723,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         self.assertEqual(result, expected)
 
     @skipCPUIfNoLapack
-    @skipCUDAIf(
-        not TEST_WITH_ROCM and _get_torch_cuda_version() < (12, 8) and not torch.cuda.has_magma,
-        "torch.linalg.eig requires MAGMA for CUDA versions < 12.8",
-    )
     # NumPy computes only in float64 and complex128 precisions
     # for float32 or complex64 results might be very different from float64 or complex128
     @dtypes(torch.float64, torch.complex128)
@@ -2781,10 +2771,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             run_test(shape, symmetric=True)
 
     @onlyCUDA
-    @skipCUDAIf(
-        not TEST_WITH_ROCM and _get_torch_cuda_version() < (12, 8) and not torch.cuda.has_magma,
-        "torch.linalg.eig requires MAGMA for CUDA versions < 12.8",
-    )
     @dtypes(*floating_and_complex_types())
     def test_eig_identity(self, device, dtype):
 
@@ -2844,10 +2830,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
 
 
     @onlyCUDA
-    @skipCUDAIf(
-        not TEST_WITH_ROCM and _get_torch_cuda_version() < (12, 8) and not torch.cuda.has_magma,
-        "torch.linalg.eig requires MAGMA for CUDA versions < 12.8",
-    )
     @dtypes(*floating_and_complex_types())
     def test_eigvals_out_variants(self, device, dtype):
         from torch.testing._internal.common_utils import random_symmetric_matrix
@@ -2889,10 +2871,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
 
 
     @onlyCUDA
-    @skipCUDAIf(
-        not TEST_WITH_ROCM and _get_torch_cuda_version() < (12, 8) and not torch.cuda.has_magma,
-        "torch.linalg.eig requires MAGMA for CUDA versions < 12.8",
-    )
     @dtypes(*floating_and_complex_types())
     def test_eig_out_variants(self, device, dtype):
         from torch.testing._internal.common_utils import random_symmetric_matrix
@@ -2944,10 +2922,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             run_test(shape, symmetric=True)
 
     @skipCPUIfNoLapack
-    @skipCUDAIf(
-        not TEST_WITH_ROCM and _get_torch_cuda_version() < (12, 8) and not torch.cuda.has_magma,
-        "torch.linalg.eig requires MAGMA for CUDA versions < 12.8",
-    )
     @dtypes(*floating_and_complex_types())
     def test_eig_errors_and_warnings(self, device, dtype):
         # eig requires the input to be at least 2 dimensional tensor
@@ -3009,10 +2983,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                 torch.linalg.eig(a, out=(out_w, out_v))
 
     @skipCPUIfNoLapack
-    @skipCUDAIf(
-        not TEST_WITH_ROCM and _get_torch_cuda_version() < (12, 8) and not torch.cuda.has_magma,
-        "torch.linalg.eig requires MAGMA for CUDA versions < 12.8",
-    )
     @dtypes(*floating_and_complex_types())
     def test_eig_with_nan(self, device, dtype):
         for val in [np.inf, np.nan]:
@@ -3024,10 +2994,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                     torch.linalg.eig(a)
 
     @skipCPUIfNoLapack
-    @skipCUDAIf(
-        not TEST_WITH_ROCM and _get_torch_cuda_version() < (12, 8) and not torch.cuda.has_magma,
-        "torch.linalg.eig requires MAGMA for CUDA versions < 12.8",
-    )
     @dtypes(*floating_and_complex_types())
     def test_eig_does_not_modify_input(self, device, dtype):
         # https://github.com/pytorch/pytorch/issues/202629
@@ -3041,10 +3007,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                 self.assertEqual(a, a_orig)
 
     @skipCPUIfNoLapack
-    @skipCUDAIf(
-        not TEST_WITH_ROCM and _get_torch_cuda_version() < (12, 8) and not torch.cuda.has_magma,
-        "torch.linalg.eig requires MAGMA for CUDA versions < 12.8",
-    )
     # NumPy computes only in float64 and complex128 precisions
     # for float32 or complex64 results might be very different from float64 or complex128
     @dtypes(torch.float64, torch.complex128)
@@ -3091,10 +3053,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
 
 
     @skipCPUIfNoLapack
-    @skipCUDAIf(
-        not TEST_WITH_ROCM and _get_torch_cuda_version() < (12, 8) and not torch.cuda.has_magma,
-        "torch.linalg.eig requires MAGMA for CUDA versions < 12.8",
-    )
     @dtypes(*floating_and_complex_types())
     def test_eigvals_errors_and_warnings(self, device, dtype):
         # eig requires the input to be at least 2 dimensional tensor
@@ -3137,6 +3095,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             with self.assertRaisesRegex(RuntimeError, "tensors to be on the same device"):
                 torch.linalg.eigvals(a, out=out_w)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     def test_norm_old(self, device):
         def gen_error_message(input_size, p, keepdim, dim=None):
@@ -3233,6 +3192,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                 result_check = torch.linalg.norm(x, ord=ord)
                 self.assertEqual(result, result_check)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     def test_norm_complex_old(self, device):
         def gen_error_message(input_size, p, keepdim, dim=None):
@@ -3307,6 +3267,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                     self.assertEqual(a_norm_fro, a_norm_2)
 
     @skipIfTorchDynamo("Not a TorchDynamo suitable test")
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     def test_nuclear_norm_axes_small_brute_force_old(self, device):
         def check_single_nuclear_norm(x, axes):
@@ -3383,6 +3344,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                             x = torch.randn(7 * r, 5 * o, 11 * n, 2 * m, device=device)[::7, ::5, ::11, ::2]
                             check_single_nuclear_norm(x, axes)
 
+    @skipCUDAIfNoLinalgsolver
     def test_nuclear_norm_exceptions_old(self, device):
         for lst in [], [1], [1, 2]:
             x = torch.tensor(lst, dtype=torch.double, device=device)
@@ -3402,9 +3364,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
     )
     def test_svd_lowrank(self, device, dtype):
         from torch.testing._internal.common_utils import random_lowrank_matrix, random_sparse_matrix
-
-        if torch.version.hip and torch.device(device).type == "cuda" and dtype is torch.complex128:
-            self.skipTest("linalg.svd of the projected complex128 matrix fails to converge on ROCm")
 
         def run_subtest(actual_rank, matrix_size, batches, device, svd_lowrank, **options):
             density = options.pop('density', 1)
@@ -3471,7 +3430,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
     @dtypes(*floating_and_complex_types())
     @serialTest()
     def test_svd(self, device, dtype):
-        # tests linalg.svd, svd, linalg.svdvals
+        # tests linalg.svd, linalg.svdvals
         make_arg = partial(make_tensor, dtype=dtype, device=device)
 
         backends = ["default"]
@@ -3505,16 +3464,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                 self.assertEqual(mul_svd_factors(U_f[..., :k], S_f, Vh_f[..., :k, :]), A)
 
                 S_s = torch.linalg.svdvals(A, driver=driver)
-                self.assertEqual(S_s, S)
-
-                U, S, V = torch.svd(A, some=True)
-                self.assertEqual(mul_svd_factors(U, S, V.mH), A)
-
-                U_f, S_f, V_f = torch.svd(A, some=False)
-                self.assertEqual(S_f, S)
-                self.assertEqual(mul_svd_factors(U_f[..., :k], S_f, V_f[..., :, :k].mH), A)
-
-                S_s = torch.svd(A, compute_uv=False).S
                 self.assertEqual(S_s, S)
 
     def _svd_driver_calls(self, A, driver):
@@ -3635,10 +3584,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                         self.assertEqual(actual, result)
 
     @skipCPUIfNoLapack
-    @skipCUDAIf(
-        not TEST_WITH_ROCM and _get_torch_cuda_version() < (12, 8) and not torch.cuda.has_magma,
-        "torch.linalg.eig requires MAGMA for CUDA versions < 12.8",
-    )
     @dtypes(torch.complex128)
     def test_invariance_error_spectral_decompositions(self, device, dtype):
         make_arg = partial(make_tensor, device=device, dtype=dtype, requires_grad=True)
@@ -3861,7 +3806,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                     expected_inv_list.append(torch_inverse(mat))
                 expected_inv = torch.stack(expected_inv_list).view(*batches, n, n)
                 if self.device_type == 'cuda' and dtype in [torch.float32, torch.complex64]:
-                    # single-inverse is done using cuSOLVER, while batched inverse is done using MAGMA
                     # individual values can be significantly different for fp32, hence rather high rtol is used
                     # the important thing is that torch_inverse passes above checks with identity
                     self.assertEqual(matrix_inverse, expected_inv, atol=1e-1, rtol=1e-2)
@@ -3893,6 +3837,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                         batches, n
                     )
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_inv_ex_info_device(self, device, dtype):
@@ -3900,6 +3845,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         info = torch.linalg.inv_ex(A).info
         self.assertTrue(info.device == A.device)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_inv_ex_singular(self, device, dtype):
@@ -3927,6 +3873,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             torch.linalg.inv_ex(A, check_errors=True)
 
     @slowTest
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     @precisionOverride({torch.float32: 2e-3, torch.complex64: 2e-3,
@@ -3947,6 +3894,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             test_inverse_many_batches_helper(torch_inverse, 5, 256)
             test_inverse_many_batches_helper(torch_inverse, 3, 512)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @onlyNativeDeviceTypes   # TODO: XLA doesn't raise exception
     @dtypes(*floating_and_complex_types())
@@ -3967,6 +3915,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             run_test_singular_input(*params)
 
     @unittest.skipIf(IS_FBCODE or IS_SANDCASTLE, "Test fails for float64 on GPU (P100, V100) on Meta infra")
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @onlyNativeDeviceTypes   # TODO: XLA doesn't raise exception
     @dtypes(*floating_and_complex_types())
@@ -3979,6 +3928,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             torch.inverse(x)
 
     @precisionOverride({torch.float32: 1e-3, torch.complex64: 1e-3, torch.float64: 1e-7, torch.complex128: 1e-7})
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_pinv(self, device, dtype):
@@ -4038,6 +3988,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             run_test_main(A, hermitian)
             run_test_numpy(A, hermitian)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_pinv_errors_and_warnings(self, device, dtype):
@@ -4089,6 +4040,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         with self.assertRaisesRegex(RuntimeError, "rtol tensor of complex type is not supported"):
             torch.linalg.pinv(a, rtol=rtol)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     @skipIfTorchDynamo("https://github.com/pytorch/pytorch/issues/129882")
@@ -4157,6 +4109,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         A = make_A(*A_dims)
         return b, A
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     @precisionOverride({torch.float32: 1e-3, torch.complex64: 1e-3})
@@ -4192,6 +4145,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         for n, batch, rhs in itertools.product(ns, batches, nrhs):
             run_test(n, batch, rhs)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_solve_batched_broadcasting(self, device, dtype):
@@ -4212,6 +4166,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         run_test((4, 4), (2, 1, 3, 4, 2))  # broadcasting A
         run_test((1, 3, 1, 4, 4), (2, 1, 3, 4, 5))  # broadcasting A & B
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.cfloat, torch.cdouble)
     @precisionOverride({torch.float: 1e-4, torch.cfloat: 1e-4})
@@ -4234,6 +4189,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         for a_shape, d in itertools.product(a_shapes, dims):
             run_test(a_shape, d)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.cfloat, torch.cdouble)
     def test_tensorsolve_empty(self, device, dtype):
@@ -4243,6 +4199,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         x = torch.linalg.tensorsolve(a, b)
         self.assertEqual(torch.tensordot(a, x, dims=len(x.shape)), b)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float32)
     def test_tensorsolve_errors_and_warnings(self, device, dtype):
@@ -4275,6 +4232,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             with self.assertRaisesRegex(RuntimeError, "tensors to be on the same device"):
                 torch.linalg.tensorsolve(a, b, out=out)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_tensorinv(self, device, dtype):
@@ -4316,6 +4274,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         run_test((3, 2, 1, 2, 12), ind=4)
 
     @skipMeta  # See https://github.com/pytorch/pytorch/issues/53739
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_tensorinv_empty(self, device, dtype):
@@ -4326,6 +4285,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             self.assertEqual(a_inv.shape, a.shape[ind:] + a.shape[:ind])
 
     @skipMeta  # See https://github.com/pytorch/pytorch/issues/53739
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_tensorinv_errors_and_warnings(self, device, dtype):
@@ -4377,6 +4337,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         check_out((12, 3, 4), ind=1)
         check_out((3, 8, 24), ind=2)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_tensorinv_singular_input(self, device, dtype):
@@ -4469,6 +4430,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         self._test_dot_vdot_invalid_args(device, torch.dot)
         self._test_dot_vdot_invalid_args(device, torch.dot, complex_dtypes=True)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_matrix_rank(self, device, dtype):
@@ -4511,6 +4473,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         for (shape0, shape1), batch in zip(itertools.product(shapes, reversed(shapes)), batches):
             run_test(shape0, shape1, batch)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_matrix_rank_atol(self, device, dtype):
@@ -4539,6 +4502,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         for (shape0, shape1), batch in zip(itertools.product(shapes, reversed(shapes)), batches):
             run_test_atol(shape0, shape1, batch)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float64)
     def test_matrix_rank_atol_rtol(self, device, dtype):
@@ -4564,6 +4528,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             result = torch.linalg.matrix_rank(a, atol=tol_value, rtol=tol_value)
             self.assertEqual(result, 2)  # there are 2 singular values above max(0.81, 1.5*0.81)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_matrix_rank_empty(self, device, dtype):
@@ -4600,6 +4565,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             run_test(0, 3, batch)
             run_test(3, 0, batch)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_matrix_rank_out_errors_and_warnings(self, device, dtype):
@@ -4625,6 +4591,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             self.assertEqual(len(w), 1)
             self.assertTrue("An output with one or more elements was resized" in str(w[-1].message))
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_matrix_rank_basic(self, device, dtype):
@@ -4637,21 +4604,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         a[5, 5] = 0
         self.assertEqual(matrix_rank(a).item(), 9)
         self.assertEqual(matrix_rank(a, hermitian=True).item(), 9)
-
-    @onlyNativeDeviceTypes
-    @dtypes(torch.double)
-    # This tests only the cases where torch.chain_matmul differs from torch.linalg.multi_dot which this is an "alias" for.
-    def test_chain_matmul(self, device, dtype):
-        # chain_matmul accepts a single input tensor while multi_dot does not
-        t = make_tensor((2, 2), dtype=dtype, device=device)
-        self.assertEqual(t, torch.chain_matmul(t))
-        with self.assertRaisesRegex(RuntimeError, r"chain_matmul\(\): Expected one or more matrices"):
-            torch.chain_matmul()
-
-        # chain_matmul expects all tensors to be 2D whereas multi_dot allows the first and last tensors to
-        # be either 1D or 2D
-        with self.assertRaisesRegex(RuntimeError, r"Tensor dimension is 1, expected 2 instead"):
-            torch.chain_matmul(make_tensor(1, dtype=dtype, device=device), make_tensor(1, dtype=dtype, device=device))
 
     @onlyNativeDeviceTypes
     @dtypes(torch.double, torch.cdouble)
@@ -6271,8 +6223,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_linalg_lu_family(self, device, dtype):
-        # Tests torch.lu
-        #       torch.linalg.lu_factor
+        # Tests torch.linalg.lu_factor
         #       torch.linalg.lu_factor_ex
         #       torch.lu_unpack
         #       torch.linalg.lu_solve
@@ -6344,7 +6295,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         sizes = ((3, 3), (5, 5), (4, 2), (3, 4), (0, 0), (0, 1), (1, 0))
         batches = ((0,), (), (1,), (2,), (3,), (1, 0), (3, 5))
         pivots = (True, False) if self.device_type != "cpu" else (True,)
-        fns = (partial(torch.lu, get_infos=True), torch.linalg.lu_factor, torch.linalg.lu_factor_ex)
+        fns = (torch.linalg.lu_factor, torch.linalg.lu_factor_ex)
         for ms, batch, pivot, singular, fn in itertools.product(sizes, batches, pivots, (True, False), fns):
             shape = batch + ms
             A = make_arg(shape) if singular else make_arg_full(*shape)
@@ -6353,9 +6304,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                 continue
             run_test(A, pivot, singular, fn)
 
-            # Reproducer of a magma bug,
-            # see https://bitbucket.org/icl/magma/issues/13/getrf_batched-kernel-produces-nans-on
-            # This is also a bug in cuSOLVER < 11.3
+            # Reproducer of a bug in cuSOLVER < 11.3
             if (dtype == torch.double
                and singular):
                 A = torch.ones(batch + ms, dtype=dtype, device=device)
@@ -6367,7 +6316,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
 
         if self.device_type == 'cpu':
             # Error checking, no pivoting variant on CPU
-            fns = [torch.lu, torch.linalg.lu_factor, torch.linalg.lu_factor_ex, torch.linalg.lu]
+            fns = [torch.linalg.lu_factor, torch.linalg.lu_factor_ex, torch.linalg.lu]
             for f in fns:
                 with self.assertRaisesRegex(RuntimeError, 'LU without pivoting is not implemented on the CPU'):
                     f(torch.empty(1, 2, 2), pivot=False)
@@ -6411,6 +6360,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                         self.assertEqual(B_left, X @ A_adj)
 
     @skipCPUIfNoLapack
+    @skipCUDAIfNoLinalgsolver
     @dtypes(torch.double)
     def test_lu_unpack_check_input(self, device, dtype):
         x = torch.rand(5, 5, 5, device=device, dtype=dtype)
@@ -6433,6 +6383,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         p, l, u = torch.lu_unpack(lu_data, lu_pivots, unpack_data=False, unpack_pivots=False)
         self.assertTrue(p.numel() == 0 and l.numel() == 0 and u.numel() == 0)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.double)
     def test_lobpcg_basic(self, device, dtype):
@@ -6746,7 +6697,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         torch.matmul(a, b, out=c)
         self.assertEqual(c, cpu_result)
 
-    @unittest.skipIf(IS_WINDOWS, "Skipped on Windows!")
     @unittest.skipIf(SM90OrLater and not TEST_WITH_ROCM, "Expected failure on sm90")
     @unittest.skipIf(IS_FBCODE and IS_REMOTE_GPU, "cublas runtime error")
     @onlyCUDA
@@ -6759,10 +6709,8 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         lambda p: not TEST_WITH_ROCM and _get_torch_cuda_version() >= (13, 0) and (not p['use_transpose_a']) and (not p['use_transpose_b']),
     )
     def test__int_mm(self, device, k, n, use_transpose_a, use_transpose_b):
-        # Skip specific failing cases on CUDA 13.0
-        if (not TEST_WITH_ROCM) and _get_torch_cuda_version() >= (13, 0):
-            if not use_transpose_a and not use_transpose_b:
-                self.skipTest("xfail on CUDA 13 until cuBLAS adds the supported kernel")
+        if not TEST_WITH_ROCM and not use_transpose_a and not use_transpose_b:
+            self.skipTest("xfail on CUDA 13 until cuBLAS adds the supported kernel")
 
         def genf_int_float(x, y, use_transpose):
             if use_transpose:
@@ -6825,7 +6773,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                                                 "CUDA error: CUBLAS_STATUS_NOT_SUPPORTED when calling cublasLtMatmul"):
                         _test(17, k, n, use_transpose_a, use_transpose_b)
 
-    @unittest.skipIf(IS_WINDOWS, "Skipped on Windows!")
     @unittest.skipIf(IS_FBCODE and IS_REMOTE_GPU, "cublas runtime error")
     @onlyCUDA
     def test__int_mm_errors(self, device):
@@ -6864,7 +6811,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                                r"Expected result.size\(0\) to be 17 but got 16",
                                lambda: torch._int_mm(genf_int(17, 8), genf_int(8, 32), out=genf_int(16, 31).int()))
 
-    @unittest.skipIf(IS_WINDOWS, "Skipped on Windows!")
     @unittest.skipIf(IS_FBCODE and IS_REMOTE_GPU, "cublas runtime error")
     @onlyNativeDeviceTypes
     @parametrize("m", [32, 64])
@@ -6881,9 +6827,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
     def test__int4_mm(self, device, m, k, n):
         if self.device_type == 'cuda' and not SM80OrLater:
             self.skipTest("requires SM80 or later")
-
-        if TEST_WITH_ROCM and self.device_type == 'cuda' and not (CDNA2OrLater() or RDNA3OrLater()):
-            self.skipTest("_convert_weight_to_int4pack_cuda is supported only for CDNA2 or later, or RDNA3 or later")
 
         q_group = 32
         inner_k_tiles = 2
@@ -6914,13 +6857,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                 c = torch._weight_int4pack_mm_for_cpu(
                     a, b_int4pack, q_group, b_scales_and_zeros
                 )
-                # test wrapper
-                q_group_t = torch.tensor(q_group, dtype=torch.int64, device=device)
-                c_2 = torch.ops.quantized.int4mm_packed_weight_cpu(
-                    a, b_int4pack, q_group_t, b_scales_and_zeros
-                )
-                if not torch.equal(c, c_2):
-                    raise AssertionError("c and c_2 should be equal")
                 return c
             else:
                 self.assertTrue(b_int4pack.dtype is torch.int32)
@@ -6941,7 +6877,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             mean_err = ((res - ref).abs() / ref).mean()
             self.assertTrue(mean_err < 0.05)
 
-    @unittest.skipIf(IS_WINDOWS, "Skipped on Windows!")
     @unittest.skipIf(IS_FBCODE and IS_REMOTE_GPU, "cublas runtime error")
     @onlyNativeDeviceTypes
     @parametrize("m", [32, 64])
@@ -6958,9 +6893,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
     def test_compile_int4_mm(self, device, m, k, n):
         if self.device_type == 'cuda' and not SM80OrLater:
             self.skipTest("requires SM80 or later")
-
-        if TEST_WITH_ROCM and self.device_type == 'cuda' and not (CDNA2OrLater() or RDNA3OrLater()):
-            self.skipTest("_convert_weight_to_int4pack_cuda supported only for CDNA2 or later, or RDNA3 or later")
 
         q_group = 32
         inner_k_tiles = 2
@@ -7460,23 +7392,17 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         self.assertEqual(out_tensor, ref)
         res3 = out_tensor.clone()
 
-        with self.assertWarnsOnceRegex(
-                UserWarning, f"This overload of {func}_ is deprecated"):
-            getattr(out_tensor, func + "_")(1, b1, b2)
+        getattr(out_tensor, func + "_")(b1, b2, beta=1)
         self.assertEqual(out_tensor, ref * 2)
         getattr(res3, func + "_")(b1, b2, beta=1)
         self.assertEqual(out_tensor, res3)
 
-        with self.assertWarnsOnceRegex(
-                UserWarning, f"This overload of {func}_ is deprecated"):
-            getattr(out_tensor, func + "_")(1., .5, b1, b2)
+        getattr(out_tensor, func + "_")(b1, b2, beta=1., alpha=.5)
         self.assertEqual(out_tensor, ref * 2.5)
         getattr(res3, func + "_")(b1, b2, beta=1., alpha=.5)
         self.assertEqual(out_tensor, res3)
 
-        with self.assertWarnsOnceRegex(
-                UserWarning, f"This overload of {func} is deprecated"):
-            self.assertEqual(out_tensor, getattr(torch, func)(1, out_tensor, 0, b1, b2))
+        self.assertEqual(out_tensor, getattr(torch, func)(out_tensor, b1, b2, beta=1, alpha=0))
 
         res4 = getattr(torch, func)(out_tensor, b1, b2, beta=1, alpha=.5)
         self.assertEqual(res4, ref * 3)
@@ -7605,6 +7531,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             self._test_addbmm_baddbmm("baddbmm", b1, b2, ref, out_tensor)
 
     @precisionOverride({torch.float32: 5e-3, torch.complex64: 1e-3})
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_pinverse(self, device, dtype):
@@ -7613,16 +7540,16 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
 
         def run_test(M):
             # Testing against definition for pseudo-inverses
-            MPI = torch.pinverse(M)
-            MPI_ = MPI.cpu().numpy()
+            pinv = torch.pinverse(M)
+            pinv_ = pinv.cpu().numpy()
             M_ = M.cpu().numpy()
             if M.numel() > 0:
-                self.assertEqual(M_, np.matmul(np.matmul(M_, MPI_), M_))
-                self.assertEqual(MPI_, np.matmul(np.matmul(MPI_, M_), MPI_))
-                self.assertEqual(np.matmul(M_, MPI_), np.matmul(M_, MPI_).swapaxes(-2, -1).conj())
-                self.assertEqual(np.matmul(MPI_, M_), np.matmul(MPI_, M_).swapaxes(-2, -1).conj())
+                self.assertEqual(M_, np.matmul(np.matmul(M_, pinv_), M_))
+                self.assertEqual(pinv_, np.matmul(np.matmul(pinv_, M_), pinv_))
+                self.assertEqual(np.matmul(M_, pinv_), np.matmul(M_, pinv_).swapaxes(-2, -1).conj())
+                self.assertEqual(np.matmul(pinv_, M_), np.matmul(pinv_, M_).swapaxes(-2, -1).conj())
             else:
-                self.assertEqual(M.shape, MPI.shape[:-2] + (MPI.shape[-1], MPI.shape[-2]))
+                self.assertEqual(M.shape, pinv.shape[:-2] + (pinv.shape[-1], pinv.shape[-2]))
         for sizes in [(5, 5), (3, 5, 5), (3, 7, 5, 5),  # square matrices
                       (3, 2), (5, 3, 2), (7, 5, 3, 2),  # fat matrices
                       (2, 3), (5, 2, 3), (7, 5, 2, 3),  # thin matrices
@@ -7639,6 +7566,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                              atol=1e-7, rtol=0, msg='pseudo-inverse for invertible matrix')
 
     @skipCPUIfNoLapack
+    @skipCUDAIfNoLinalgsolver
     @dtypes(torch.double, torch.cdouble)
     def test_matrix_power_non_negative(self, device, dtype):
         def check(*size):
@@ -7655,6 +7583,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         check(2, 3, 3)
 
     @skipCPUIfNoLapack
+    @skipCUDAIfNoLinalgsolver
     @dtypes(torch.double, torch.cdouble)
     def test_matrix_power_negative(self, device, dtype):
         make_fullrank = make_fullrank_matrices_with_distinct_singular_values
@@ -7674,6 +7603,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         check(2, 3, 3)
         check(2, 3, 5, 5)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.complex64)
     def test_linalg_matrix_exp_utils(self, device, dtype):
@@ -7728,6 +7658,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                 tens.imag = torch.matrix_exp(tens.imag)
                 self.assertFalse(len(w))
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.cfloat, torch.cdouble)
     def test_linalg_matrix_sqrth(self, device, dtype):
@@ -7739,6 +7670,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             self.assertEqual(x, x.mH)
             self.assertEqual(x @ x, a, atol=2e-4, rtol=2e-4)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.double, torch.cdouble)
     def test_linalg_matrix_sqrth_autograd(self, device, dtype):
@@ -7755,6 +7687,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         self.assertTrue(torch.autograd.gradcheck(f, (a,), check_undefined_grad=False))
         self.assertTrue(torch.autograd.gradgradcheck(f, (a,), check_undefined_grad=False))
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.double, torch.cdouble)
     def test_linalg_matrix_sqrth_grad_stable_at_degeneracy(self, device, dtype):
@@ -7771,12 +7704,14 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         x.backward(torch.randn(n, n, dtype=dtype, device=device))
         self.assertTrue(torch.isfinite(a.grad).all())
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.cfloat)
     def test_linalg_matrix_sqrth_errors(self, device, dtype):
         with self.assertRaisesRegex(RuntimeError, "must be batches of square matrices"):
             torch.linalg.matrix_sqrth(torch.randn(2, 3, device=device, dtype=dtype))
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.cfloat, torch.cdouble)
     def test_linalg_matrix_sqrth_psd_boundary(self, device, dtype):
@@ -7787,6 +7722,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         self.assertTrue(torch.isfinite(x).all())
         self.assertEqual(x @ x, a, atol=2e-4, rtol=2e-4)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.complex64, torch.complex128)
     def test_linalg_matrix_exp_boundary_cases(self, device, dtype):
@@ -7805,6 +7741,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         x = torch.randn(3, 3, 1, 1)
         self.assertEqual(expm(x), x.exp())
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.complex64, torch.complex128)
     def test_matrix_exp_backward_input_validation(self, device, dtype):
@@ -7819,6 +7756,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         with self.assertRaisesRegex(RuntimeError, "must be batches of square matrices"):
             torch.ops.aten.matrix_exp_backward(non_square, grad_non_square)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.complex64, torch.complex128)
     def test_linalg_matrix_exp_perverse_nan_values(self, device, dtype):
@@ -7842,6 +7780,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         self.assertTrue(torch.isnan(expm(x)).any())
 
     @slowTest
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.cfloat, torch.cdouble)
     def test_linalg_matrix_exp_analytic(self, device, dtype):
@@ -7951,6 +7890,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         run_test(3, 3, 100, 100)
         run_test(3, 3, 200, 200)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.cfloat, torch.cdouble)
     def test_linalg_matrix_exp_small_rotation(self, device, dtype):
@@ -8033,6 +7973,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         run_test(3, 3, 4, 4)
         run_test(3, 3, 5, 5)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float, torch.double, torch.cfloat, torch.cdouble)
     def test_linalg_matrix_exp_compare_with_taylor(self, device, dtype):
@@ -8131,6 +8072,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         run_test(3, 3, 4, 4)
         run_test(3, 3, 5, 5)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     @precisionOverride({torch.float32: 1e-3, torch.complex64: 1e-3,
@@ -8182,6 +8124,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             run_test(matsize, batchdims, mat_chars=['hermitian', 'hermitian_pd', 'hermitian_psd'])
             run_test(matsize, batchdims, mat_chars=['singular', 'non_singular'])
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(*floating_and_complex_types())
     def test_slogdet_errors_and_warnings(self, device, dtype):
@@ -8221,7 +8164,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
 
     # FIXME One of the backends of lu_factor fails in windows. I haven't investigated which or why
     # https://github.com/pytorch/pytorch/issues/75225
-    @unittest.skipIf(IS_WINDOWS, "Skipped on Windows!")
     @skipCPUIfNoLapack
     @dtypes(torch.double)
     def test_det_logdet_slogdet(self, device, dtype):
@@ -8378,7 +8320,8 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             test((torch.randn(n, n, n + 1, dtype=dtype, device=device) * scale)[:, 2, 1:])
             # det = 0
             r = torch.randn(n, n, dtype=dtype, device=device) * scale
-            u, s, v = r.svd()
+            u, s, vh = torch.linalg.svd(r, full_matrices=False)
+            v = vh.mH
             if reference_slogdet(u)[0] < 0:
                 u = -u
             if reference_slogdet(v)[0] < 0:
@@ -8390,10 +8333,12 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         # Small values to test numerical stability. Note that we don't scale
         # this matrix.
         r = torch.randn(512, 512, dtype=dtype, device=device)
-        u, s, v = r.svd()
+        u, s, vh = torch.linalg.svd(r, full_matrices=False)
+        v = vh.mH
         s.fill_(1. / (100 * s.numel()))
         test(u.mm(s.diag()).mm(v))
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.double)
     def test_det_logdet_slogdet_batched(self, device, dtype):
@@ -8683,113 +8628,6 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
         for indices in itertools.product((True, False), repeat=2):
             verify_batched_matmul(*indices)
 
-    def lu_solve_test_helper(self, A_dims, b_dims, pivot, device, dtype):
-        make_fullrank = make_fullrank_matrices_with_distinct_singular_values
-        make_A = partial(make_fullrank, device=device, dtype=dtype)
-
-        b = torch.randn(*b_dims, dtype=dtype, device=device)
-        A = make_A(*A_dims)
-        LU_data, LU_pivots, info = torch.linalg.lu_factor_ex(A)
-        self.assertEqual(info, torch.zeros_like(info))
-        return b, A, LU_data, LU_pivots
-
-    @skipCPUIfNoLapack
-    @skipCUDAIfNoCusolver
-    @dtypes(*floating_and_complex_types())
-    @precisionOverride({torch.float32: 1e-3, torch.complex64: 1e-3,
-                        torch.float64: 1e-8, torch.complex128: 1e-8})
-    def test_lu_solve(self, device, dtype):
-        def sub_test(pivot):
-            for k, n in zip([2, 3, 5], [3, 5, 7]):
-                b, A, LU_data, LU_pivots = self.lu_solve_test_helper((n, n), (n, k), pivot, device, dtype)
-                x = torch.lu_solve(b, LU_data, LU_pivots)
-                self.assertEqual(b, np.matmul(A.cpu(), x.cpu()))
-
-        sub_test(True)
-        if self.device_type != 'cpu':
-            sub_test(False)
-
-    @skipCPUIfNoLapack
-    @skipCUDAIfNoCusolver
-    @dtypes(*floating_and_complex_types())
-    @precisionOverride({torch.float32: 1e-3, torch.complex64: 1e-3,
-                        torch.float64: 1e-8, torch.complex128: 1e-8})
-    def test_lu_solve_batched(self, device, dtype):
-        def sub_test(pivot):
-            def lu_solve_batch_test_helper(A_dims, b_dims, pivot):
-                b, A, LU_data, LU_pivots = self.lu_solve_test_helper(A_dims, b_dims, pivot, device, dtype)
-                x_exp_list = []
-                for i in range(b_dims[0]):
-                    x_exp_list.append(torch.lu_solve(b[i], LU_data[i], LU_pivots[i]))
-                x_exp = torch.stack(x_exp_list)  # Stacked output
-                x_act = torch.lu_solve(b, LU_data, LU_pivots)  # Actual output
-                self.assertEqual(x_exp, x_act)  # Equality check
-                Ax = np.matmul(A.cpu(), x_act.cpu())
-                self.assertEqual(b, Ax)
-
-            for batchsize in [1, 3, 4]:
-                lu_solve_batch_test_helper((batchsize, 5, 5), (batchsize, 5, 10), pivot)
-
-        # Tests tensors with 0 elements
-        b = torch.randn(3, 0, 3, dtype=dtype, device=device)
-        A = torch.randn(3, 0, 0, dtype=dtype, device=device)
-        LU_data, LU_pivots = torch.linalg.lu_factor(A)
-        self.assertEqual(torch.empty_like(b), b.lu_solve(LU_data, LU_pivots))
-
-        sub_test(True)
-        if self.device_type != 'cpu':
-            sub_test(False)
-
-    @slowTest
-    @skipCPUIfNoLapack
-    @skipCUDAIfNoCusolver
-    @skipIfRocmVersionInRange([10, 2], [10, 3], "rocSOLVER gesvdj fails for batch > 65536, fixed by rocm-libraries#14170")
-    @dtypes(*floating_and_complex_types())
-    def test_lu_solve_batched_many_batches(self, device, dtype):
-        def run_test(A_dims, b_dims):
-            b, A, LU_data, LU_pivots = self.lu_solve_test_helper(A_dims, b_dims, True, device, dtype)
-            x = torch.lu_solve(b, LU_data, LU_pivots)
-            Ax = torch.matmul(A, x)
-            self.assertEqual(Ax, b.expand_as(Ax))
-
-        run_test((65536, 5, 5), (65536, 5, 10))
-        run_test((262144, 5, 5), (262144, 5, 10))
-
-    @skipCPUIfNoLapack
-    @skipCUDAIfNoCusolver
-    @dtypes(*floating_and_complex_types())
-    def test_lu_solve_batched_broadcasting(self, device, dtype):
-        make_fullrank = make_fullrank_matrices_with_distinct_singular_values
-        make_A = partial(make_fullrank, device=device, dtype=dtype)
-
-        def run_test(A_dims, b_dims, pivot=True):
-            A_matrix_size = A_dims[-1]
-            A_batch_dims = A_dims[:-2]
-            A = make_A(*A_batch_dims, A_matrix_size, A_matrix_size)
-            b = make_tensor(b_dims, dtype=dtype, device=device)
-            x_exp = np.linalg.solve(A.cpu(), b.cpu())
-            LU_data, LU_pivots = torch.linalg.lu_factor(A)
-            x = torch.lu_solve(b, LU_data, LU_pivots)
-            self.assertEqual(x, x_exp)
-
-        # test against numpy.linalg.solve
-        run_test((2, 1, 3, 4, 4), (2, 1, 3, 4, 6))  # no broadcasting
-        run_test((2, 1, 3, 4, 4), (4, 6))  # broadcasting b
-        run_test((4, 4), (2, 1, 3, 4, 2))  # broadcasting A
-        run_test((1, 3, 1, 4, 4), (2, 1, 3, 4, 5))  # broadcasting A & b
-
-    @onlyAccelerator
-    @dtypes(*floating_and_complex_types())
-    # this tests https://github.com/pytorch/pytorch/issues/36921
-    def test_lu_solve_large_matrices(self, device, dtype):
-        def run_test(A_dims, b_dims):
-            b, A, LU_data, LU_pivots = self.lu_solve_test_helper(A_dims, b_dims, True, device, dtype)
-            x = torch.lu_solve(b, LU_data, LU_pivots)
-            Ax = torch.matmul(A, x)
-            self.assertEqual(Ax, b.expand_as(Ax))
-
-        run_test((1, 1), (1, 1, 1025))
-
     @skipCPUIfNoLapack
     def test_pca_lowrank(self, device):
         from torch.testing._internal.common_utils import random_lowrank_matrix, random_sparse_matrix
@@ -8864,6 +8702,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
 
     # Ensure that nuclear_norm's out variant gives the same result as the non-out
     @onlyNativeDeviceTypes
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @dtypes(torch.float32, torch.float64)
     def test_nuclear_norm_out(self, device, dtype):
@@ -8881,11 +8720,11 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                 x = torch.randn(*input_size, device=device, dtype=dtype)
                 result_out = torch.empty(0, device=device, dtype=dtype)
                 if dim is None:
-                    result = torch.nuclear_norm(x, keepdim=keepdim)
-                    torch.nuclear_norm(x, keepdim=keepdim, out=result_out)
+                    result = torch.norm(x, p="nuc", keepdim=keepdim)
+                    torch.norm(x, p="nuc", keepdim=keepdim, out=result_out)
                 else:
-                    result = torch.nuclear_norm(x, keepdim=keepdim, dim=dim)
-                    torch.nuclear_norm(x, keepdim=keepdim, dim=dim, out=result_out)
+                    result = torch.norm(x, p="nuc", dim=dim, keepdim=keepdim)
+                    torch.norm(x, p="nuc", dim=dim, keepdim=keepdim, out=result_out)
                 self.assertEqual(result, result_out, msg=msg)
 
     @skipCUDAIfNoCusolver
@@ -8939,6 +8778,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             self.assertEqual(qr.stride(), strides)
             self.assertEqual(tau.stride(), tau_strides)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     def test_lapack_empty(self, device):
         # FIXME: these are just a selection of LAPACK functions -- we need a general strategy here.
@@ -9017,6 +8857,7 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
             else:
                 a.unsqueeze_(0)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
     @skipIfTorchDynamo("flaky, needs investigation")
     @dtypes(*floating_and_complex_types())
@@ -9073,27 +8914,16 @@ class TestLinalgDevice(_TestLinalgMixin, TestCase):
                 self.assertEqual(actual_pivots.shape, A.shape[:-1])
                 self.assertEqual(info.shape, A.shape[:-2])
 
-        # On ROCm, hermitian=True is tested only for complex inputs with MAGMA 2.5.4+
-        magma_254_available = self.device_type == 'cuda' and _get_magma_version() >= (2, 5, 4)
-        if (
-            self.device_type == "cpu"
-            or (self.device_type == "cuda" and not TEST_WITH_ROCM)
-            or (dtype.is_complex and magma_254_available)
-        ):
-            hermitians = (True, False)
-        else:
-            hermitians = (False,)
+        # hermitian=True for complex inputs is not supported on CUDA
+        hermitians = (True, False) if dtype.is_complex and self.device_type == 'cpu' else (False,)
 
         shapes = (5,)
         batches = ((), (4,),)
         for shape, batch, hermitian in itertools.product(shapes, batches, hermitians):
             run_test(shape, batch, hermitian)
 
+    @skipCUDAIfNoLinalgsolver
     @skipCPUIfNoLapack
-    @skipCUDAIf(
-        TEST_WITH_ROCM and ROCM_VERSION < (7, 14),
-        "hipsolverDnXsytrs requires ROCm >= 7.14"
-    )
     @dtypes(*floating_and_complex_types())
     def test_ldl_solve(self, device, dtype):
         from torch.testing._internal.common_utils import random_hermitian_pd_matrix
@@ -10838,6 +10668,7 @@ class TestLinalgCudaOnly(_TestLinalgMixin, TestCase):
             fastest_time = min(info["timings"].values())
             self.assertEqual(winner_time, fastest_time, (key, info))
 
+    @skipIfRocm
     @dtypes(torch.float)
     def test_tf32_tunableop(self, device, dtype):
         with tf32_enabled():
@@ -10891,6 +10722,7 @@ class TestLinalgCudaOnly(_TestLinalgMixin, TestCase):
                                                      'nn_37_37_37_ld_37_37_37')
                 self.assertTrue(found_result is not None)
 
+    @skipIfRocm
     @dtypes(torch.float)
     def test_tf32_offline_tunableop(self, device, dtype):
         # This test is the offline version of test_tf32_tunableop
@@ -11523,15 +11355,13 @@ class TestLinalgCudaOnly(_TestLinalgMixin, TestCase):
     @tf32_on_and_off(0.05)
     @reduced_f32_on_and_off(0.05)
     def test_addmm_relu_tunableop(self, device, dtype):
+        if torch.version.hip and isRocmArchAnyOf(MI350_ARCH) and dtype is torch.double:
+            self.skipTest("Currently failing on rocm mi350, hipblaslt mem fault")
         with self._tunableop_ctx():
             torch.cuda.tunable.set_rotating_buffer_size(0)
             torch.cuda.tunable.set_max_tuning_iterations(1)
             self._test_addmm_impl(torch._addmm_activation, "relu", device, dtype)
 
-    @skipCUDAIf(
-        not TEST_WITH_ROCM and _get_torch_cuda_version() < (12, 8) and not torch.cuda.has_magma,
-        "torch.linalg.eig requires MAGMA for CUDA versions < 12.8",
-    )
     @dtypes(torch.float32, torch.float64)
     def test_eig_cuda_complex_eigenvectors(self, device, dtype):
         """Test CUDA eigenvector decoding with known ground truth, including batching."""
@@ -12079,11 +11909,6 @@ class TestLinalgCudaOnly(_TestLinalgMixin, TestCase):
 
         self.assertEqual(out_ref, out1.cpu())
 
-        if torch.cuda.has_magma:
-            torch.backends.cuda.preferred_linalg_library('magma')
-            out2 = torch.linalg.inv(x)
-            self.assertEqual(out1, out2)
-
     @unittest.skipIf(not blaslt_supported_device(), "blasLt not supported on current device")
     @setBlasBackendsToDefaultFinally
     def test_preferred_blas_library(self):
@@ -12129,8 +11954,6 @@ class TestLinalgCudaOnly(_TestLinalgMixin, TestCase):
         lambda p: p['dtype'] == torch.bfloat16 and isRocmArchAnyOf(MI200_ARCH),
     )
     def test_ck_blas_library_mm(self, dtype):
-        if dtype == torch.bfloat16 and isRocmArchAnyOf(MI200_ARCH):
-            self.skipTest("bfloat16 case skipped on gfx90a")
         device = 'cuda'
         shapes = [(7168, 8192, 1280), (1280, 8192, 7168), (8192, 8192, 1280)]
         for M, K, N in shapes:
@@ -13004,8 +12827,8 @@ class TestGroupedMM(TestCase):
     )
     def test_grouped_gemm_rocm_backend(self, device, backend, strided, a_row_major, b_row_major, a_shape, b_shape, offsets,
                                        backward, dtype):
-        if backend == "ck_tile" and not isRocmArchAnyOf(MI300_ARCH + MI350_ARCH):
-            self.skipTest("ck_tile grouped gemm is only dispatched on gfx942 and gfx950")
+        if backend == "ck_tile" and not isRocmArchAnyOf(MI350_ARCH):
+            self.skipTest("ck_tile grouped gemm is only dispatched on gfx950")
         env_var = {"ck": "ROCM_ALLOW_GROUP_GEMM_CK", "ck_tile": "ROCM_ALLOW_GROUP_GEMM_CK_TILE"}[backend]
         # Uninitialized memory filled with NaN: ck_tile allocates the 2D x 2D output with at::empty, so a group its
         # kernels leave unwritten (e.g. K == 0, which zero_empty_k_groups must zero) fails instead of passing on stale zeros.

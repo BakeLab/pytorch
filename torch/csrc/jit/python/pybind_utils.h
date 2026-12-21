@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ATen/core/enum_type.h>
 #include <ATen/core/ivalue.h>
 #include <ATen/core/jit_type.h>
 #include <ATen/core/qualified_name.h>
@@ -14,21 +15,11 @@
 #include <torch/csrc/Layout.h>
 #include <torch/csrc/QScheme.h>
 #include <torch/csrc/Stream.h>
-#include <torch/csrc/jit/api/module.h>
-#include <torch/csrc/jit/frontend/schema_matching.h>
-#include <torch/csrc/jit/frontend/tracer.h>
-#include <torch/csrc/jit/python/module_python.h>
+#include <torch/csrc/jit/api/method.h>
 #include <torch/csrc/jit/python/python_custom_class.h>
-#include <torch/csrc/jit/python/python_tracer.h>
-#include <torch/csrc/jit/resource_guard.h>
 #include <torch/csrc/jit/runtime/operator.h>
 #include <torch/csrc/utils/pybind.h>
 #include <torch/csrc/utils/python_arg_parser.h>
-#ifdef USE_DISTRIBUTED
-#include <torch/csrc/distributed/rpc/py_rref.h>
-#include <torch/csrc/distributed/rpc/rref_impl.h>
-#endif
-
 #include <ATen/core/function_schema.h>
 #include <c10/core/Stream.h>
 #include <c10/util/Exception.h>
@@ -43,13 +34,34 @@
 
 // The visibility attribute is to avoid a warning about storing a field in the
 // struct that has a different visibility (from pybind) than the struct.
-#ifdef _WIN32
-#define VISIBILITY_HIDDEN
-#else
 #define VISIBILITY_HIDDEN __attribute__((visibility("hidden")))
-#endif
 
 namespace torch::jit {
+
+// These used to arrive through jit/ir/ir.h, which this header no longer needs.
+using ::c10::BoolType;
+using ::c10::CapsuleType;
+using ::c10::ClassType;
+using ::c10::ivalue::ConstantString;
+using ::c10::ComplexType;
+using ::c10::DeviceObjType;
+using ::c10::DictType;
+using ::c10::EnumType;
+using ::c10::EnumTypePtr;
+using ::c10::FloatType;
+using ::c10::GeneratorType;
+using ::c10::IntType;
+using ::c10::ListType;
+using ::c10::NoneType;
+using ::c10::OptionalType;
+using ::c10::PyObjectType;
+using ::c10::StreamObjType;
+using ::c10::StringType;
+using ::c10::TensorType;
+using ::c10::TupleType;
+using ::c10::TypeKind;
+using ::c10::UnionType;
+using ::c10::TypePtr;
 
 using ResolutionCallback = std::function<py::object(std::string)>;
 
@@ -140,13 +152,6 @@ struct VISIBILITY_HIDDEN PythonFutureWrapper
 
   py::object wait() {
     fut->wait();
-    if (jit::tracer::isTracing()) {
-      auto graph = jit::tracer::getTracingState()->graph;
-
-      Value* fut_val = jit::tracer::getValueTrace(fut);
-      auto output = graph->insert(aten::wait, {fut_val});
-      jit::tracer::setValueTrace(fut->value(), output);
-    }
     return value();
   }
 
@@ -352,40 +357,9 @@ struct VISIBILITY_HIDDEN PythonAwaitWrapper
 };
 
 // error reporting: when reporting user-caused errors, these functions should
-// not use AT_ERROR macros, since these macros add stack trace information
+// not use the TORCH_CHECK macros, since these macros add stack trace information
 // that is confusing to display to the end user since it always reports
 // locations in libtorch code rather than user code.
-
-inline std::shared_ptr<CompilationUnit> get_python_cu() {
-  return py::module::import("torch.jit._state")
-      .attr("_python_cu")
-      .cast<std::shared_ptr<CompilationUnit>>();
-}
-
-struct TypedIValue : public std::pair<IValue, TypePtr> {
-  using pair::pair;
-
-  IValue& ivalue() {
-    return this->first;
-  }
-  TypePtr& type() {
-    return this->second;
-  }
-};
-
-inline TypedIValue toDictKeyIValue(py::handle key) {
-  if (py::isinstance<py::str>(key)) {
-    return TypedIValue(
-        ConstantString::create(py::cast<std::string>(key)), StringType::get());
-  } else if (py::isinstance<py::int_>(key)) {
-    return TypedIValue(py::cast<int64_t>(key), IntType::get());
-  } else if (py::isinstance<py::float_>(key)) {
-    return TypedIValue(py::cast<double>(key), FloatType::get());
-  } else {
-    TORCH_CHECK(
-        false, "Dictionary inputs may only have string, int, or float keys");
-  }
-}
 
 inline std::optional<TypePtr> unifyOrInitializeType(
     const TypePtr& accum,
@@ -420,11 +394,6 @@ inline InferredType tryToInferType(py::handle input) {
 
   if (input.is_none()) {
     return InferredType(NoneType::get());
-  }
-
-  if (py::isinstance<StrongFunctionPtr>(input)) {
-    auto fn = py::cast<StrongFunctionPtr>(input).function_;
-    return InferredType(FunctionType::create(fn));
   }
 
   // Try basic types first
@@ -470,84 +439,7 @@ inline InferredType tryToInferType(py::handle input) {
   auto enum_type = py::module::import("enum").attr("Enum");
   py::bool_ isEnumValue = py::isinstance(input, enum_type);
   if (py::cast<bool>(isEnumValue)) {
-    auto enum_class = input.attr("__class__");
-    auto enum_type = py::cast<TypePtr>(
-        py::module::import("torch.jit.annotations")
-            .attr("try_ann_to_type")(enum_class, SourceRange()));
-    return InferredType(std::move(enum_type));
-  }
-
-  py::bool_ isClass =
-      py::module::import("inspect").attr("isclass")(py::type::handle_of(input));
-  if (py::cast<bool>(isClass)) {
-    // Assume that the class is compiled already or will compile. Invalidate
-    // this later if needed.
-    bool class_compiled = true;
-
-    // Check if the type is already compiled.
-    py::object existing_ty =
-        py::module::import("torch.jit._state")
-            .attr("_get_script_class")(py::type::handle_of(input));
-
-    if (existing_ty.is_none()) {
-      // If not, try to compile it.
-      py::bool_ can_compile =
-          py::module::import("torch._jit_internal")
-              .attr("can_compile_class")(py::type::handle_of(input));
-
-      if (py::cast<bool>(can_compile)) {
-        // Try to compile the class. This is wrapped in a try-catch because
-        // compilation of class types can raise an Exception and in that case,
-        // we want to defer to other attempts at type inference below rather
-        // than fail compilation altogether.
-        try {
-          py::module::import("torch.jit._script")
-              .attr("_recursive_compile_class")(
-                  py::type::handle_of(input), SourceRange());
-        } catch (...) {
-          // Invalidate the assumption that the class compiled so that we don't
-          // look up and return its JIT type as the type for the input.
-          class_compiled = false;
-        }
-      }
-    }
-
-    // If the class compiled successfully, look up the existing JIT type by
-    // qualified name and return it.
-    if (class_compiled) {
-      auto script_class =
-          py::module::import("torch.jit._state")
-              .attr("_get_script_class")(py::type::handle_of(input));
-
-      if (!script_class.is_none()) {
-        auto class_type = py::cast<ClassTypePtr>(script_class);
-
-        if (class_type && !class_type->is_module()) {
-          return InferredType(std::move(class_type));
-        }
-      }
-    }
-  }
-
-  if (py::isinstance<Object>(input)) {
-    auto object = py::cast<Object>(input);
-    return InferredType(object.type());
-#ifdef USE_RPC
-  } else if (py::isinstance<torch::distributed::rpc::PyRRef>(input)) {
-    auto rref_ivalue = input.cast<torch::distributed::rpc::PyRRef>().toIValue();
-    return InferredType(rref_ivalue.type());
-#endif
-  }
-
-  auto await_type = py::module::import("torch._awaits").attr("_Await");
-  py::bool_ is_await = py::isinstance(input, await_type);
-  if (py::cast<bool>(is_await)) {
-    auto awptr = input.cast<std::shared_ptr<PythonAwaitWrapper>>();
-    return InferredType(AwaitType::create(awptr->aw_->elementType()));
-  }
-
-  if (as_module(py::cast<py::object>(input))) {
-    return InferredType("Cannot infer type of ScriptModule");
+    return InferredType("Enums cannot be inferred without TorchScript");
   }
 
   auto module_type = py::module::import("torch.nn").attr("Module");
@@ -736,20 +628,6 @@ inline IValue toTypeInferredIValue(py::handle input) {
   auto match = tryToInferType(input);
   if (!match.success()) {
     auto object = py::cast<py::object>(input);
-    if (auto mod = as_module(object)) {
-      // if obj is already a ScriptModule, just return its ivalue
-      auto ptr = mod.value()._ivalue();
-      // explicit copy semantics for strong ownership of the resource.
-      return c10::intrusive_ptr<c10::ivalue::Object>::reclaim_copy(
-          ptr.release());
-    }
-
-    // Check if the obj is a ScriptObject.
-    if (auto script_obj = as_object(object)) {
-      auto ptr = script_obj.value()._ivalue();
-      return c10::intrusive_ptr<c10::ivalue::Object>::reclaim_copy(
-          ptr.release());
-    }
     TORCH_CHECK(
         false,
         "Tracer cannot infer type of ",
@@ -935,20 +813,6 @@ inline IValue returnToIValue(const TypePtr& type, py::handle object) {
   }
 }
 
-inline py::object getScriptedClassOrError(const c10::NamedTypePtr& classType) {
-  auto py_class =
-      py::module::import("torch.jit._state")
-          .attr("_get_python_class")(classType->name()->qualifiedName());
-  if (py_class.is_none()) {
-    std::stringstream err;
-    err << "Unknown reference to ScriptClass ";
-    err << classType->name()->qualifiedName();
-    err << ". (Did you forget to import it?)";
-    TORCH_CHECK(false, std::move(err).str());
-  }
-  return py_class;
-}
-
 struct VISIBILITY_HIDDEN tuple_slice {
   /*implicit*/ tuple_slice(py::tuple tup_)
       : tup(std::move(tup_)), b(0), e(static_cast<int64_t>(tup.size())) {}
@@ -983,8 +847,8 @@ inline bool validateFakeScriptObjectSchema(
   auto class_type = argument.real_type()->expect<c10::ClassType>();
   auto fake_class_registry =
       py::module::import("torch._library.fake_class_registry");
-  auto fake_class = fake_class_registry.attr("find_fake_class")(
-      class_type->name().value().qualifiedName());
+  const auto& qualified_name = class_type->name().value().qualifiedName();
+  auto fake_class = fake_class_registry.attr("find_fake_class")(qualified_name);
   if (!py::isinstance(object.attr("wrapped_obj"), fake_class)) {
     throw schema_match_error(c10::str(
         schema.formatTypeMismatchMsg(
@@ -995,7 +859,7 @@ inline bool validateFakeScriptObjectSchema(
         "\nCast error details: ",
         argument.name(),
         " is expected to be a FakeScriptObject of ",
-        class_type->name().value().qualifiedName()));
+        qualified_name));
   }
   return true;
 }
@@ -1185,79 +1049,18 @@ inline py::object createPyObjectForStack(Stack&& stack) {
 #endif
 }
 
-// TODO: Remove once we clean up the GraphExecutor usage.
-inline Stack evilDeprecatedBadCreateStackDoNotUse(
-    const py::tuple& tuple,
-    at::ArrayRef<Value*> inputs,
-    size_t reserve_extra_space = 0) {
-  if (tuple.size() != inputs.size()) {
-    TORCH_CHECK(
-        false,
-        "expected " + std::to_string(inputs.size()) + " inputs, but got " +
-            std::to_string(tuple.size()));
-  }
-  Stack result;
-  result.reserve(tuple.size() + reserve_extra_space);
-  for (const auto i : c10::irange(inputs.size())) {
-    result.push_back(toIValue(std::move(tuple[i]), inputs[i]->type()));
-  }
-  return result;
-}
 
-// Run `callee`, potentially inserting a CallFunction/CallMethod node into the
-// tracing graph.
 inline py::object runAndInsertCall(
     Function& callee,
     const tuple_slice& args,
     const py::kwargs& kwargs,
-    std::optional<IValue> self,
-    // Lambda that tells this function how to insert `callee` into the graph if
-    // we're tracing.
-    const std::function<Value*(Graph&, const MatchedSchema& match)>&
-        callInserter) {
+    std::optional<IValue> self) {
   auto stack =
       createStackForSchema(callee.getSchema(), args, kwargs, std::move(self));
-  const auto& tracing_state = tracer::getTracingState();
-  if (!tracing_state) {
+  {
+    // Scoped: toPyObject below allocates Python objects and needs the GIL.
     pybind11::gil_scoped_release no_gil_guard;
-    // If we're not tracing, just run the callee as normal.
     callee.run(stack);
-  } else {
-    // If we are tracing, insert the appropriate CallFunction or CallMethod node
-    // and then run the callee with tracing disabled.
-
-    // Get the graph `Value`s that represent the input IValues
-    auto inputs = last(stack, callee.num_inputs());
-    auto input_values =
-        fmap(inputs, [](const IValue& v) { return tracer::getValueTrace(v); });
-    TORCH_INTERNAL_ASSERT(callee.getSchema().returns().size() == 1)
-    auto return_type = callee.getSchema().returns().at(0).type();
-    auto graph = tracing_state->graph;
-    std::vector<NamedValue> named_values;
-    named_values.reserve(input_values.size());
-    for (Value* v : input_values) {
-      named_values.emplace_back(v);
-    }
-
-    // Add a call node.
-    MatchedSchema match = matchSchema(
-        callee.getSchema(),
-        tracer::getPythonInterpreterSourceRange(),
-        *graph,
-        named_values,
-        {});
-    auto output_value = callInserter(*graph, match);
-
-    // Actually run the callee. Pause the tracer so that we don't double-add the
-    // callee nodes.
-    {
-      pybind11::gil_scoped_release no_gil_guard;
-      ResourceGuard guard(tracer::pauseTracing());
-      callee.run(stack);
-    }
-
-    // Associate the output IValues with the output `Value`s in the graph
-    tracer::setValueTrace(stack.back(), output_value);
   }
 
   TORCH_CHECK(
@@ -1266,16 +1069,24 @@ inline py::object runAndInsertCall(
   return toPyObject(std::move(stack.back()));
 }
 
+// `self` is prepended to the dispatched arguments when given. Tensor methods
+// already pass their receiver this way, and __torch_function__ implementations
+// rely on it: an FX Proxy needs args[0] to build a call_method node that names
+// the object the method belongs to.
 inline std::optional<py::object> maybeTorchFunctionDispatch(
     const py::object& callee,
     const tuple_slice& args_no_self,
     const py::kwargs& kwargs,
-    const c10::QualifiedName& qualname) {
+    const c10::QualifiedName& qualname,
+    py::handle self = py::handle()) {
   if (consume_should_skip_torch_function()) {
     return std::nullopt;
   }
 
   std::vector<py::handle> args_vec;
+  if (self) {
+    args_vec.push_back(self);
+  }
   for (const auto& arg : args_no_self) {
     args_vec.push_back(arg);
   }
@@ -1327,35 +1138,35 @@ inline py::object invokeScriptFunctionFromPython(
   // TODO: we could add __torch_function__ dispatch here but I don't know
   // the implications of doing so
 
-  return runAndInsertCall(
-      callee,
-      args,
-      kwargs,
-      /*self=*/std::nullopt,
-      [&](Graph& graph, const MatchedSchema& match) {
-        return graph.insertFunctionCall(&callee, match);
-      });
+  return runAndInsertCall(callee, args, kwargs, /*self=*/std::nullopt);
 }
 
+// `callable` is the Python object the caller holds for this method and
+// `py_self` the object it is bound to, if the caller has them. Together they
+// let __torch_function__ see both what was called and what it was called on,
+// which is how an FX Proxy gets to stand in for a Tensor argument. Method
+// itself has no pybind type here, so there is nothing else to name the call
+// with.
 inline py::object invokeScriptMethodFromPython(
     Method& callee,
     const tuple_slice& args,
-    const py::kwargs& kwargs) {
-  auto self = callee.owner()._ivalue();
+    const py::kwargs& kwargs,
+    py::handle callable = py::handle(),
+    py::handle py_self = py::handle()) {
+  auto self = callee.raw_owner();
 
-  if (auto torch_fn_result = maybeTorchFunctionDispatch(
-          py::cast(callee), args, kwargs, callee.name())) {
-    return *torch_fn_result;
+  if (callable) {
+    if (auto torch_fn_result = maybeTorchFunctionDispatch(
+            py::reinterpret_borrow<py::object>(callable),
+            args,
+            kwargs,
+            callee.name(),
+            py_self)) {
+      return *torch_fn_result;
+    }
   }
 
-  return runAndInsertCall(
-      callee.function(),
-      args,
-      kwargs,
-      self,
-      [&](Graph& graph, const MatchedSchema& match) {
-        return graph.insertMethodCall(callee.name(), match);
-      });
+  return runAndInsertCall(callee.function(), args, kwargs, self);
 }
 
 TORCH_PYTHON_API std::pair<std::shared_ptr<Operator>, Stack> getOpWithStack(

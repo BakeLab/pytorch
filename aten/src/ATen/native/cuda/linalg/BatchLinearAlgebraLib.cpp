@@ -2,10 +2,7 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/Context.h>
 #include <ATen/Dispatch.h>
-#include <ATen/ExpandUtils.h>
 #include <ATen/cuda/PinnedMemoryAllocator.h>
-#include <ATen/cuda/CUDABlas.h>
-#include <c10/cuda/CUDAStream.h>
 #include <c10/util/irange.h>
 
 #include <ATen/native/LinearAlgebraUtils.h>
@@ -14,9 +11,6 @@
 #include <ATen/native/cuda/linalg/CUDASolver.h>
 #include <ATen/native/cuda/linalg/BatchLinearAlgebraLib.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/arange.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/linalg_svd.h>
@@ -26,7 +20,6 @@
 #include <ATen/ops/scalar_tensor.h>
 #include <ATen/ops/where.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 #if defined(USE_ROCM)
 #include <rocsolver/rocsolver.h>
@@ -120,8 +113,7 @@ void apply_ldl_solve_cusolver(
     const Tensor& pivots,
     const Tensor& B,
     bool upper) {
-#if !(defined(CUDART_VERSION) && defined(CUSOLVER_VERSION)) && \
-    !(defined(USE_ROCM) && ROCM_VERSION >= 71400)
+#if !(defined(CUDART_VERSION) && defined(CUSOLVER_VERSION)) && !defined(USE_ROCM)
   TORCH_CHECK(
       false,
       "Calling torch.linalg.ldl_solve on a CUDA tensor requires compiling ",
@@ -219,10 +211,7 @@ void ldl_factor_cusolver(
   if (LD.is_complex()) {
     TORCH_CHECK(
         !hermitian,
-        "torch.linalg.ldl_factor: complex tensors with hermitian=True flag are not supported with cuSOLVER backend. ",
-        "Currently preferred backend is ",
-        at::globalContext().linalgPreferredBackend(),
-        ", please set 'default' or 'magma' backend with torch.backends.cuda.preferred_linalg_library");
+        "torch.linalg.ldl_factor: complex tensors with hermitian=True flag are not supported on CUDA.");
   }
   AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES(
       LD.scalar_type(), "ldl_factor_looped_cusolver", [&] {
@@ -325,7 +314,7 @@ static void svd_cusolver_gesvd(const Tensor& A, const Tensor& U, const Tensor& S
   const auto not_A_H = A.size(-2) >= A.size(-1);
   Tensor Vcopy = V; // Shallow copy
 #ifdef USE_ROCM
-  // Similar to the case in svd_magma(), experiments have shown Vh tensor is
+  // Experiments have shown Vh tensor is
   // not guaranteed to be column major on ROCM, we have to create a copy to
   // deal with this
   if (!not_A_H) {
@@ -983,7 +972,6 @@ static void apply_cholesky_cusolver_potrs(Tensor& self_working_copy, const Tenso
 }
 
 
-// This code path is only dispatched to if MAGMA is not linked in the pytorch build.
 // cusolverDn<t>potrsBatched only supports nrhs == 1
 template<typename scalar_t>
 static void apply_cholesky_cusolver_potrsBatched(Tensor& self_working_copy, const Tensor& A_column_major_copy, bool upper, Tensor& infos) {
@@ -1655,11 +1643,13 @@ static void linalg_eigh_cusolver_syevd(const Tensor& eigenvalues, const Tensor& 
   });
 }
 
+#if !defined(USE_ROCM)
 static void linalg_eigh_cusolver_syevj_batched(const Tensor& eigenvalues, const Tensor& eigenvectors, const Tensor& infos, bool upper, bool compute_eigenvectors) {
   AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES(eigenvectors.scalar_type(), "linalg_eigh_cuda", [&] {
     apply_syevj_batched<scalar_t>(eigenvalues, eigenvectors, infos, upper, compute_eigenvectors);
   });
 }
+#endif
 
 #if defined(USE_ROCM) && ROCSOLVER_SYEVD_BATCHED_ENABLED
 static void linalg_eigh_rocsolver_syevd_batched(const Tensor& eigenvalues, const Tensor& eigenvectors, const Tensor& infos, bool upper, bool compute_eigenvectors) {
@@ -1685,7 +1675,6 @@ void linalg_eigh_cusolver(const Tensor& eigenvalues, const Tensor& eigenvectors,
 
 // cuSOLVER Xgeev (requires cuSOLVER >= 11.7.2, i.e. CUDA 12.8+)
 // hipSOLVER Xgeev (requires ROCm >= 7.14)
-#if (defined(CUSOLVER_VERSION) && (CUSOLVER_VERSION >= 11702)) || (defined(USE_ROCM) && ROCM_VERSION >= 71400)
 
 template <typename scalar_t>
 void apply_xgeev(const Tensor& values, const Tensor& vectors, const Tensor& input, const Tensor& infos, bool compute_eigenvectors) {
@@ -1802,7 +1791,6 @@ void linalg_eig_cusolver_xgeev(const Tensor& eigenvalues, const Tensor& eigenvec
   });
 }
 
-#endif // (defined(CUSOLVER_VERSION) && (CUSOLVER_VERSION >= 11702)) || (defined(USE_ROCM) && ROCM_VERSION >= 71400)
 
 // The 'apply_' word is used for templated by dtype functions that call an API routine
 // underneath. Since the cusolver API has a slightly different structure we do not prepend
@@ -1847,7 +1835,7 @@ void lu_factor_looped_cusolver(const Tensor& self, const Tensor& pivots, const T
     }
   });
 
-  // Necessary because cuSOLVER uses nan for outputs that correspond to 0 in MAGMA for non-pivoted LU.
+  // Necessary because cuSOLVER uses nan for outputs that correspond to 0 for non-pivoted LU.
   // https://github.com/pytorch/pytorch/issues/53879#issuecomment-830633572
   if (!get_pivots) {
     // nan_to_num does not work for complex inputs

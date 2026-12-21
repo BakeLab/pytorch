@@ -32,7 +32,6 @@ from torch.testing._internal.common_device_type import (
 )
 from torch.testing._internal.common_utils import (
     HardwareClassification,
-    IS_WINDOWS,
     run_tests,
     skipIfCppFakeTensor,
     skipIfHpu,
@@ -387,7 +386,6 @@ class TestExecutionTrace(_TestExecutionTraceBase):
 
         self.assertTrue(p.execution_trace_observer is None)
 
-    @unittest.skipIf(IS_WINDOWS, "torch.compile does not support WINDOWS")
     @unittest.skipIf(
         sys.version_info >= (3, 12), "torch.compile is not supported on python 3.12+"
     )
@@ -456,7 +454,6 @@ class TestExecutionTrace(_TestExecutionTraceBase):
         if not found_call_compiled_fx_graph:
             raise AssertionError("Expected Call CompiledFxGraph node")
 
-    @unittest.skipIf(IS_WINDOWS, "torch.compile does not support WINDOWS")
     @unittest.skipIf(
         sys.version_info >= (3, 12), "torch.compile is not supported on python 3.12+"
     )
@@ -527,7 +524,6 @@ class TestExecutionTrace(_TestExecutionTraceBase):
         if not found_captured_triton_kernel_node:
             raise AssertionError("Expected captured triton kernel node")
 
-    @unittest.skipIf(IS_WINDOWS, "torch.compile does not support WINDOWS")
     @unittest.skipIf(
         not (has_triton() and (TEST_CUDA or TEST_XPU)),
         "need triton and device(CUDA or XPU) availability to run",

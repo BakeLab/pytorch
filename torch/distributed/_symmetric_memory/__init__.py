@@ -9,7 +9,6 @@ from contextlib import contextmanager
 from datetime import timedelta
 from enum import Enum
 from typing import Any, Literal
-from typing_extensions import deprecated
 
 import torch
 import torch.distributed._functional_collectives as funcol
@@ -26,37 +25,6 @@ from torch.utils._triton import has_triton
 
 
 _group_name_to_store: dict[str, c10d.Store] = {}
-
-
-@deprecated(
-    "`enable_symm_mem_for_group` is deprecated. There is no need to call this function anymore.",
-    category=FutureWarning,
-)
-def enable_symm_mem_for_group(group_name: c10d.GroupName) -> None:
-    """
-    Enables symmetric memory for a process group.
-
-    Args:
-        group_name (str): the name of the process group.
-    """
-    if group_name in _group_name_to_store:
-        return
-
-    group = c10d._resolve_process_group(group_name)
-    global_ranks = sorted(c10d._world.pg_group_ranks[group].keys())
-    # Different subgroups with the same name should use different stores
-    global_ranks_str = "_".join(map(str, global_ranks))
-    store = c10d.PrefixStore(
-        f"symmetric_memory-{global_ranks_str}",
-        c10d._get_process_group_store(group),
-    )
-    _group_name_to_store[group_name] = store
-    _SymmetricMemory.set_group_info(
-        group_name,
-        group.rank(),
-        group.size(),
-        store,
-    )
 
 
 _is_test_mode: bool = False
@@ -89,7 +57,7 @@ def is_symm_mem_enabled_for_group(group_name: c10d.GroupName) -> bool:
     Check if symmetric memory can be used with a process group.
 
     Symmetric memory no longer requires explicit enablement via
-    ``enable_symm_mem_for_group``. This returns ``True`` if the group is
+    rendezvous. This returns ``True`` if the group is
     resolvable and a symmetric memory allocator is registered for the current
     accelerator.
 
@@ -1971,14 +1939,21 @@ def _maybe_convert_scalar_types_to_dtypes(
         9: torch.complex64,
         10: torch.complex128,
         11: torch.bool,
-        12: torch.qint8,
-        13: torch.quint8,
-        14: torch.qint32,
+        # 12, 13, 14, 16 and 17 are the quantized types, which this build does
+        # not bind to Python. Their enumerator values stay reserved.
         15: torch.bfloat16,
-        16: torch.float8_e5m2,
-        17: torch.float8_e4m3fn,
-        18: torch.float8_e5m2fnuz,
-        19: torch.float8_e4m3fnuz,
+        18: torch.bits1x8,
+        19: torch.bits2x4,
+        20: torch.bits4x2,
+        21: torch.bits8,
+        22: torch.bits16,
+        23: torch.float8_e5m2,
+        24: torch.float8_e4m3fn,
+        25: torch.float8_e5m2fnuz,
+        26: torch.float8_e4m3fnuz,
+        27: torch.uint16,
+        28: torch.uint32,
+        29: torch.uint64,
     }
     if any(not isinstance(x, (type(None), int)) for x in scalar_types):
         return scalar_types

@@ -21,12 +21,8 @@
 #include <ATen/native/Resize.h>
 #include <ATen/native/cpu/Loops.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/result_type.h>
 #include <ATen/ops/result_type_native.h>
-#endif
 
 namespace at::native { namespace {
 
@@ -34,8 +30,7 @@ namespace at::native { namespace {
 // The barebones unsigned types have no SVE specialization, so they are the ones that land on that path.
 // Not every 13.x build is affected, so the bound covers the series rather than a point release.
 // Remove once the aarch64 wheels require gcc-14 or newer.
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 14 && \
-    (defined(CPU_CAPABILITY_SVE256) || defined(CPU_CAPABILITY_SVE128))
+#if 0
 template <typename scalar_t>
 constexpr bool use_vectorized_clamp =
     !isBarebonesUnsignedType(c10::CppTypeToScalarType<scalar_t>::value);
@@ -300,12 +295,9 @@ void mode_kernel_impl(
             // (it's basically the same as std::less), doing so degrades
             // performance. That is because its implementation for std::pair
             // uses 3 comparisons.
-            std::sort(
-                elements.begin(),
-                elements.end(),
-                [=](const auto& i, const auto& j) {
-                  return i.first < j.first;
-                });
+            std::ranges::sort(elements, [](const auto& i, const auto& j) {
+              return i.first < j.first;
+            });
 
             for (const auto i : c10::irange(self_dim_size)) {
               temp_freq++;

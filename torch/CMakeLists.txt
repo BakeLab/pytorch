@@ -2,7 +2,7 @@
 # Now it only builds the Torch python bindings.
 
 if(NOT CAFFE2_CMAKE_BUILDING_WITH_MAIN_REPO)
-  cmake_minimum_required(VERSION 3.27 FATAL_ERROR)
+  cmake_minimum_required(VERSION 4.4 FATAL_ERROR)
   project(torch CXX C)
   find_package(torch REQUIRED)
   option(USE_CUDA "Use CUDA" ON)
@@ -20,15 +20,6 @@ if(NOT TORCH_INSTALL_LIB_DIR)
   set(TORCH_INSTALL_LIB_DIR lib)
 endif()
 
-if(MSVC)
-    set(LIBSHM_SUBDIR libshm_windows)
-else()
-    set(LIBSHM_SUBDIR libshm)
-endif()
-
-set(LIBSHM_SRCDIR ${TORCH_SRC_DIR}/lib/${LIBSHM_SUBDIR})
-add_subdirectory(${LIBSHM_SRCDIR})
-
 # Generate files
 set(TOOLS_PATH "${TORCH_ROOT}/tools")
 
@@ -41,9 +32,8 @@ append_filelist("libtorch_python_core_sources" TORCH_PYTHON_SRCS)
 # NB: This has to match the condition under which the JIT test directory
 #     is included (at the time of writing that's in caffe2/CMakeLists.txt).
 if(BUILD_TEST)
-    add_compile_definitions(BUILDING_TESTS)
+    add_definitions(-DBUILDING_TESTS)
     list(APPEND TORCH_PYTHON_SRCS
-      ${TORCH_ROOT}/test/cpp/jit/torch_python_test.cpp
       )
 endif()
 
@@ -57,42 +47,34 @@ set(TORCH_PYTHON_INCLUDE_DIRECTORIES
     ${CMAKE_BINARY_DIR}/aten/src
     ${CMAKE_BINARY_DIR}/caffe2/aten/src
     ${CMAKE_BINARY_DIR}/third_party
-    ${CMAKE_BINARY_DIR}/third_party/onnx
 
     ${TORCH_ROOT}/third_party/valgrind-headers
 
-    ${TORCH_ROOT}/third_party/gloo
-    ${TORCH_ROOT}/third_party/onnx
-    ${TORCH_ROOT}/third_party/flatbuffers/include
-    ${TORCH_ROOT}/torch/csrc/profiler/kineto/libkineto/include
     ${TORCH_ROOT}/third_party/cpp-httplib
-    ${TORCH_ROOT}/third_party/nlohmann/include
 
     ${TORCH_SRC_DIR}/csrc
     ${TORCH_SRC_DIR}/csrc/api/include
     ${TORCH_SRC_DIR}/lib
     ${TORCH_SRC_DIR}/standalone
     )
-
-list(APPEND TORCH_PYTHON_INCLUDE_DIRECTORIES ${LIBSHM_SRCDIR})
+if(USE_ROCM)
+  list(PREPEND TORCH_PYTHON_INCLUDE_DIRECTORIES
+    ${PYTORCH_HIPIFY_DIR}
+    ${PYTORCH_HIPIFY_DIR}/aten/src)
+endif()
 
 set(TORCH_PYTHON_LINK_LIBRARIES
     Python::Module
     pybind::pybind11
-    httplib
     nlohmann
     moodycamel
-    shm
     fmt::fmt-header-only
     ATEN_CPU_FILES_GEN_LIB)
 
 if(USE_ASAN AND TARGET Sanitizer::address)
   list(APPEND TORCH_PYTHON_LINK_LIBRARIES Sanitizer::address)
 endif()
-# Skip UBSan on ROCm: see comment in cmake/Dependencies.cmake (UBSan + ASAN
-# on ROCm Clang produces misaligned ASAN global metadata that aborts at
-# startup).
-if(USE_ASAN AND TARGET Sanitizer::undefined AND NOT USE_ROCM)
+if(USE_UBSAN AND TARGET Sanitizer::undefined)
   list(APPEND TORCH_PYTHON_LINK_LIBRARIES Sanitizer::undefined)
 endif()
 if(USE_LSAN AND TARGET Sanitizer::leak)
@@ -108,40 +90,19 @@ set(TORCH_PYTHON_COMPILE_OPTIONS)
 
 set(TORCH_PYTHON_LINK_OPTIONS)
 
-if(MSVC)
-    list(APPEND TORCH_PYTHON_LINK_OPTIONS "/NODEFAULTLIB:LIBCMT.LIB")
-    # Python headers use #pragma comment(lib, "pythonXX") which makes MSVC search
-    # for the library by bare name.  Add the directory so the linker can find it.
-    foreach(_pylib IN LISTS Python_LIBRARIES)
-      if(_pylib MATCHES "python[0-9].*\\.lib$")
-        get_filename_component(_pylib_dir "${_pylib}" DIRECTORY)
-        list(APPEND TORCH_PYTHON_LINK_OPTIONS "/LIBPATH:${_pylib_dir}")
-        break()
-      endif()
-    endforeach()
-    list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${Python_LIBRARIES} onnx_library)
-    if(NOT CMAKE_BUILD_TYPE MATCHES "Release")
-      list(APPEND TORCH_PYTHON_LINK_OPTIONS "/DEBUG:FULL")
-    endif()
-elseif(APPLE)
-    list(APPEND TORCH_PYTHON_LINK_OPTIONS "LINKER:-undefined,dynamic_lookup")
+if(APPLE)
+    string(APPEND TORCH_PYTHON_LINK_FLAGS " -undefined dynamic_lookup")
 else()
     list(APPEND TORCH_PYTHON_COMPILE_OPTIONS
       -fno-strict-aliasing
       -Wno-strict-aliasing)
 endif()
 
-if(USE_ITT)
-  list(APPEND TORCH_PYTHON_SRCS
-    ${TORCH_SRC_DIR}/csrc/itt.cpp
-  )
-  list(APPEND TORCH_PYTHON_COMPILE_DEFINITIONS USE_ITT)
-endif()
-
 if(USE_CUDA)
     include(${TORCH_ROOT}/cmake/public/cuda.cmake)
     append_filelist("libtorch_python_cuda_core_sources" TORCH_PYTHON_SRCS)
 
+    list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${TORCH_CUDA_LIB})
     list(APPEND TORCH_PYTHON_COMPILE_DEFINITIONS USE_CUDA)
     if(USE_CUDNN)
         list(APPEND TORCH_PYTHON_LINK_LIBRARIES torch::cudnn)
@@ -156,25 +117,19 @@ if(USE_CUDA)
         list(APPEND TORCH_PYTHON_COMPILE_DEFINITIONS USE_CUFILE)
     endif()
 
-    if(TARGET torch::nvtx3)
-      list(APPEND TORCH_PYTHON_LINK_LIBRARIES torch::nvtx3)
-    else()
-      if(TARGET torch::nvtoolsext)
-        list(APPEND TORCH_PYTHON_LINK_LIBRARIES torch::nvtoolsext)
-      endif()
-    endif()
+    list(APPEND TORCH_PYTHON_LINK_LIBRARIES torch::nvtx3)
 endif()
 
 if(USE_ROCM)
     append_filelist("libtorch_python_cuda_core_sources" TORCH_PYTHON_SRCS)
 
+    list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${TORCH_HIP_LIB})
     list(APPEND TORCH_PYTHON_COMPILE_DEFINITIONS
       USE_ROCM
       __HIP_PLATFORM_AMD__
+      ROCM_VERSION=${ROCM_VERSION_DEV_INT}
       )
-    if(NOT WIN32)
-      list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${ROCM_ROCTX_LIB})
-    endif()
+    list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${ROCM_ROCTX_LIB})
     if(USE_HIPSPARSELT)
         list(APPEND TORCH_PYTHON_COMPILE_DEFINITIONS USE_HIPSPARSELT)
     endif()
@@ -187,6 +142,12 @@ endif()
 if(USE_XPU)
     include(${TORCH_ROOT}/cmake/public/xpu.cmake)
     append_filelist("libtorch_python_xpu_sources" TORCH_PYTHON_SRCS)
+    list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${TORCH_XPU_LIB} torch::xpurt)
+    if(USE_C10D_XCCL)
+        list(APPEND TORCH_PYTHON_LINK_LIBRARIES torch::xccl)
+    endif()
+    list(APPEND TORCH_PYTHON_INCLUDE_DIRECTORIES
+      ${TORCH_ROOT}/third_party/torch-xpu-ops/src)
     list(APPEND TORCH_PYTHON_COMPILE_DEFINITIONS USE_XPU)
 endif()
 
@@ -195,8 +156,14 @@ if(USE_CUDNN OR USE_ROCM)
       ${TORCH_SRC_DIR}/csrc/cuda/shared/cudnn.cpp
       )
     if(USE_STATIC_CUDNN)
+        set(_torch_python_cudnn
+          "${TORCH_SRC_DIR}/csrc/cuda/shared/cudnn.cpp")
+        if(USE_ROCM)
+          pytorch_hipify_source_list(
+            _torch_python_cudnn ${_torch_python_cudnn})
+        endif()
         set_source_files_properties(
-          ${TORCH_SRC_DIR}/csrc/cuda/shared/cudnn.cpp
+          ${_torch_python_cudnn}
           PROPERTIES COMPILE_DEFINITIONS "USE_STATIC_CUDNN"
         )
     endif()
@@ -210,15 +177,10 @@ if(USE_MPS)
     list(APPEND TORCH_PYTHON_SRCS ${MPS_PYTHON_SRCS})
 endif()
 
-if(USE_VALGRIND AND NOT WIN32)
-    list(APPEND TORCH_PYTHON_COMPILE_DEFINITIONS USE_VALGRIND)
-endif()
-
 add_custom_target(torch_python_stubs DEPENDS
     "${TORCH_SRC_DIR}/_C/__init__.pyi"
     "${TORCH_SRC_DIR}/_C/_VariableFunctions.pyi"
     "${TORCH_SRC_DIR}/nn/functional.pyi"
-    "${TORCH_SRC_DIR}/utils/data/datapipes/datapipe.pyi"
 )
 
 file(GLOB_RECURSE torchgen_python CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/torchgen/*.py")
@@ -233,47 +195,29 @@ add_custom_command(
     "${Python_EXECUTABLE}" -mtools.pyi.gen_pyi
       --native-functions-path "aten/src/ATen/native/native_functions.yaml"
       --tags-path "aten/src/ATen/native/tags.yaml"
-      --deprecated-functions-path "tools/autograd/deprecated.yaml"
     DEPENDS
       "${TORCH_SRC_DIR}/_C/__init__.pyi.in"
       "${TORCH_SRC_DIR}/_C/_VariableFunctions.pyi.in"
       "${TORCH_SRC_DIR}/nn/functional.pyi.in"
       "${TORCH_ROOT}/aten/src/ATen/native/native_functions.yaml"
       "${TORCH_ROOT}/aten/src/ATen/native/tags.yaml"
-      "${TORCH_ROOT}/tools/autograd/deprecated.yaml"
-      "${TORCH_ROOT}/torch/_torch_docs.py"
-      "${TORCH_ROOT}/torch/_tensor_docs.py"
       ${pyi_python}
       ${autograd_python}
       ${torchgen_python}
     WORKING_DIRECTORY
     "${TORCH_ROOT}"
 )
-file(GLOB_RECURSE datapipe_files CONFIGURE_DEPENDS "${TORCH_SRC_DIR}/utils/data/datapipes/*.py")
-add_custom_command(
-    OUTPUT
-    "${TORCH_SRC_DIR}/utils/data/datapipes/datapipe.pyi"
-    COMMAND
-    ${CMAKE_COMMAND} -E env --modify PYTHONPATH=path_list_prepend:"${TORCH_ROOT}" --
-    "${Python_EXECUTABLE}" ${TORCH_SRC_DIR}/utils/data/datapipes/gen_pyi.py
-    DEPENDS
-    "${TORCH_SRC_DIR}/utils/data/datapipes/datapipe.pyi.in"
-    ${datapipe_files}
-    WORKING_DIRECTORY
-    "${TORCH_ROOT}"
-)
 if(USE_DISTRIBUTED)
-    if(WIN32)
-      append_filelist("libtorch_python_distributed_core_sources" TORCH_PYTHON_SRCS)
-    else()
-      append_filelist("libtorch_python_distributed_sources" TORCH_PYTHON_SRCS)
-    endif()
+    append_filelist("libtorch_python_distributed_sources" TORCH_PYTHON_SRCS)
     # Disable certain warnings for GCC-9.X
     if(CMAKE_COMPILER_IS_GNUCXX)
-      set_source_files_properties(
-        ${TORCH_SRC_DIR}/csrc/distributed/autograd/init.cpp
-        ${TORCH_SRC_DIR}/csrc/distributed/rpc/testing/init.cpp
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/init.cpp
+      set(_torch_python_c10d_init
+          "${TORCH_SRC_DIR}/csrc/distributed/c10d/init.cpp")
+      if(USE_ROCM)
+        pytorch_hipify_source_list(
+          _torch_python_c10d_init ${_torch_python_c10d_init})
+      endif()
+      set_source_files_properties(${_torch_python_c10d_init}
         PROPERTIES COMPILE_OPTIONS -Wno-cast-function-type)
     endif()
     # NCCL is a private dependency of libtorch, but libtorch_python includes
@@ -283,15 +227,11 @@ if(USE_DISTRIBUTED)
     if(USE_NCCL)
       list(APPEND TORCH_PYTHON_LINK_LIBRARIES __caffe2_nccl)
     endif()
-    # Same for MPI.
-    if(USE_MPI)
-      list(APPEND TORCH_PYTHON_LINK_LIBRARIES MPI::MPI_CXX)
-    endif()
     list(APPEND TORCH_PYTHON_COMPILE_DEFINITIONS USE_C10D)
 
 endif()
 
-if(USE_NCCL AND NOT WIN32)
+if(USE_NCCL)
     list(APPEND TORCH_PYTHON_SRCS
       ${TORCH_SRC_DIR}/csrc/cuda/python_nccl.cpp)
     list(APPEND TORCH_PYTHON_COMPILE_DEFINITIONS USE_NCCL)
@@ -300,6 +240,13 @@ endif()
 
 add_library(torch_python SHARED ${TORCH_PYTHON_SRCS})
 torch_compile_options(torch_python)  # see cmake/public/utils.cmake
+# The CPython C API is initialized by writing the first N fields of PyTypeObject,
+# PyGetSetDef and friends and letting the rest default; PyTypeObject alone has
+# some sixty trailing members. Spelling them out would be strictly worse code,
+# so this one diagnostic stays off for the binding layer. ATen and c10 keep it,
+# where it does find real omissions.
+target_compile_options(torch_python PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>: -Wno-missing-field-initializers>)
 torch_optimize_layout_if_enabled(
   torch_python
   "libtorch_python-${Python_SOABI}.yaml")
@@ -317,16 +264,12 @@ if(CAFFE2_USE_MKL AND BUILD_LIBTORCHLESS)
   target_link_libraries(torch_python PRIVATE caffe2::mkl)
 endif()
 
-add_dependencies(torch_python onnx_proto)
 # Avoid numpy for the DEPLOY build
 if(USE_NUMPY)
   target_link_libraries(torch_python PRIVATE Python::NumPy)
   target_compile_definitions(torch_python PRIVATE USE_NUMPY)
 endif()
 
-if(BUILD_LAZY_TS_BACKEND)
-  target_compile_definitions(torch_python PRIVATE BUILD_LAZY_TS_BACKEND)
-endif()
 
 if(HAVE_SOVERSION)
   set_target_properties(torch_python PROPERTIES
@@ -336,9 +279,6 @@ endif()
 # in case of the split build we need to add compile definitions
 if(BUILD_LIBTORCHLESS)
 
-  if(USE_UCC AND USE_C10D_UCC)
-    target_compile_definitions(torch_python PRIVATE USE_C10D_UCC)
-  endif()
 
   if(USE_NCCL AND USE_C10D_NCCL)
     target_compile_definitions(torch_python PRIVATE USE_C10D_NCCL)
@@ -348,21 +288,11 @@ if(BUILD_LIBTORCHLESS)
     target_compile_definitions(torch_python PRIVATE USE_DISTRIBUTED)
   endif()
 
-  if(USE_MPI AND USE_C10D_MPI)
-    target_compile_definitions(torch_python PRIVATE USE_C10D_MPI)
-  endif()
 
   if(USE_GLOO AND USE_C10D_GLOO)
     target_compile_definitions(torch_python PRIVATE USE_C10D_GLOO)
   endif()
 
-  if(NOT WIN32)
-    target_compile_definitions(torch_python PRIVATE USE_RPC)
-  endif()
-
-  if(USE_TENSORPIPE)
-    target_compile_definitions(torch_python PRIVATE USE_TENSORPIPE)
-  endif()
 
   set(EXPERIMENTAL_SINGLE_THREAD_POOL "0" CACHE STRING
   "Experimental option to use a single thread pool for inter- and intra-op parallelism")
@@ -373,7 +303,6 @@ if(BUILD_LIBTORCHLESS)
 endif()
 
 add_dependencies(torch_python torch_python_stubs)
-add_dependencies(torch_python flatbuffers)
 
 
 if(USE_PRECOMPILED_HEADERS)
@@ -406,7 +335,9 @@ endif()
 # Preserve HIP arch flags
 if(USE_ROCM)
   string(REPLACE ";" " " PYTORCH_ROCM_ARCH_readable "${PYTORCH_ROCM_ARCH}")
-  set_source_files_properties(${TORCH_SRC_DIR}/csrc/cuda/Module.cpp PROPERTIES COMPILE_DEFINITIONS "CUDA_ARCH_FLAGS=${PYTORCH_ROCM_ARCH_readable}")
+  pytorch_hipify_source_list(
+    _torch_python_module_src ${TORCH_SRC_DIR}/csrc/cuda/Module.cpp)
+  set_source_files_properties(${_torch_python_module_src} PROPERTIES COMPILE_FLAGS "-DCUDA_ARCH_FLAGS=\"${PYTORCH_ROCM_ARCH_readable}\"")
 endif()
 
 # Preserve XPU arch flags
@@ -417,25 +348,18 @@ endif()
 
 target_compile_definitions(torch_python PRIVATE THP_BUILD_MAIN_LIB)
 
-target_link_libraries(torch_python PRIVATE ${TORCH_LIB} ${TORCH_PYTHON_LINK_LIBRARIES})
+target_link_libraries(torch_python PRIVATE ${TORCH_CPU_LIB} ${TORCH_PYTHON_LINK_LIBRARIES})
 
 target_compile_definitions(torch_python PRIVATE ${TORCH_PYTHON_COMPILE_DEFINITIONS})
 
 target_compile_options(torch_python PRIVATE ${TORCH_PYTHON_COMPILE_OPTIONS})
 
 target_include_directories(torch_python PUBLIC ${TORCH_PYTHON_INCLUDE_DIRECTORIES})
+target_include_directories(torch_python SYSTEM PRIVATE
+    ${TORCH_ROOT}/third_party/gloo
+    ${TORCH_ROOT}/torch/csrc/profiler/kineto/libkineto/include)
 
-if(USE_UCC)
-  target_link_libraries(torch_python PRIVATE __caffe2_ucc)
-  target_compile_definitions(torch_python PRIVATE USE_UCC)
-endif()
 
-if(BUILD_ONEDNN_GRAPH)
-  target_compile_definitions(torch_python PRIVATE BUILD_ONEDNN_GRAPH)
-  if(NOT BUILD_LIBTORCHLESS)
-    target_compile_definitions(torch_cpu PRIVATE BUILD_ONEDNN_GRAPH)
-  endif()
-endif()
 
 if(${CMAKE_BUILD_TYPE} STREQUAL "RelWithAssert")
    # Workaround numerous decref-without-a-gil warnings from JIT
@@ -462,11 +386,9 @@ if(BUILD_PYTHON AND NOT BUILD_LIBTORCH_WHL)
     # $ORIGIN/lib as the install RPATH (the global default is just $ORIGIN).
     INSTALL_RPATH "${_rpath_portable_origin}/lib"
   )
-  if(NOT WIN32)
-    set_target_properties(_C PROPERTIES
-      C_VISIBILITY_PRESET "default"
-    )
-  endif()
+  set_target_properties(_C PROPERTIES
+    C_VISIBILITY_PRESET "default"
+  )
   # The extension module belongs to the Python package.
   if(SKBUILD)
     install(TARGETS _C
@@ -510,9 +432,7 @@ if(BUILD_PYTHON AND NOT BUILD_LIBTORCH_WHL)
       set_target_properties(_nccl_ep PROPERTIES
         INSTALL_RPATH "${_rpath_portable_origin}/lib")
     endif()
-    if(NOT WIN32)
-      set_target_properties(_nccl_ep PROPERTIES C_VISIBILITY_PRESET "default")
-    endif()
+    set_target_properties(_nccl_ep PROPERTIES C_VISIBILITY_PRESET "default")
     if(SKBUILD)
       install(TARGETS _nccl_ep
         RUNTIME DESTINATION "${SKBUILD_PLATLIB_DIR}/torch"
@@ -538,7 +458,7 @@ add_custom_target(
   "${Python_EXECUTABLE}" -m tools.generate_torch_version
     --is-debug=${TORCH_VERSION_DEBUG}
     --cuda-version=${CUDA_VERSION}
-    --hip-version=${HIP_VERSION_CLEAN}
+    --hip-version=${hip_VERSION_CLEAN}
     --rocm-version=${ROCM_VERSION_DEV}
     --xpu-version=${SYCL_COMPILER_VERSION}
     --xpu-ops-commit=${TORCH_XPU_OPS_RESOLVED_COMMIT}
@@ -556,26 +476,41 @@ endif()
 
 # _rocm_init.py is gitignored (injected by ROCm build scripts to bootstrap
 # torch/__init__.py). See https://github.com/ROCm/TheRock/blob/main/docs/packaging/python_packaging.md
+# Generate it for the ROCm SDK wheels this build targets, so `import torch`
+# preloads their libraries and checks the installed SDK matches. The version is
+# PYTORCH_ROCM_SDK_VERSION, else the rocm package in the build environment,
+# matching tools/metadata/dependencies.py.
+set(_rocm_sdk_version "$ENV{PYTORCH_ROCM_SDK_VERSION}")
+if(USE_ROCM AND _rocm_sdk_version STREQUAL "")
+  execute_process(
+    COMMAND "${Python_EXECUTABLE}" -c "from importlib.metadata import version; print(version('rocm'), end='')"
+    OUTPUT_VARIABLE _rocm_sdk_version
+    RESULT_VARIABLE _rocm_sdk_result
+    ERROR_QUIET)
+  if(NOT _rocm_sdk_result EQUAL 0)
+    set(_rocm_sdk_version "")
+  endif()
+endif()
+if(USE_ROCM AND NOT _rocm_sdk_version STREQUAL "")
+  set(_rocm_preloads
+      amd_comgr amd_smi amdhip64 hiprtc hipblas hipfft hiprand hipsparse
+      hipsparselt hipsolver hipblaslt miopen rocm_sysdeps_liblzma rocm-openblas
+      rocprofiler-sdk rocprofiler-sdk-roctx roctracer64 roctx64 rccl hipfile)
+  list(TRANSFORM _rocm_preloads PREPEND "'")
+  list(TRANSFORM _rocm_preloads APPEND "'")
+  list(JOIN _rocm_preloads ", " _rocm_preloads)
+  file(WRITE "${TORCH_SRC_DIR}/_rocm_init.py"
+       "def initialize():\n"
+       "    import rocm_sdk\n"
+       "    rocm_sdk.initialize_process(\n"
+       "        preload_shortnames=[${_rocm_preloads}],\n"
+       "        check_version='${_rocm_sdk_version}')\n")
+endif()
 # scikit-build-core won't include it via Python package collection. Install it
 # explicitly via cmake instead.
 if(SKBUILD AND USE_ROCM AND EXISTS "${TORCH_SRC_DIR}/_rocm_init.py")
   install(FILES "${TORCH_SRC_DIR}/_rocm_init.py"
           DESTINATION "${SKBUILD_PLATLIB_DIR}/torch")
-endif()
-
-# Skip building this library under MacOS, since it is currently failing to build on Mac
-# Github issue #61930
-if(NOT ${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
-  # Add Android Nnapi delegate library
-  add_library(nnapi_backend SHARED
-          ${TORCH_SRC_DIR}/csrc/jit/backends/nnapi/nnapi_backend_lib.cpp
-          )
-  if(BUILD_LIBTORCHLESS)
-    target_link_libraries(nnapi_backend PRIVATE ${TORCH_LIB})
-  else()
-    target_link_libraries(nnapi_backend PRIVATE torch)
-  endif()
-  target_link_libraries(nnapi_backend PRIVATE fmt::fmt-header-only)
 endif()
 
 set(TORCH_PYTHON_COMPILE_OPTIONS ${TORCH_PYTHON_COMPILE_OPTIONS} PARENT_SCOPE)

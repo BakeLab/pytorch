@@ -30,7 +30,6 @@ from typing import Any, IO
 
 import torch
 from torch._dynamo.debug_utils import (
-    BuckTargetWriter,
     device_system_info_comment,
     extra_imports,
     generate_config_string,
@@ -42,7 +41,7 @@ from torch._dynamo.debug_utils import (
     NopInputReader,
 )
 from torch.export import ExportedProgram
-from torch.hub import tqdm
+from tqdm import tqdm
 
 from . import _minifier_sanity_guard
 
@@ -51,7 +50,6 @@ log = logging.getLogger(__name__)
 
 
 inductor_config = import_module("torch._inductor.config")
-use_buck = inductor_config.is_fbcode()
 
 
 class AOTIMinifierError(Exception):
@@ -107,8 +105,6 @@ def dump_to_minify(
                     module_in_comment=True,
                 )
             log.warning("Writing repro file to %s", file_name)
-            if use_buck:
-                BuckTargetWriter(file_name).write()
         except OSError:
             log.warning("No write permissions for %s", file_name)
 
@@ -226,8 +222,6 @@ def dump_compiler_graph_state(
     try:
         shutil.copyfile(file_name, repro_path)
         log.warning("Copying repro file for convenience to %s", repro_path)
-        if use_buck:
-            BuckTargetWriter(file_name).write()
     except OSError:
         log.warning("No write permissions for %s", repro_path)
 

@@ -26,13 +26,9 @@ from __future__ import annotations
 
 import argparse
 import collections
-import importlib
 import inspect
-import sys
 import textwrap
 from typing import TYPE_CHECKING
-from unittest.mock import Mock, patch
-from warnings import warn
 
 from tools.autograd.gen_python_functions import (
     group_overloads,
@@ -154,7 +150,6 @@ blocklist = [
     "cartesian_prod",
     "block_diag",
     "norm",
-    "chain_matmul",
     "stft",
     "tensordot",
     "split",
@@ -299,16 +294,8 @@ def sig_for_ops(opname: str) -> list[str]:
 def generate_type_hints(sig_group: PythonSignatureGroup) -> list[str]:
     type_hints: list[str] = []
 
-    # Some deprecated ops that are on the blocklist are still included in pyi
-    if sig_group.signature.name in blocklist and not sig_group.signature.deprecated:
+    if sig_group.signature.name in blocklist:
         return type_hints
-
-    # deprecated signatures have separate entries for their functional and out variants
-    # (as opposed to the native ops, which fuse the two into a single signature).
-    # generate the functional variant here, if an out variant exists.
-    if sig_group.signature.deprecated and sig_group.outplace is not None:
-        type_hint = sig_group.signature.signature_str_pyi(skip_outputs=True)
-        type_hints.append(type_hint)
 
     # PythonSignatureGroups that have both a functional + out variant get a single signature, with an optional out argument
     # Generates the out variant if one exists. Otherwise, generate the functional variant
@@ -979,38 +966,11 @@ def gen_nn_functional(fm: FileManager) -> None:
     )
 
 
-"""
-We gather the docstrings for torch with the following steps:
-1. Mock torch and torch._C, which are the only dependencies of the docs files
-2. Mock the _add_docstr function to save the docstrings
-3. Import the docs files to trigger mocked _add_docstr and collect docstrings
-"""
-
-
+# Stub docstrings were harvested by mock-importing torch/_torch_docs.py and
+# torch/_tensor_docs.py; the latter is gone in this fork, so the stubs are
+# generated without docstrings.
 def gather_docstrs() -> dict[str, str]:
-    docstrs = {}
-
-    def mock_add_docstr(func: Mock, docstr: str) -> None:
-        docstrs[func._extract_mock_name()] = docstr.strip()
-
-    # sys.modules and sys.path are restored after the context manager exits
-    with patch.dict(sys.modules), patch.object(sys, "path", sys.path + ["torch"]):
-        # mock the torch module and torch._C._add_docstr
-        sys.modules["torch"] = Mock(name="torch")
-        sys.modules["torch._C"] = Mock(_add_docstr=mock_add_docstr)
-
-        try:
-            # manually import torch._torch_docs and torch._tensor_docs to trigger
-            # the mocked _add_docstr and collect docstrings
-            sys.modules["torch._torch_docs"] = importlib.import_module("_torch_docs")
-            sys.modules["torch._tensor_docs"] = importlib.import_module("_tensor_docs")
-        except ModuleNotFoundError:
-            # Gracefully fail if these modules are not importable
-            warn(
-                "Failed to import _torch_docs/_tensor_docs, skipping docstring in pyi files."
-            )
-
-    return docstrs
+    return {}
 
 
 def add_docstr_to_hint(docstr: str, hint: str) -> str:
@@ -1031,7 +991,6 @@ def add_docstr_to_hint(docstr: str, hint: str) -> str:
 def gen_pyi(
     native_yaml_path: str,
     tags_yaml_path: str,
-    deprecated_yaml_path: str,
     fm: FileManager,
 ) -> None:
     """gen_pyi()
@@ -1498,17 +1457,14 @@ def gen_pyi(
     ).native_functions
     native_functions = list(filter(should_generate_py_binding, native_functions))
 
-    function_signatures = load_signatures(
-        native_functions, deprecated_yaml_path, method=False, pyi=True
-    )
+    function_signatures = load_signatures(native_functions, method=False, pyi=True)
     sig_groups = get_py_torch_functions(function_signatures)
     for group in sorted(sig_groups, key=lambda g: g.signature.name):
         name = group.signature.name
         unsorted_function_hints[name] += generate_type_hints(group)
 
         structseq = returns_structseq_pyi(group.signature)
-        if structseq is not None and not group.signature.deprecated:
-            # deprecated structseqs are currently not included for torch functions
+        if structseq is not None:
             tuple_name, tuple_def = structseq
             if tuple_name in structseqs:
                 if structseqs[tuple_name] != tuple_def:
@@ -1750,11 +1706,7 @@ def gen_pyi(
             "is_quantized": ["is_quantized: _bool"],
             "is_meta": ["is_meta: _bool"],
             "is_mps": ["is_mps: _bool"],
-            "is_mtia": ["is_mtia: _bool"],
-            "is_maia": ["is_maia: _bool"],
             "is_mkldnn": ["is_mkldnn: _bool"],
-            "is_vulkan": ["is_vulkan: _bool"],
-            "is_ipu": ["is_ipu: _bool"],
             "storage_offset": [defs("storage_offset", ["self"], "_int | SymInt")],
             "to": [
                 (
@@ -1912,14 +1864,8 @@ def gen_pyi(
     for name in simple_conversions:
         unsorted_tensor_method_hints[name].append(f"def {name}(self) -> Tensor: ...")
 
-    # pyi tensor methods don't currently include deprecated signatures for some reason
-    # TODO: we should probably add them in
     tensor_method_signatures = load_signatures(
-        native_functions,
-        deprecated_yaml_path,
-        method=True,
-        skip_deprecated=True,
-        pyi=True,
+        native_functions, method=True, pyi=True
     )
     tensor_method_sig_groups = get_py_torch_functions(
         tensor_method_signatures, method=True
@@ -1930,8 +1876,7 @@ def gen_pyi(
         unsorted_tensor_method_hints[name] += generate_type_hints(group)
 
         structseq = returns_structseq_pyi(group.signature)
-        if structseq is not None and not group.signature.deprecated:
-            # deprecated structseqs are currently not included for torch functions
+        if structseq is not None:
             tuple_name, tuple_def = structseq
             if tuple_name in structseqs:
                 if structseqs[tuple_name] != tuple_def:
@@ -2029,12 +1974,7 @@ def gen_pyi(
             "complex128",
             "cdouble",
             "bcomplex32",
-            "quint8",
-            "qint8",
-            "qint32",
             "bool",
-            "quint4x2",
-            "quint2x4",
             "bits1x8",
             "bits2x4",
             "bits4x2",
@@ -2126,12 +2066,6 @@ def main() -> None:
         help="path to tags.yaml",
     )
     parser.add_argument(
-        "--deprecated-functions-path",
-        metavar="DEPRECATED",
-        default="tools/autograd/deprecated.yaml",
-        help="path to deprecated.yaml",
-    )
-    parser.add_argument(
         "--out",
         metavar="OUT",
         default=".",
@@ -2146,12 +2080,7 @@ def main() -> None:
     fm = FileManager(
         install_dir=args.out, template_dir=args.template_dir, dry_run=False
     )
-    gen_pyi(
-        args.native_functions_path,
-        args.tags_path,
-        args.deprecated_functions_path,
-        fm,
-    )
+    gen_pyi(args.native_functions_path, args.tags_path, fm)
 
 
 if __name__ == "__main__":

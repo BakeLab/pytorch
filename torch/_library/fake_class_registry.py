@@ -234,6 +234,9 @@ def maybe_to_fake_obj(
 ) -> FakeScriptObject | torch.ScriptObject:
     import torch.utils._pytree as pytree
 
+    if isinstance(x, FakeScriptObject):
+        return x
+
     # When tracing with real mode, people should implement meta kernels that can
     # handle the case of real script object + fake tensor inputs.
     if tracing_with_real(x):
@@ -326,12 +329,8 @@ def maybe_to_fake_obj(
             if not callable(attr):
                 raise RuntimeError(f"Expect {name} to be a callable but got {attr}.")
 
-            real_attr = getattr(x, name)  # type: ignore[attr-defined]
-
-            # real attr sometimes is not torch.ScriptMethod thus doesn't have schema e.g. __init___ or __eq__
-            method_schema: torch.FunctionSchema | None = None
-            if isinstance(real_attr, torch.ScriptMethod):
-                method_schema = real_attr.schema  # type: ignore[attr-defined]
+            # Not every method carries a schema, e.g. __init__ or __eq__.
+            method_schema: torch.FunctionSchema | None = x._method_schema(name)  # type: ignore[attr-defined]
 
             # Bypasses our custom setattr function
             object.__setattr__(

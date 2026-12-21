@@ -40,25 +40,21 @@
 #                            forwarded: both sides read the environment directly
 #
 # Feature toggles (USE_*/BUILD_*, forwarded by prefix):
+#   USE_ASAN=1               enables AddressSanitizer
+#   USE_UBSAN=1              enables UndefinedBehaviorSanitizer
 #   USE_CUDA=0                disables CUDA build
 #   USE_CUDNN=0               disables the cuDNN build
 #   USE_CUSPARSELT=0          disables the cuSPARSELt build
 #   USE_CUDSS=0               disables the cuDSS build
 #   USE_CUFILE=0              disables the cuFile build
-#   USE_FBGEMM=0              disables the FBGEMM build
 #   USE_MSLK=0                disables the MSLK build
 #   USE_KINETO=0              disables libkineto profiling
 #   USE_NUMPY=0               disables the NumPy build
-#   USE_ITT=0                 disables Intel(R) VTune ITT functionality
-#   USE_DISTRIBUTED=0         disables distributed (c10d, gloo, mpi, etc.) build
-#   USE_TENSORPIPE=0          disables the Tensorpipe backend
+#   USE_DISTRIBUTED=0         disables distributed (c10d, gloo, etc.) build
+#   USE_BUNDLED_LIBUV=1       downloads and statically links libuv for TCPStore
 #   USE_GLOO=0                disables the gloo backend
-#   USE_MPI=0                 disables the MPI backend
 #   USE_SYSTEM_NCCL=0         use the submoduled nccl instead of system nccl
 #   USE_OPENMP=0              disables OpenMP parallelization
-#   USE_MKLDNN=0              disables MKLDNN
-#   USE_MKLDNN_ACL           enables Compute Library backend for MKLDNN on Arm
-#                            (USE_MKLDNN must be explicitly enabled)
 #   USE_STATIC_MKL           prefer to link MKL statically (Unix only)
 #   USE_FLASH_ATTENTION=0    disables flash attention for scaled dot product attn
 #   USE_MEM_EFF_ATTENTION=0  disables memory efficient attention for SDPA
@@ -68,7 +64,7 @@
 #   USE_ROCM_CK_SDPA_GFX11=1 enables CK SDPA for targeted gfx11 architectures
 #   USE_ROCM_CK_SDPA_GFX12=1 enables CK SDPA for targeted gfx12 architectures
 #   USE_LAYERNORM_FAST_RECIPROCAL  fast reciprocals for layer norm (default on)
-#   USE_MIMALLOC             static-link mimalloc into c10 (default: Windows/AArch64)
+#   USE_MIMALLOC             static-link mimalloc into c10 (default: AArch64)
 #   USE_CUSTOM_DEBINFO="a.cpp;b.cpp"  build debug info only for the listed files
 #   USE_SYSTEM_LIBS          use system-provided third-party libraries; expands
 #                            to the individual USE_SYSTEM_* toggles in CMake
@@ -79,35 +75,25 @@
 #
 # Architecture selection (forwarded by prefix or read from the environment):
 #   TORCH_CUDA_ARCH_LIST     CUDA arches to build for, e.g. "6.0;7.0" (passthrough)
-#   TORCH_XPU_ARCH_LIST      XPU arches, e.g. "ats-m150,lnl-m" (passthrough)
-#   PYTORCH_ROCM_ARCH        AMD GPU targets, e.g. "gfx900;gfx906" (read from env
-#                            in cmake/public/utils.cmake)
-#   TORCH_CK_GEMM_ARCH_LIST  AMD GPU archs Composable Kernel GEMM is built and
-#                            enabled for, e.g. "gfx90a;gfx942;gfx950" (passthrough)
+#   TORCH_XPU_ARCH_LIST      Xe2+ XPU arches, e.g. "bmg,lnl-m,ptl-h" (passthrough)
+#   PYTORCH_ROCM_ARCH        AMD GPU target; this fork requires "gfx1201" (read
+#                            from the environment in cmake/public/utils.cmake)
+#   TORCH_CK_GEMM_ARCH_LIST  CK GEMM build and runtime architecture allowlist (passthrough)
 #
 # Library/backend selection (passthrough or read from the environment):
-#   BLAS                     MKL, Eigen, ATLAS, FlexiBLAS, or OpenBLAS; fails the
-#                            build if the requested BLAS is not found (passthrough)
-#   MKL_THREADING            MKL threading mode: SEQ, TBB, or OMP (default)
-#   MKLDNN_CPU_RUNTIME       MKL-DNN threading mode: TBB or OMP (default)
-#   ATEN_THREADING           OMP or NATIVE intra-/inter-op parallel backend
-#   ONNX_NAMESPACE           namespace for the ONNX built here
-#   ATEN_AVX512_256=TRUE     let ATen AVX2 kernels use 32 ymm registers (read from
-#                            the environment in cmake/Codegen.cmake)
+#   UBSAN_FLAGS             additional UBSan compiler and linker flags
+#   BLAS                     Generic, MKL, OpenBLAS or vecLib; fails the build if
+#                            the requested BLAS is not found (passthrough)
+#   MKL_THREADING            MKL threading mode: SEQ or OMP (default)
 #
 # Library location hints (passthrough, alias, read from env, or CMake-native):
-#   CUDA_HOME (Linux/macOS) / CUDA_PATH (Windows)  CUDA install location
+#   CUDA_HOME                CUDA install location
 #   CUDAHOSTCXX              host compiler for nvcc (alias)
 #   CUDA_NVCC_EXECUTABLE     nvcc to use (passthrough; CI points this at a cache)
 #   CUDNN_LIBRARY / CUDNN_INCLUDE_DIR / CUDNN_LIB_DIR   cuDNN location (CUDNN_LIB_DIR
 #                            is an alias for CUDNN_LIBRARY)
-#   MIOPEN_PATH              MIOpen install root (read from env in LoadHIP.cmake).
-#                            NOTE: the old MIOPEN_LIB_DIR/INCLUDE_DIR/LIBRARY env
-#                            vars are no longer used.
 #   NCCL_ROOT / NCCL_LIB_DIR / NCCL_INCLUDE_DIR   nccl location (read from env in
 #                            cmake/Modules/FindNCCL.cmake)
-#   ACL_ROOT_DIR             Arm Compute Library location (read from env in
-#                            cmake/Modules/FindACL.cmake)
 #   LIBRARY_PATH / LD_LIBRARY_PATH   searched for libraries (compiler/linker native)
 #   CAFFE2_CUSTOM_PROTOC_EXECUTABLE  host protoc to use instead of the one built
 #                            from third_party/protobuf. Required when cross-compiling,
@@ -125,7 +111,6 @@
 #                            option; the setup.py comment that listed it as an env
 #                            var was inaccurate -- it was never forwarded.
 #   CUDA_DEVICE_DEBUG        build CUDA device code with -g -G (read in
-#                            cmake/public/cuda.cmake; no effect on MSVC)
 #
 # Removed with setup.py (no longer available):
 #   CMAKE_FRESH              force a fresh configure. Delete the build/ directory
@@ -134,6 +119,11 @@
 #                            setup.py-only debugging aid).
 #   USE_NINJA                select the generator via CMAKE_GENERATOR=Ninja instead
 #                            (ninja is the default when available).
+
+# Additional env vars that are forwarded with a different CMake variable name.
+set(_ENV_ALIASES
+  "CUDNN_LIB_DIR=CUDNN_LIBRARY"
+)
 
 # Additional env vars forwarded with the same name.
 set(_ENV_PASSTHROUGH
@@ -153,19 +143,10 @@ set(_ENV_PASSTHROUGH
   INTEL_OMP_DIR
   LLVM_BOLT_PROFILES_DIR
   MKL_THREADING
-  MKLDNN_CPU_RUNTIME
-  MSVC_Z7_OVERRIDE
-  CAFFE2_USE_MSVC_STATIC_RUNTIME
-  CAFFE2_CUSTOM_PROTOC_EXECUTABLE
   Numa_INCLUDE_DIR
   Numa_LIBRARIES
-  ONNX_ML
-  ONNX_NAMESPACE
-  ATEN_THREADING
   WERROR
   OPENSSL_ROOT_DIR
-  STATIC_DISPATCH_BACKEND
-  SELECTED_OP_LIST
   TORCH_CUDA_ARCH_LIST
   TORCH_CK_GEMM_ARCH_LIST
   TORCH_XPU_ARCH_LIST
@@ -299,15 +280,14 @@ endforeach()
 # CMAKE_PREFIX_PATH so CMake can find packages installed there.
 #
 # - sys.prefix is needed because conda-style envs put libraries under
-#   <prefix>/lib (Linux) or <prefix>/Library/lib (Windows). CMake 3.28
+#   <prefix>/lib. CMake 3.28
 #   removed the find_library() heuristic that derived <prefix>/lib from
 #   <prefix>/bin entries on PATH, so without sys.prefix on the prefix
 #   path, find_package(MKL) and similar fail to locate conda-provided
-#   libraries (e.g. mkl_intel_lp64, libiomp5md). The Linux CI scripts
+#   libraries (e.g. mkl_intel_lp64, . The Linux CI scripts
 #   used to set CMAKE_PREFIX_PATH=$CONDA_PREFIX explicitly as a
 #   workaround for the same issue (see gh-119557); having it here makes
-#   that redundant and gives the same coverage to Windows pull-CI and
-#   to local builds outside of CI.
+#   that redundant and gives the same coverage to local builds.
 # - purelib is needed for python-package CMake configs (e.g., pybind11,
 #   numpy headers).
 if(Python_EXECUTABLE)
@@ -320,27 +300,13 @@ if(Python_EXECUTABLE)
   )
   if(_py_paths AND NOT "${_py_paths}" STREQUAL "")
     string(REPLACE "\n" ";" _py_paths "${_py_paths}")
-    # On Windows, conda envs lay out installed libraries under
-    # <prefix>/Library/{lib,include,bin}, which CMake's find_library does
-    # not search by default. Prepend <prefix>/Library so the standard
-    # <prefix>/lib heuristic resolves <prefix>/Library/lib (where MKL,
-    # OpenSSL, libiomp5md, etc. live in conda-on-Windows installs).
     list(GET _py_paths 0 _py_prefix)
-    if(WIN32 AND EXISTS "${_py_prefix}/Library")
-      list(PREPEND _py_paths "${_py_prefix}/Library")
-    endif()
     list(PREPEND CMAKE_PREFIX_PATH ${_py_paths})
     # Preserve paths from the CMAKE_PREFIX_PATH environment variable.
     # Setting the cmake variable shadows the env var, so we must merge it in
     # explicitly.
     if(DEFINED ENV{CMAKE_PREFIX_PATH} AND NOT "$ENV{CMAKE_PREFIX_PATH}" STREQUAL "")
-      if(WIN32)
-        # On Windows the env var is already ;-separated and : appears in drive
-        # letters (e.g. C:\conda\envs\py310), so use it as-is.
-        set(_env_prefix "$ENV{CMAKE_PREFIX_PATH}")
-      else()
-        string(REPLACE ":" ";" _env_prefix "$ENV{CMAKE_PREFIX_PATH}")
-      endif()
+      string(REPLACE ":" ";" _env_prefix "$ENV{CMAKE_PREFIX_PATH}")
       list(APPEND CMAKE_PREFIX_PATH ${_env_prefix})
     endif()
     list(REMOVE_DUPLICATES CMAKE_PREFIX_PATH)

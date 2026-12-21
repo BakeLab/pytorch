@@ -1,7 +1,7 @@
 # Owner(s): ["module: unknown"]
 
 import torch
-from torch.testing._internal.common_utils import TestCase, run_tests, skipIfTorchDynamo, HardwareClassification
+from torch.testing._internal.common_utils import TestCase, run_tests, HardwareClassification
 
 # End-to-end tests of features in native_functions.yaml
 
@@ -134,13 +134,11 @@ class TestNativeFunctions(TestCase):
 
     @skipIfTorchDynamo("Not a suitable test for TorchDynamo")
     def test_optional_filled_intlist(self):
-
         def f(n: int):
             x = torch._C._nn._test_optional_filled_intlist(torch.tensor([1, 1], dtype=torch.int), (n, n))
             y = torch._C._nn._test_optional_filled_intlist(torch.tensor([1, 1], dtype=torch.int), n)
             return x, y
 
-        # eager
         returned = f(10)
         self.assertEqual(returned[0], returned[1])
         self.do_test_optional_filled_intlist_with_module(
@@ -157,7 +155,6 @@ class TestNativeFunctions(TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "B"):
             fn(dummy, b="")
-
 
 if __name__ == '__main__':
     run_tests()

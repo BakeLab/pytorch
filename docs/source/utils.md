@@ -85,7 +85,6 @@ torch.utils.module_tracker <utils/module_tracker>
     :nosignatures:
 
     check_release_file
-    is_xnnpack_available
     main
     pretty_str
     run
@@ -184,38 +183,14 @@ for tracking purposes -->
 .. py:module:: torch.utils.benchmark.utils.fuzzer
 .. py:module:: torch.utils.benchmark.utils.sparse_fuzzer
 .. py:module:: torch.utils.benchmark.utils.timer
-.. py:module:: torch.utils.benchmark.utils.valgrind_wrapper.timer_interface
 .. py:module:: torch.utils.bundled_inputs
 .. py:module:: torch.utils.checkpoint
 .. py:module:: torch.utils.cpp_backtrace
 .. py:module:: torch.utils.cpp_extension
 .. py:module:: torch.utils.data.backward_compatibility
 .. py:module:: torch.utils.data.dataloader
-.. py:module:: torch.utils.data.datapipes.dataframe.dataframe_wrapper
-.. py:module:: torch.utils.data.datapipes.dataframe.dataframes
-.. py:module:: torch.utils.data.datapipes.dataframe.datapipes
-.. py:module:: torch.utils.data.datapipes.dataframe.structures
-.. py:module:: torch.utils.data.datapipes.datapipe
-.. py:module:: torch.utils.data.datapipes.gen_pyi
-.. py:module:: torch.utils.data.datapipes.iter.callable
-.. py:module:: torch.utils.data.datapipes.iter.combinatorics
-.. py:module:: torch.utils.data.datapipes.iter.combining
-.. py:module:: torch.utils.data.datapipes.iter.filelister
-.. py:module:: torch.utils.data.datapipes.iter.fileopener
-.. py:module:: torch.utils.data.datapipes.iter.grouping
-.. py:module:: torch.utils.data.datapipes.iter.selecting
-.. py:module:: torch.utils.data.datapipes.iter.sharding
-.. py:module:: torch.utils.data.datapipes.iter.utils
-.. py:module:: torch.utils.data.datapipes.map.callable
-.. py:module:: torch.utils.data.datapipes.map.combinatorics
-.. py:module:: torch.utils.data.datapipes.map.combining
-.. py:module:: torch.utils.data.datapipes.map.grouping
-.. py:module:: torch.utils.data.datapipes.map.utils
-.. py:module:: torch.utils.data.datapipes.utils.snapshot
 .. py:module:: torch.utils.data.dataset
 .. py:module:: torch.utils.data.distributed
-.. py:module:: torch.utils.data.graph
-.. py:module:: torch.utils.data.graph_settings
 .. py:module:: torch.utils.data.sampler
 .. py:module:: torch.utils.dlpack
 .. py:module:: torch.utils.file_baton
@@ -224,10 +199,7 @@ for tracking purposes -->
 .. py:module:: torch.utils.hipify.version
 .. py:module:: torch.utils.hooks
 .. py:module:: torch.utils.mkldnn
-.. py:module:: torch.utils.mobile_optimizer
 .. py:module:: torch.utils.show_pickle
-.. py:module:: torch.utils.tensorboard.summary
-.. py:module:: torch.utils.tensorboard.writer
 .. py:module:: torch.utils.throughput_benchmark
 .. automodule:: torch.utils.weak
 

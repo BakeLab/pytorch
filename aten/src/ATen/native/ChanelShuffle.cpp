@@ -1,20 +1,12 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#if defined(USE_XNNPACK)
-#include <ATen/native/xnnpack/Engine.h>
-#endif
 #include <c10/util/Exception.h>
 
 #include <ATen/native/cpu/ChannelShuffleKernel.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/channel_shuffle_native.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/native_channel_shuffle.h>
 #include <ATen/ops/native_channel_shuffle_native.h>
-#endif
 
 namespace at::native {
 
@@ -55,14 +47,6 @@ Tensor channel_shuffle(const Tensor& self, int64_t groups) {
               "Number of channels must be divisible by groups. Got ",
               c, " channels and ", groups, " groups.");
 
-#if defined(C10_MOBILE) && defined(USE_XNNPACK)
-  if (self.is_contiguous(MemoryFormat::ChannelsLast) &&
-      xnnpack::use_channel_shuffle(self, groups)) {
-    auto output = self.numel() == 0 ? self.alias() : xnnpack::channel_shuffle(self, groups);
-    return output;
-  }
-#endif
-
   auto output = self.numel() == 0 ? self.alias() : at::native_channel_shuffle(self, groups);
   return output;
 }
@@ -90,8 +74,6 @@ Tensor math_channel_shuffle(const Tensor& self, int64_t groups) {
   // this may not be correct.
   // In this case channels last will likely require custom implementation
   // if we want to preserve the memory order.
-  // XNNPACK has channel shuffle op for NHWC. For mobile usecase this is good.
-  // For server we will have to do a custom implementation.
   // For ChannelsFirst, a.k.a Contiguous, memory format we will also need
   // a fast custom implementation perhaps.
   Tensor output_tensor =

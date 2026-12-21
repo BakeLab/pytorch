@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <deque>
 #include <exception>
 #include <memory>
@@ -17,13 +18,13 @@
 #include <torch/csrc/distributed/c10d/store/TCPStoreBackend.hpp>
 #include <torch/csrc/distributed/c10d/store/TCPStoreTLS.hpp>
 
-#ifdef TORCH_USE_LIBUV
 #include <uv.h>
-#endif
 
 namespace c10d::detail {
 
-#ifdef TORCH_USE_LIBUV
+// Everything below is private to this backend; only
+// create_libuv_tcpstore_backend is named from outside.
+namespace {
 
 /*
 
@@ -532,7 +533,7 @@ class StreamWriter {
 
   void write_vector(const std::vector<uint8_t>& val) {
     write_value<uint64_t>(val.size());
-    data.insert(data.end(), val.begin(), val.end());
+    data.append_range(val);
   }
 
   void write_string(const std::string& val) {
@@ -1593,7 +1594,7 @@ void LibUVStoreDaemon::stop() {
 
 bool LibUVStoreDaemon::isMiscellaneousClient(
     const c10::intrusive_ptr<UvHandle>& client) {
-  if (miscellaneousClients_.find(client) != miscellaneousClients_.end()) {
+  if (miscellaneousClients_.contains(client)) {
     miscellaneousClients_.erase(client);
     return true;
   }
@@ -1609,7 +1610,7 @@ void LibUVStoreDaemon::registerClient(
 void LibUVStoreDaemon::unregisterClient(
     const c10::intrusive_ptr<UvHandle>& client) {
   clients_.erase(client);
-  if (miscellaneousClients_.find(client) != miscellaneousClients_.end()) {
+  if (miscellaneousClients_.contains(client)) {
     miscellaneousClients_.erase(client);
   }
   clearClientWaitState(client);
@@ -1617,7 +1618,7 @@ void LibUVStoreDaemon::unregisterClient(
 
 void LibUVStoreDaemon::clearClientWaitState(
     const c10::intrusive_ptr<UvHandle>& client) {
-  if (keysAwaited_.find(client) == keysAwaited_.end()) {
+  if (!keysAwaited_.contains(client)) {
     return;
   }
   keysAwaited_.erase(client);
@@ -1670,7 +1671,7 @@ const std::vector<uint8_t>& LibUVStoreDaemon::compareAndSet(
 
 const std::vector<uint8_t>& LibUVStoreDaemon::get(const std::string& key) {
   static std::vector<uint8_t> missing_key;
-  return tcpStore_.count(key) ? tcpStore_.at(key) : missing_key;
+  return tcpStore_.contains(key) ? tcpStore_.at(key) : missing_key;
 }
 
 int64_t LibUVStoreDaemon::add(const std::string& key, int64_t addVal) {
@@ -1694,8 +1695,8 @@ int64_t LibUVStoreDaemon::add(const std::string& key, int64_t addVal) {
 }
 
 bool LibUVStoreDaemon::checkKeys(const std::vector<std::string>& keys) {
-  return std::all_of(keys.begin(), keys.end(), [&](const std::string& s) {
-    if (tcpStore_.count(s) > 0) {
+  return std::ranges::all_of(keys, [&](const std::string& s) {
+    if (tcpStore_.contains(s)) {
       return true;
     }
     if (auto it = queues_.find(s); it != queues_.end() && !it->second.empty()) {
@@ -1714,7 +1715,7 @@ bool LibUVStoreDaemon::waitKeys(
   int numKeysToAwait = 0;
   for (auto& key : keys) {
     // Only count keys that have not already been set
-    if (tcpStore_.find(key) == tcpStore_.end()) {
+    if (!tcpStore_.contains(key)) {
       waitingSockets_[key].push_back(client);
       numKeysToAwait++;
     }
@@ -1841,25 +1842,13 @@ bool LibUVStoreDaemon::barrier(
   }
 }
 
-#endif
+} // namespace
 
 std::unique_ptr<BackgroundThread> create_libuv_tcpstore_backend(
     const TCPStoreOptions& opts) {
-#ifdef TORCH_USE_LIBUV
   auto res = std::make_unique<LibUVStoreDaemon>(opts.port);
   res->init(opts);
   return res;
-#else
-  C10D_THROW_ERROR(DistStoreError, "LibUV TCPStore implementation missing");
-#endif
-}
-
-bool is_libuv_tcpstore_backend_available() {
-#ifdef TORCH_USE_LIBUV
-  return true;
-#else
-  return false;
-#endif
 }
 
 } // namespace c10d::detail

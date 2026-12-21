@@ -26,6 +26,7 @@ import logging
 import random
 import re
 import sys
+import traceback
 import types
 import weakref
 from collections.abc import Callable, Sequence
@@ -80,8 +81,11 @@ from .base import (
     load_pending_mutation,
     Member,
     Method,
+    MutationType,
+    Setter,
     NO_SUCH_SUBOBJ,
     readonly_setter,
+    unmodeled_setter,
     VariableTracker,
 )
 from .constant import ConstantVariable
@@ -90,7 +94,7 @@ from .functions import (
     UserFunctionVariable,
     UserMethodVariable,
 )
-from .object_protocol import mro_attr_source, python_constant_repr_impl
+from .object_protocol import generic_str, mro_attr_source, python_constant_repr_impl
 from .user_defined import (
     call_random_fn,
     is_standard_setattr,

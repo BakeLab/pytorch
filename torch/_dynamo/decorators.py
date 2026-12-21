@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, overload, Protocol, TYPE_CHECKING, TypeVar
-from typing_extensions import ParamSpec
+from typing import ParamSpec
 
 import torch
 import torch.utils._pytree as pytree
@@ -1652,7 +1652,6 @@ _allowed_config_patches = (
     "rewrite_assert_with_torch_assert",
     "capture_scalar_outputs",
     "allow_unspec_int_on_nn_module",
-    "skip_torchrec",
     "dont_skip_tracing",
     "nested_graph_breaks",
 )

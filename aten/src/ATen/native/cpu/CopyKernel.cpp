@@ -196,7 +196,6 @@ static void reduced_float_copy_kernel(TensorIteratorBase &iter, bool requires_ne
   }
 }
 
-#if !defined(C10_MOBILE)
 #define _AT_DISPATCH_ALL_TYPES(TYPE, NAME, ...)                                       \
         AT_DISPATCH_V2(TYPE, NAME, AT_WRAP(__VA_ARGS__),                                       \
             kComplexHalf, kBComplex32, kHalf, kBool, \
@@ -206,16 +205,6 @@ static void reduced_float_copy_kernel(TensorIteratorBase &iter, bool requires_ne
         AT_DISPATCH_V2(TYPE, NAME, AT_WRAP(__VA_ARGS__),                    \
             kBool, kHalf, kBFloat16, AT_EXPAND(AT_FLOAT8_TYPES), \
             AT_EXPAND(AT_ALL_TYPES_AND_COMPLEX), AT_EXPAND(AT_BAREBONES_UNSIGNED_TYPES))
-#else
-#define _AT_DISPATCH_ALL_TYPES(TYPE, NAME, ...)                                               \
-        AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND5(                                               \
-            ScalarType::ComplexHalf, ScalarType::BComplex32, ScalarType::Half, ScalarType::Bool,ScalarType::BFloat16, \
-            TYPE, NAME, __VA_ARGS__)
-#define _AT_DISPATCH_ALL_TYPES_NO_CF(TYPE, NAME, ...) \
-        AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND3(       \
-            kBool, kHalf, kBFloat16,                  \
-            TYPE, NAME, __VA_ARGS__)
-#endif
 
 void direct_copy_kernel(TensorIteratorBase &iter) {
   // TODO: we don't actually need separate instantiations per dtype;
@@ -226,14 +215,7 @@ void direct_copy_kernel(TensorIteratorBase &iter) {
   // single jump table here; might be worth just writing out the
   // dispatch statement by hand instead of using AT_DISPATCH
   ScalarType dtype = iter.dtype(0);
-  if (isQIntType(dtype)) {
-    AT_DISPATCH_QINT_TYPES(dtype, "copy_kernel", [&] {
-      cpu_kernel_vec(
-          iter,
-          [=](scalar_t a) -> scalar_t { return a; },
-          [=](Vectorized<scalar_t> a) -> Vectorized<scalar_t> { return a; });
-    });
-  } else if (dtype == ScalarType::ComplexHalf) {
+  if (dtype == ScalarType::ComplexHalf) {
     cpu_kernel(iter, [=](c10::complex<at::Half> a) -> c10::complex<at::Half> { return a; });
   } else if (dtype == ScalarType::BComplex32) {
     cpu_kernel(iter, [=](c10::complex<at::BFloat16> a) -> c10::complex<at::BFloat16> { return a; });

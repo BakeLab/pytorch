@@ -10,8 +10,6 @@ import torch
 
 from torch.testing import make_tensor
 from torch.testing._internal.common_cuda import (
-    gfx_arch_supports_opportunistic_fastatomics,
-    SM80OrLater,
     SM90OrLater,
 )
 from torch.testing._internal.common_device_type import (
@@ -41,7 +39,6 @@ from torch.testing._internal.common_utils import (
     subtest,
     TestCase,
     TEST_CUDA,
-    TEST_WITH_ROCM,
 )
 
 # Protects against includes accidentally setting the default dtype
@@ -456,13 +453,7 @@ class TestScatterGatherDevice(TestCase):
             # precision types can be small differences
             self.assertEqual(actual, expected, atol=0.04, rtol=0.05)
         else:
-            # When we are running opportunistic_fastatomics, we will expect some floating point rounding
-            # errors as the order of operation is not guaranteed.
-            if TEST_WITH_ROCM and gfx_arch_supports_opportunistic_fastatomics() \
-                    and not torch.are_deterministic_algorithms_enabled():
-                self.assertEqual(actual, expected, atol=1e-9, rtol=1e-6)
-            else:
-                self.assertEqual(actual, expected, atol=0, rtol=0)
+            self.assertEqual(actual, expected, atol=0, rtol=0)
 
         # Tests empty index
         dst = make_tensor((2, 2), device=device, dtype=dtype)
@@ -790,8 +781,6 @@ class TestScatterGatherDevice(TestCase):
                     )
                     self.assertEqual(actual[0, 3], 0)
                     self.assertEqual(actual[0, 4], 0)
-
-
     @dtypes(*get_all_dtypes(include_half=True, include_bfloat16=True, include_complex=False))
     @dtypesIfCUDA(*get_all_dtypes(include_half=True, include_bfloat16=True, include_complex=False, include_bool=False))
     @dtypesIfXPU(*get_all_dtypes(include_half=True, include_bfloat16=True, include_complex=False, include_bool=False))
@@ -1066,7 +1055,7 @@ class TestScatterAddOverrideConds(TestCase):
     _has_sm90_plus() gate makes arch-dependent; below sm_90 (e.g. the L4
     runners in trunk CI) every predicate is uniformly False and the class
     tests nothing. ROCm is excluded explicitly: SM90OrLater is a raw
-    capability compare, and gfx942/gfx950 report (9, 4)/(9, 5), but the
+    capability compare, and gfx950 reports (9, 5), but the
     predicates also reject ROCm outright. Correctness-on-fallback is
     covered by TestScatterAddOverrideCorrectness, which is deliberately
     not arch-gated."""

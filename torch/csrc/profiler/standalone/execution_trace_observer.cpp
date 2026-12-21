@@ -1,13 +1,6 @@
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
-#include <processthreadsapi.h>
-#else
+#include <ctime>
+#include <utility>
 #include <unistd.h>
-#endif // _WIN32
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -88,11 +81,7 @@ static std::string getScalarValue(const c10::IValue& val) {
 }
 
 static int32_t processId() {
-#ifndef _WIN32
   return static_cast<int32_t>(getpid());
-#else
-  return static_cast<int32_t>(GetCurrentProcessId());
-#endif
 }
 
 //******************************************************************************
@@ -357,7 +346,7 @@ static void finalizeExecutionTraceOutput(ExecutionTraceObserver& ob) {
       kRootId, // parent is self
       0, // fw_parent
       -1, // seq_id
-      static_cast<std::underlying_type_t<RecordScope>>(RecordScope::USER_SCOPE),
+      std::to_underlying(RecordScope::USER_SCOPE),
       0, // tid
       0); // fw_tid
 
@@ -712,8 +701,7 @@ static void recordOperatorStart(
             kRootId,
             0, // fw_parent
             -1, // seq_id
-            static_cast<std::underlying_type_t<RecordScope>>(
-                RecordScope::USER_SCOPE),
+            std::to_underlying(RecordScope::USER_SCOPE),
             tid,
             0); // fw_tid
         ob.out << ',';
@@ -826,7 +814,7 @@ static void onFunctionExit(const RecordFunction& fn, ObserverContext* ctx_ptr) {
     if (!checkFunctionOutputsForLogging(fn)) {
       return;
     }
-    auto outputs = fn.outputs();
+    const auto& outputs = fn.outputs();
     auto num_outputs = fn.num_outputs();
     // need to account for Stack mode where the outputs are at the end.
     size_t output_start = outputs.size() - num_outputs;
@@ -874,7 +862,7 @@ static void onFunctionExit(const RecordFunction& fn, ObserverContext* ctx_ptr) {
             fc.parentId,
             fc.fwParentId,
             fn.seqNr(),
-            static_cast<std::underlying_type_t<RecordScope>>(fn.scope()),
+            std::to_underlying(fn.scope()),
             fn.threadId(),
             fn.forwardThreadId(),
             vectorToString(fc.inputValues),

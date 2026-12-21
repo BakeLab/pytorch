@@ -587,7 +587,7 @@ struct RendezvousRequest {
   bool has_multicast_support;
   int clique_id;
   bool use_fabric_handle;
-  char hostname[HOST_NAME_MAX + 1];
+  char hostname[HOST_NAME_MAX + 1]{};
 };
 
 static std::string import_err_msg(
@@ -605,7 +605,7 @@ static std::string import_err_msg(
   return std::move(oss).str();
 }
 
-void validate_rendezvous_requests(
+static void validate_rendezvous_requests(
     const std::vector<RendezvousRequest>& reqs,
     int world_size) {
   TORCH_CHECK(reqs.size() == (size_t)world_size);

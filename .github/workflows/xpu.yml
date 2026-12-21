@@ -27,7 +27,7 @@ jobs:
   get-label-type:
     if: github.repository_owner == 'pytorch'
     name: get-label-type
-    uses: pytorch/pytorch/.github/workflows/_runner-determinator.yml@release/2.16
+    uses: ./.github/workflows/_runner-determinator.yml
     with:
       triggering_actor: ${{ github.triggering_actor }}
       issue_owner: ${{ github.event.pull_request.user.login || github.event.issue.user.login }}
@@ -125,30 +125,4 @@ jobs:
       # Unlike main, viable/strict is not keep-going by default; without it a
       # consistent failure hides the rest of its test file until a rerun.
       keep-going: ${{ github.ref == 'refs/heads/viable/strict' }}
-    secrets: inherit
-
-  windows-xpu-n-1-build:
-    needs: get-label-type
-    if: github.repository_owner == 'pytorch'
-    name: win-vs2022-xpu-n-1-py3
-    uses: ./.github/workflows/_win-build.yml
-    with:
-      build-environment: win-vs2022-xpu-n-1-py3
-      cuda-version: cpu
-      use-xpu: true
-      xpu-version: '2026.1'
-      vc-year: '2022'
-    secrets: inherit
-
-  windows-xpu-n-build:
-    needs: get-label-type
-    if: github.repository_owner == 'pytorch'
-    name: win-vs2022-xpu-n-py3
-    uses: ./.github/workflows/_win-build.yml
-    with:
-      build-environment: win-vs2022-xpu-n-py3
-      cuda-version: cpu
-      use-xpu: true
-      xpu-version: '2026.2'
-      vc-year: '2022'
     secrets: inherit

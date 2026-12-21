@@ -1,12 +1,10 @@
 #include <ATen/core/TensorBody.h>
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/TensorOperators.h>
 #include <ATen/AccumulateType.h>
 #include <ATen/Dispatch.h>
 #include <ATen/ExpandUtils.h>
 #include <ATen/OpMathType.h>
-#include <ATen/mps/MPSDevice.h>
 #include <ATen/native/DispatchStub.h>
 #include <ATen/NestedTensorImpl.h>
 #include <ATen/TensorIndexing.h>
@@ -23,10 +21,6 @@
 #include <limits>
 #include <utility>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_fused_sdp_choice_native.h>
 #include <ATen/ops/_fused_sdp_choice_ops.h>
 #include <ATen/ops/_masked_softmax.h>
@@ -68,9 +62,10 @@
 #include <ATen/ops/_safe_softmax.h>
 #include <ATen/ops/_safe_softmax_native.h>
 #include <ATen/ops/all.h>
-#endif
 
 #include <ATen/native/nested/NestedTensorTransformerFunctions.h>
+#include <ranges>
+
 namespace at::native {
 
 DEFINE_DISPATCH(_fused_sdp_choice_stub);
@@ -170,16 +165,16 @@ void debug_assert_shape(int line, const Tensor& t, c10::IntArrayRef shape) {
   if (t.is_nested()) {
     return;
   }
-  for (auto idx : c10::irange(shape.size())) {
+  for (auto&& [idx, shape_elem] : std::views::enumerate(shape)) {
     TORCH_INTERNAL_ASSERT_DEBUG_ONLY(
-        shape[idx] == 0 || t.sizes()[idx] == shape[idx],
+        shape_elem == 0 || t.sizes()[idx] == shape_elem,
         "(called from line ",
         line,
         ") ",
         "expected dim ",
         idx,
         " to be ",
-        shape[idx],
+        shape_elem,
         " but got ",
         t.sizes()[idx]);
   }
@@ -446,88 +441,6 @@ int64_t _fused_sdp_choice_cpp(const Tensor& query_, const Tensor& key, const Ten
 }
 
 REGISTER_ALL_CPU_DISPATCH(_fused_sdp_choice_stub, &_fused_sdp_choice_cpp)
-REGISTER_HPU_DISPATCH(_fused_sdp_choice_stub, &_fused_sdp_choice_meta)
-
-int64_t _fused_sdp_choice_meta(
-    const Tensor& query_,
-    const Tensor& key,
-    const Tensor& value,
-    const std::optional<Tensor>& attn_mask_,
-    double dropout_p,
-    bool is_causal,
-    std::optional<double> scale,
-    bool enable_gqa) {
-  auto kernel_params = sdp::normalize_unbatched_input({
-      .query = query_,
-      .key = key,
-      .value = value,
-      .attn_mask = attn_mask_,
-      .dropout = dropout_p,
-      .is_causal = is_causal,
-      .enable_gqa = enable_gqa,
-  });
-  auto query_key_set = kernel_params.query.key_set();
-  bool has_hpu = query_key_set.has(c10::DispatchKey::HPU);
-  if (has_hpu) {
-    auto choice_int = at::_ops::_fused_sdp_choice::redispatch(
-        c10::DispatchKeySet(DispatchKey::HPU),
-        kernel_params.query,
-        kernel_params.key,
-        kernel_params.value,
-        kernel_params.attn_mask,
-        dropout_p,
-        is_causal,
-        scale,
-        enable_gqa);
-    return choice_int;
-  }
-#if defined(USE_ROCM)
-  bool has_rocm = query_key_set.has(c10::DispatchKey::HIP);
-  if (has_rocm) {
-    auto choice_int = _fused_sdp_choice_stub(
-        at::kHIP,
-        kernel_params.query,
-        kernel_params.key,
-        kernel_params.value,
-        kernel_params.attn_mask,
-        dropout_p,
-        is_causal,
-        scale,
-        enable_gqa);
-    return choice_int;
-  }
-#else
-  bool has_cuda = query_key_set.has(c10::DispatchKey::CUDA);
-  if (has_cuda) {
-    auto choice_int = _fused_sdp_choice_stub(
-        at::kCUDA,
-        kernel_params.query,
-        kernel_params.key,
-        kernel_params.value,
-        kernel_params.attn_mask,
-        dropout_p,
-        is_causal,
-        scale,
-        enable_gqa);
-    return choice_int;
-  }
-#endif
-  bool has_xpu = query_key_set.has(c10::DispatchKey::XPU);
-  if (has_xpu) {
-    auto choice_int = _fused_sdp_choice_stub(
-        at::kXPU,
-        kernel_params.query,
-        kernel_params.key,
-        kernel_params.value,
-        kernel_params.attn_mask,
-        dropout_p,
-        is_causal,
-        scale,
-        enable_gqa);
-    return choice_int;
-  }
-  return static_cast<int64_t>(sdp::SDPBackend::math);
-}
 namespace {
 
 inline void validate_sdpa_input(

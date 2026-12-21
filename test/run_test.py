@@ -7,11 +7,9 @@ import glob
 import importlib.util
 import json
 import os
-import platform
 import re
 import shutil
 import signal
-import subprocess
 import sys
 import sysconfig
 import tempfile
@@ -33,8 +31,6 @@ from torch.testing._internal.common_utils import (
     _get_test_report_path,
     IS_CI,
     IS_MACOS,
-    IS_WINDOWS,
-    isRocmArchAnyOf,
     retry_shell,
     sanitize_test_filename,
     set_cwd,
@@ -112,6 +108,7 @@ HAS_TORCHCI_REPORTS = bool(importlib.util.find_spec("torch.testing._internal.tor
 
 
 from torch.testing._internal.common_utils import HardwareClassification
+import subprocess
 
 
 _HC_CHOICES = [e.name for e in HardwareClassification]
@@ -138,7 +135,6 @@ IS_SLOW = (
     or "slow" in BUILD_ENVIRONMENT
     or TEST_CONFIG in ("periodic", "periodic_daily")
 )
-IS_S390X = platform.machine() == "s390x"
 
 
 # Note [ROCm parallel CI testing]
@@ -173,14 +169,7 @@ class TestChoices(list):
         return list.__contains__(self, parse_test_module(item))
 
 
-FSDP_TEST = [test for test in TESTS if test.startswith("distributed/fsdp")]
-
 WINDOWS_BLOCKLIST = [
-    "distributed/nn/jit/test_instantiator",
-    "distributed/rpc/test_faulty_agent",
-    "distributed/rpc/test_tensorpipe_agent",
-    "distributed/rpc/test_share_memory",
-    "distributed/rpc/cuda/test_tensorpipe_agent",
     "distributed/pipeline/sync/skip/test_api",
     "distributed/pipeline/sync/skip/test_gpipe",
     "distributed/pipeline/sync/skip/test_inspect_skip_layout",
@@ -205,97 +194,14 @@ WINDOWS_BLOCKLIST = [
     "distributed/pipeline/sync/test_worker",
     "distributed/elastic/agent/server/test/api_test",
     "distributed/elastic/multiprocessing/api_test",
-    "distributed/_shard/checkpoint/test_checkpoint"
-    "distributed/_shard/checkpoint/test_file_system_checkpoint"
-    "distributed/_shard/sharding_spec/test_sharding_spec",
-    "distributed/_shard/sharding_plan/test_sharding_plan",
-    "distributed/_shard/sharded_tensor/test_sharded_tensor",
-    "distributed/_shard/sharded_tensor/test_sharded_tensor_reshard",
-    "distributed/_shard/sharded_tensor/ops/test_embedding",
-    "distributed/_shard/sharded_tensor/ops/test_embedding_bag",
-    "distributed/_shard/sharded_tensor/ops/test_binary_cmp",
-    "distributed/_shard/sharded_tensor/ops/test_init",
-    "distributed/_shard/sharded_optim/test_sharded_optim",
-] + FSDP_TEST
+]
 
 ROCM_BLOCKLIST = [
-    "distributed/rpc/test_faulty_agent",
-    "distributed/rpc/test_tensorpipe_agent",
-    "distributed/rpc/test_share_memory",
-    "distributed/rpc/cuda/test_tensorpipe_agent",
     "test_determination",
     "test_jit_legacy",
     "test_jit_cuda_fuser",
     "distributed/pipelining/test_dtensor_pp_integration",
     "inductor/test_cpu_repro",  # excessive runtimes compared to CUDA
-]
-
-# Add architecture-specific blocklist entries
-if TEST_WITH_ROCM and isRocmArchAnyOf(("gfx1100",)):
-    # Some autotune tests on gfx1100 are hanging, disable for now
-    ROCM_BLOCKLIST.append("inductor/test_max_autotune")
-    # ROCm 7.2 gfx1100 started timing out due to these
-    ROCM_BLOCKLIST.append("inductor/test_torchinductor_dynamic_shapes")
-    ROCM_BLOCKLIST.append("inductor/test_torchinductor_opinfo")
-    ROCM_BLOCKLIST.append("inductor/test_ck_backend")
-
-S390X_BLOCKLIST = [
-    # these tests fail due to various reasons
-    "inductor/test_cpu_repro",
-    "lazy/test_meta_kernel",
-    "profiler/test_profiler",
-    "test_jit",
-    # these tests run long and fail in addition to that
-    "dynamo/test_dynamic_shapes",
-    "test_quantization",
-    "inductor/test_torchinductor",
-    "inductor/test_torchinductor_dynamic_shapes",
-    "inductor/test_torchinductor_opinfo",
-    # these tests fail when cuda is not available
-    "inductor/test_aot_inductor",
-    "inductor/test_best_config",
-    "inductor/test_cudacodecache",
-    "inductor/test_inductor_utils",
-    "inductor/test_inplacing_pass",
-    "inductor/test_kernel_benchmark",
-    "inductor/test_max_autotune",
-    "inductor/test_move_constructors_to_gpu",
-    "inductor/test_multi_kernel",
-    "inductor/test_pattern_matcher",
-    "inductor/test_perf",
-    "inductor/test_select_algorithm",
-    "inductor/test_snode_runtime",
-    "inductor/test_triton_wrapper",
-    # these tests fail when mkldnn is not available
-    "inductor/test_custom_post_grad_passes",
-    "inductor/test_mkldnn_pattern_matcher",
-    # sysctl -n hw.memsize is not available
-    "test_mps",
-    # https://github.com/pytorch/pytorch/issues/102078
-    "test_decomp",
-    # https://github.com/pytorch/pytorch/issues/146698
-    "test_model_exports_to_core_aten",
-    # runs very long, skip for now
-    "inductor/test_layout_optim",
-    "test_fx",
-    # some false errors
-    "doctests",
-    # onnx + protobuf failure, see
-    # https://github.com/protocolbuffers/protobuf/issues/22104
-    "dynamo/test_backends",
-    "dynamo/test_modules",
-    "inductor/test_config",
-    "test_public_bindings",
-    "test_testing",
-    # depend on z3-solver
-    "fx/test_z3_gradual_types",
-    "test_proxy_tensor",
-    # depends on torchvision
-    # crash on s390x that needs investigation
-    "test_schema_check",
-    "test_meta",
-    # needs fixes in s390x vectorization code
-    "inductor/test_compile_subprocess",
 ]
 
 XPU_BLOCKLIST = [
@@ -361,7 +267,6 @@ XPU_BLOCKLIST = [
 
 XPU_TEST = [
     "test_xpu",
-    "test_xpu_expandable_segments",
 ]
 
 # The tests inside these files should never be run in parallel with each other
@@ -369,13 +274,12 @@ RUN_PARALLEL_BLOCKLIST = [
     "test_extension_utils",
     "test_cpp_extensions_jit",
     "test_cpp_extensions_stream_and_event",
-    "test_cpp_extensions_mtia_backend",
     "test_jit_disabled",
     "test_multiprocessing",
     "test_multiprocessing_spawn",
     "test_namedtuple_return_api",
     "test_overrides",
-    "test_tensorexpr",
+    "test_show_pickle",
     "test_cuda_primary_ctx",
     "test_gpu_trace",
     "inductor/test_benchmark_fusion",
@@ -385,7 +289,7 @@ RUN_PARALLEL_BLOCKLIST = [
     "inductor/test_compiler_bisector",
     "test_privateuseone_python_backend",
     "functorch/test_control_flow_cuda_initialization",
-] + FSDP_TEST
+]
 
 # Test files that should always be run serially with other test files,
 # but it's okay if the tests inside them are run in parallel with each other.
@@ -458,10 +362,6 @@ DISTRIBUTED_TESTS_CONFIG = {}
 if dist.is_available():
     num_gpus = torch.cuda.device_count()
     DISTRIBUTED_TESTS_CONFIG["test"] = {"WORLD_SIZE": "1"}
-    if not TEST_WITH_ROCM and dist.is_mpi_available():
-        DISTRIBUTED_TESTS_CONFIG["mpi"] = {
-            "WORLD_SIZE": "3",
-        }
     if dist.is_nccl_available() and num_gpus > 0:
         DISTRIBUTED_TESTS_CONFIG["nccl"] = {
             "WORLD_SIZE": f"{num_gpus}",
@@ -472,15 +372,9 @@ if dist.is_available():
             "WORLD_SIZE": f"{num_gpus if num_gpus > 0 else 3}",
         }
     del num_gpus
-    # Test with UCC backend is deprecated.
     # See https://github.com/pytorch/pytorch/pull/137161
-    # if dist.is_ucc_available():
-    #     DISTRIBUTED_TESTS_CONFIG["ucc"] = {
     #         "WORLD_SIZE": f"{torch.cuda.device_count()}",
     #         "UCX_TLS": "tcp,cuda",
-    #         "UCC_TLS": "nccl,ucp,cuda",
-    #         "UCC_TL_UCP_TUNE": "cuda:0",  # don't use UCP TL on CUDA as it is not well supported
-    #         "UCC_EC_CUDA_USE_COOPERATIVE_LAUNCH": "n",  # CI nodes (M60) fail if it is on
     #     }
 
 # https://stackoverflow.com/questions/2549939/get-signal-names-from-numbers-in-python
@@ -507,8 +401,6 @@ FUNCTORCH_TESTS = [test for test in TESTS if test.startswith("functorch")]
 DYNAMO_CORE_TESTS = [test for test in TESTS if test.startswith("dynamo")]
 COMPILER_TESTS = [test for test in TESTS if test.startswith(COMPILER_TEST_PREFIXES)]
 CPYTHON_TESTS = [test for test in TESTS if "cpython" in test]
-ONNX_TESTS = [test for test in TESTS if test.startswith("onnx")]
-QUANTIZATION_TESTS = [test for test in TESTS if test.startswith("test_quantization")]
 
 
 def _is_cpp_test(test):
@@ -558,7 +450,6 @@ TESTS_USING_GRADCHECK = [
     "test_view_ops",
     "test_segment_reductions",
     "test_transformers",
-    "test_mkldnn",
     "distributions/test_distributions",
     "optim/test_optim",
 ]
@@ -1359,74 +1250,44 @@ def test_openreg(test_module, test_directory, options):
 
 
 def test_distributed(test_module, test_directory, options):
-    mpi_available = shutil.which("mpiexec")
-    if options.verbose and not mpi_available:
-        print_to_stderr("MPI not available -- MPI backend tests will be skipped")
 
     config = DISTRIBUTED_TESTS_CONFIG
     for backend, env_vars in config.items():
         if sys.platform == "win32" and backend != "gloo":
             continue
-        if backend == "mpi" and not mpi_available:
             continue
-        # Both suites use FileStore; changing the report label does not test env://.
-        tmp_dir = tempfile.mkdtemp()
-        init_method = "file"
-        if options.verbose:
-            with_init = f"with {init_method} init_method"
-            print_to_stderr(
-                f"Running distributed tests for the {backend} backend {with_init}"
-            )
-        old_environ = dict(os.environ)
-        os.environ["TEMP_DIR"] = tmp_dir
-        os.environ["BACKEND"] = backend
-        os.environ.update(env_vars)
-        report_tag = f"dist-{backend}" if backend != "test" else ""
-        report_tag += f"-init-{init_method}"
-        os.environ["TEST_REPORT_SOURCE_OVERRIDE"] = report_tag
-        try:
-            os.mkdir(os.path.join(tmp_dir, "barrier"))
-            os.mkdir(os.path.join(tmp_dir, "test_dir"))
-            if backend == "mpi":
-                # test mpiexec for --noprefix option
-                with open(os.devnull, "w") as devnull:
-                    allowrunasroot_opt = (
-                        "--allow-run-as-root"
-                        if subprocess.call(
-                            'mpiexec --allow-run-as-root -n 1 bash -c ""',
-                            shell=True,
-                            stdout=devnull,
-                            stderr=subprocess.STDOUT,
-                        )
-                        == 0
-                        else ""
-                    )
-                    noprefix_opt = (
-                        "--noprefix"
-                        if subprocess.call(
-                            f'mpiexec {allowrunasroot_opt} -n 1 --noprefix bash -c ""',
-                            shell=True,
-                            stdout=devnull,
-                            stderr=subprocess.STDOUT,
-                        )
-                        == 0
-                        else ""
-                    )
-
-                mpiexec = ["mpiexec", "-n", "3", noprefix_opt, allowrunasroot_opt]
-
-                return_code = run_test(
-                    test_module, test_directory, options, launcher_cmd=mpiexec
+        for with_init_file in {True, False}:
+            if sys.platform == "win32" and not with_init_file:
+                continue
+            tmp_dir = tempfile.mkdtemp()
+            init_method = "file" if with_init_file else "env"
+            if options.verbose:
+                with_init = f"with {init_method} init_method"
+                print_to_stderr(
+                    f"Running distributed tests for the {backend} backend {with_init}"
                 )
-            else:
-                # No --subprocess: each test already spawns fresh rank processes.
-                return_code = run_test(test_module, test_directory, options)
-            if return_code != 0:
-                return return_code
-        finally:
-            shutil.rmtree(tmp_dir)
-            os.environ.clear()
-            os.environ.update(old_environ)
+            old_environ = dict(os.environ)
+            os.environ["TEMP_DIR"] = tmp_dir
+            os.environ["BACKEND"] = backend
+            os.environ.update(env_vars)
+            report_tag = f"dist-{backend}" if backend != "test" else ""
+            report_tag += f"-init-{init_method}"
+            os.environ["TEST_REPORT_SOURCE_OVERRIDE"] = report_tag
+            try:
+                os.mkdir(os.path.join(tmp_dir, "barrier"))
+                os.mkdir(os.path.join(tmp_dir, "test_dir"))
+                return_code = run_test(
+                    test_module,
+                    test_directory,
+                    options,
+                    extra_unittest_args=["--subprocess"],
+                )
+                if return_code != 0:
+                    return return_code
+            finally:
+                shutil.rmtree(tmp_dir)
+                os.environ.clear()
+                os.environ.update(old_environ)
     return 0
 
 
@@ -1446,15 +1307,11 @@ def run_doctests(test_module, test_directory, options):
         # 'lapack': 'auto',
         # 'cuda': 'auto',
         # 'cuda1': 'auto',
-        # 'qengine': 'auto',
         "lapack": 0,
         "cuda": 0,
         "cuda1": 0,
-        "qengine": 0,
         "autograd_profiler": 0,
         "cpp_ext": 0,
-        "monitor": 0,
-        "onnx": "auto",
     }
 
     # Resolve "auto" based on a test to determine if the feature is available.
@@ -1471,29 +1328,6 @@ def run_doctests(test_module, test_directory, options):
     if enabled["lapack"] == "auto" and torch._C.has_lapack:
         enabled["lapack"] = True
 
-    if enabled["qengine"] == "auto":
-        try:
-            # Is there a better check if quantization is enabled?
-            import torch.ao.nn.quantized as nnq  # NOQA: F401
-
-            torch.backends.quantized.engine = "qnnpack"
-            torch.backends.quantized.engine = "fbgemm"
-        except (ImportError, RuntimeError):
-            ...
-        else:
-            enabled["qengine"] = True
-
-    if enabled["onnx"] == "auto":
-        try:
-            import onnx  # NOQA: F401
-            import onnxruntime  # NOQA: F401
-            import onnxscript  # NOQA: F401
-        except ImportError:
-            exclude_module_list.append("torch.onnx.*")
-            enabled["onnx"] = False
-        else:
-            enabled["onnx"] = True
-
     # Set doctest environment variables
     if enabled["cuda"]:
         os.environ["TORCH_DOCTEST_CUDA"] = "1"
@@ -1504,20 +1338,12 @@ def run_doctests(test_module, test_directory, options):
     if enabled["lapack"]:
         os.environ["TORCH_DOCTEST_LAPACK"] = "1"
 
-    if enabled["qengine"]:
-        os.environ["TORCH_DOCTEST_QENGINE"] = "1"
-
     if enabled["autograd_profiler"]:
         os.environ["TORCH_DOCTEST_AUTOGRAD_PROFILER"] = "1"
 
     if enabled["cpp_ext"]:
         os.environ["TORCH_DOCTEST_CPP_EXT"] = "1"
 
-    if enabled["monitor"]:
-        os.environ["TORCH_DOCTEST_MONITOR"] = "1"
-
-    if enabled["onnx"]:
-        os.environ["TORCH_DOCTEST_ONNX"] = "1"
 
     if torch.mps.is_available():
         os.environ["TORCH_DOCTEST_MPS"] = "1"
@@ -1700,13 +1526,10 @@ CUSTOM_HANDLERS = {
     "distributed/test_distributed_spawn": test_distributed,
     "distributed/algorithms/quantization/test_quantization": test_distributed,
     "distributed/test_c10d_nccl": run_nccl_test,
-    "distributed/test_c10d_gloo": run_gloo_test,
-    "distributed/test_c10d_ucc": run_test_with_subprocess,
+    "distributed/test_c10d_gloo": run_test_with_subprocess,
     "distributed/test_c10d_common": run_common_test,
     "distributed/test_c10d_spawn_gloo": run_test_with_subprocess,
-    "distributed/test_c10d_spawn_ucc": run_test_with_subprocess,
-    "distributed/test_pg_wrapper": run_pg_wrapper_test,
-    "distributed/rpc/test_share_memory": run_test_with_subprocess,
+    "distributed/test_pg_wrapper": run_test_with_subprocess,
     "functorch/test_control_flow_cuda_initialization": run_test_with_subprocess,
     "doctests": run_doctests,
     "test_ci_sanity_check_fail": run_ci_sanity_check,
@@ -1851,15 +1674,6 @@ def parse_args():
         "and autograd. They are defined by CORE_TEST_LIST.",
     )
     parser.add_argument(
-        "--onnx",
-        "--onnx",
-        action="store_true",
-        help=(
-            "Only run ONNX tests, or tests that validate PyTorch's ONNX export. "
-            "If this flag is not present, we will exclude ONNX tests."
-        ),
-    )
-    parser.add_argument(
         "-k",
         "--pytest-k-expr",
         default="",
@@ -1984,11 +1798,6 @@ def parse_args():
         "--exclude-inductor-tests",
         action="store_true",
         help="exclude inductor tests",
-    )
-    parser.add_argument(
-        "--exclude-quantization-tests",
-        action="store_true",
-        help="exclude quantization tests",
     )
     parser.add_argument(
         "--dry-run",
@@ -2201,14 +2010,6 @@ def get_selected_tests(options) -> list[str]:
     else:
         options.exclude.append("test_openreg")
 
-    # Filter to only run onnx tests when --onnx option is specified
-    onnx_tests = [tname for tname in selected_tests if tname in ONNX_TESTS]
-    if options.onnx:
-        selected_tests = onnx_tests
-    else:
-        # Exclude all onnx tests otherwise
-        options.exclude.extend(onnx_tests)
-
     # process exclusion
     if options.exclude_distributed_tests:
         options.exclude.extend(DISTRIBUTED_TESTS)
@@ -2221,9 +2022,6 @@ def get_selected_tests(options) -> list[str]:
 
     if options.exclude_aot_dispatch_tests:
         options.exclude.extend(AOT_DISPATCH_TESTS)
-
-    if options.exclude_quantization_tests:
-        options.exclude.extend(QUANTIZATION_TESTS)
 
     # these tests failing in CUDA 11.6 temporary disabling. issue https://github.com/pytorch/pytorch/issues/75375
     if torch.version.cuda is not None:
@@ -2254,74 +2052,10 @@ def get_selected_tests(options) -> list[str]:
         ]
     )
 
-    # Exact match: a caller asking to exclude "inductor/test_torchinductor" means
-    # that file, not every file whose name starts with it.
-    selected_tests = exclude_tests(options.exclude, selected_tests, exact_match=True)
+    selected_tests = exclude_tests(options.exclude, selected_tests)
 
-    if IS_WINDOWS and not options.ignore_win_blocklist:
-        from torch.testing._internal.common_cuda import SM120OrLater, SM89OrLater
-
-        # Disable tests on Windows for SM89 and later - tests failing in ci
-        # Enable tests after fixing the failures
-        if SM89OrLater:
-            WINDOWS_BLOCKLIST.extend(
-                [
-                    # Windows fatal exception / access violation
-                    "functorch/test_aotdispatch",
-                    "functorch/test_control_flow",
-                    "nn/test_convolution",
-                    "profiler/test_profiler",
-                    "test_modules",
-                    "test_expanded_weights",
-                    "test_jit",
-                    "test_nested_tensor",
-                    "test_nestedtensor",
-                    "test_nn",
-                    # DLL load failed errors, missing dependencies
-                    "test_custom_ops",
-                    "test_testing",
-                    # Features not supported on Windows ( e.g. rowwise scaling)
-                    "test_decomp",
-                    "test_transformers",
-                    "test_ops",
-                    # Output mismatch errors and long running tests
-                    "test_linalg",
-                    "test_matmul_cuda",
-                    "functorch/test_ops",
-                    "test_scaled_matmul_cuda",
-                ]
-            )
-
-        # Disable tests on Windows for SM120 and later - tests failing in ci
-        # Enable tests after fixing the failures
-        if SM120OrLater:
-            WINDOWS_BLOCKLIST.extend(
-                [
-                    # test_api fails on Windows SM120+. Triage pending.
-                    "cpp/test_api",
-                ]
-            )
-
-        target_arch = os.environ.get("VSCMD_ARG_TGT_ARCH")
-        if target_arch != "x64":
-            WINDOWS_BLOCKLIST.append("cpp_extensions_aot_no_ninja")
-            WINDOWS_BLOCKLIST.append("cpp_extensions_aot_ninja")
-            WINDOWS_BLOCKLIST.append("cpp_extensions_jit")
-            WINDOWS_BLOCKLIST.append("jit")
-            WINDOWS_BLOCKLIST.append("jit_fuser")
-
-        selected_tests = exclude_tests(WINDOWS_BLOCKLIST, selected_tests, "on Windows")
-
-    elif TEST_WITH_ROCM:
+    if TEST_WITH_ROCM:
         selected_tests = exclude_tests(ROCM_BLOCKLIST, selected_tests, "on ROCm")
-
-    elif IS_S390X:
-        selected_tests = exclude_tests(S390X_BLOCKLIST, selected_tests, "on s390x")
-        selected_tests = exclude_tests(
-            DISTRIBUTED_TESTS,
-            selected_tests,
-            "Skip distributed tests on s390x",
-        )
 
     # skip all distributed tests if distributed package is not available.
     if not dist.is_available():

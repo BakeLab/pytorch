@@ -1,93 +1,81 @@
 ---
 # NOTE there must be no spaces before the '-', so put the comma last.
-# NOTE the modernize-use-{ranges,constraints,designated-initializers} and
-# readability-container-contains checks are disabled because they advise
-# C++20-only constructs (std::ranges, requires-clauses, designated
-# initializers, associative-container .contains()) that some internal builds
-# still on C++17 cannot compile.
+# NOTE cppcoreguidelines-pro-bounds-avoid-unchecked-container-access is off.
+# It fires 3005 times, on sizes[i] and strides[i] -- the idiom every kernel
+# that walks a tensor's geometry is written in. The protection it asks for now
+# lives at the definition instead: ArrayRef::operator[] carries a bounds check
+# under C10_ENABLE_DEBUG_CHECKS, which costs nothing in release and catches the
+# same reads the moment a debug build executes them. Reading the check's output
+# is still worthwhile as a one-off audit -- it is how the out-of-bounds reads in
+# the CTC cuDNN path, _foreach_copy, pushPyOutToStack and enforceInputOrder were
+# found -- but as a per-line rule it would bury those in three thousand NOLINTs.
+# NOTE modernize-use-designated-initializers stays off: it fires on
+# aggregates whose members the call site deliberately leaves defaulted, which
+# is most of the CPython C API structs.
 # The check bugprone-unchecked-optional-access is also turned on.
 # Note that it can cause clang-tidy to hang randomly. The tracking issue
 # can be found at https://github.com/llvm/llvm-project/issues/69369.
 # When that happens, we can disable it on the problematic code by NOLINT.
 InheritParentConfig: true
-Checks: '
-bugprone-*,
--bugprone-easily-swappable-parameters,
--bugprone-forward-declaration-namespace,
--bugprone-macro-parentheses,
--bugprone-lambda-function-name,
--bugprone-reserved-identifier,
--bugprone-return-const-ref-from-parameter,
--bugprone-swapped-arguments,
-clang-analyzer-core.*,
-clang-analyzer-cplusplus.*,
--clang-analyzer-optin.cplusplus.UninitializedObject,
-clang-analyzer-nullability.*,
-clang-analyzer-deadcode.*,
-clang-diagnostic-missing-prototypes,
-cppcoreguidelines-*,
--cppcoreguidelines-avoid-do-while,
--cppcoreguidelines-avoid-magic-numbers,
--cppcoreguidelines-avoid-non-const-global-variables,
--cppcoreguidelines-interfaces-global-init,
--cppcoreguidelines-macro-usage,
--cppcoreguidelines-macro-to-enum,
--cppcoreguidelines-owning-memory,
--cppcoreguidelines-pro-bounds-array-to-pointer-decay,
--cppcoreguidelines-pro-bounds-constant-array-index,
--cppcoreguidelines-pro-bounds-pointer-arithmetic,
--cppcoreguidelines-pro-type-cstyle-cast,
--cppcoreguidelines-pro-type-reinterpret-cast,
--cppcoreguidelines-pro-type-static-cast-downcast,
--cppcoreguidelines-pro-type-union-access,
--cppcoreguidelines-pro-type-vararg,
--cppcoreguidelines-non-private-member-variables-in-classes,
--cppcoreguidelines-use-enum-class,
--facebook-hte-RelativeInclude,
-hicpp-exception-baseclass,
-hicpp-avoid-goto,
-misc-*,
--misc-confusable-identifiers,
--misc-const-correctness,
--misc-include-cleaner,
--misc-use-anonymous-namespace,
--misc-unused-parameters,
--misc-no-recursion,
--misc-non-private-member-variables-in-classes,
--misc-unused-using-decls,
-modernize-*,
--modernize-macro-to-enum,
--modernize-return-braced-init-list,
--modernize-use-auto,
--modernize-use-using,
--modernize-use-trailing-return-type,
--modernize-use-nodiscard,
--modernize-use-integer-sign-comparison,
--modernize-use-ranges,
--modernize-use-constraints,
--modernize-use-designated-initializers,
--modernize-use-scoped-lock,
--modernize-use-starts-ends-with,
-performance-*,
--performance-enum-size,
-readability-container-size-empty,
-readability-delete-null-pointer,
-readability-duplicate-include,
-readability-named-parameter,
-readability-misplaced-array-index,
-readability-redundant*,
-readability-simplify-subscript-expr,
-readability-static-definition-in-anonymous-namespace
-readability-string-compare,
--readability-redundant-access-specifiers,
--readability-redundant-control-flow,
--readability-redundant-inline-specifier,
-'
-HeaderFilterRegex: '^(aten/|c10/|torch/).*$'
+Checks: ' bugprone-*, -bugprone-easily-swappable-parameters, -bugprone-forward-declaration-namespace,
+  -bugprone-macro-parentheses, -bugprone-lambda-function-name, -bugprone-reserved-identifier,
+  -bugprone-return-const-ref-from-parameter, -bugprone-swapped-arguments, clang-analyzer-core.*,
+  clang-analyzer-cplusplus.*, clang-analyzer-nullability.*, clang-analyzer-deadcode.*,
+  clang-diagnostic-missing-prototypes, cppcoreguidelines-*, -cppcoreguidelines-avoid-do-while,
+  -cppcoreguidelines-avoid-magic-numbers, -cppcoreguidelines-avoid-non-const-global-variables,
+  -cppcoreguidelines-interfaces-global-init, -cppcoreguidelines-macro-usage, -cppcoreguidelines-macro-to-enum,
+  -cppcoreguidelines-owning-memory, -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
+  -cppcoreguidelines-pro-bounds-constant-array-index, -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-type-cstyle-cast, -cppcoreguidelines-pro-type-reinterpret-cast,
+  -cppcoreguidelines-pro-type-static-cast-downcast, -cppcoreguidelines-pro-type-union-access,
+  -cppcoreguidelines-pro-type-vararg, -cppcoreguidelines-non-private-member-variables-in-classes,
+  -cppcoreguidelines-use-enum-class, -facebook-hte-RelativeInclude, google-readability-casting,
+  hicpp-exception-baseclass,
+  hicpp-avoid-goto, misc-*, -misc-confusable-identifiers, -misc-const-correctness,
+  -misc-use-anonymous-namespace, -misc-no-recursion,
+  -misc-non-private-member-variables-in-classes, -misc-unused-using-decls, modernize-*,
+  -modernize-macro-to-enum, -modernize-return-braced-init-list, -modernize-use-auto,
+  -modernize-use-using, -modernize-use-trailing-return-type, -modernize-use-nodiscard,
+  -modernize-use-integer-sign-comparison, -modernize-use-designated-initializers,
+  -modernize-use-scoped-lock, performance-*, -performance-enum-size, readability-container-contains,
+  readability-container-size-empty, readability-delete-null-pointer, readability-duplicate-include, readability-named-parameter,
+  readability-misplaced-array-index, readability-redundant*, readability-simplify-subscript-expr,
+  readability-static-definition-in-anonymous-namespace readability-string-compare,
+  -readability-redundant-access-specifiers, -readability-redundant-control-flow, -readability-redundant-inline-specifier, '
+HeaderFilterRegex: .*/(aten|c10|torch|torchgen)/.*
+# Headers vendored from other projects, which carry their own upstream and are
+# not ours to fix: SmallVector from LLVM, flat_hash_map and
+# order_preserving_flat_hash_map from skarupke, strong_type from rollbear,
+# dlpack from dmlc.
+# This filters which headers findings are reported against; it does not stop a
+# translation unit from being parsed, and it does not select what to lint.
+# .lintrunner.toml's CLANGTIDY include_patterns does that, and it currently
+# covers three paths under aten/src/ATen. Anything wider -- a run over
+# compile_commands.json, say -- has to do its own filtering, or it will lint the
+# codegen output under build/ (RegisterFunctionalization_0..3 alone are worth
+# ~1400 findings), parse cpython_defs.c as C++, and choke on NCCL's device
+# headers, which need nvcc's --extended-lambda. For .cu files, translate nvcc's
+# command line to clang++ -x cuda first; clang-tidy cannot read nvcc's.
+ExcludeHeaderFilterRegex: .*/(third_party|build)/.*|.*/c10/util/(SmallVector|flat_hash_map|order_preserving_flat_hash_map|hash|strong_type)\.h|.*/aten/src/ATen/dlpack\.h
 WarningsAsErrors: '*'
 CheckOptions:
   cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor: true
   cppcoreguidelines-special-member-functions.AllowImplicitlyDeletedCopyOrMove: true
-  misc-header-include-cycle.IgnoredFilesList: 'format.h;ivalue.h;custom_class.h;Dict.h;List.h;IListRef.h'
-  performance-inefficient-vector-operation.VectorLikeClasses: '::std::vector;::c10::SmallVector'
-...
+  misc-header-include-cycle.IgnoredFilesList: format.h;ivalue.h;custom_class.h;Dict.h;List.h;IListRef.h
+  performance-inefficient-vector-operation.VectorLikeClasses: ::std::vector;::c10::SmallVector
+  # Only the unused half of include-cleaner. The missing half is IWYU's rule
+  # that every symbol's owning header be included directly, which this codebase
+  # deliberately does not follow -- it reaches for umbrella headers instead, so
+  # that half reports thousands of findings that must not be acted on.
+  misc-include-cleaner.MissingIncludes: 'false'
+  # Three kinds of header include-cleaner cannot see the use of. Registration and
+  # dispatch headers earn their place by what they do at namespace scope rather
+  # than by a symbol the file names. Macro-only headers are used through macro
+  # expansion; Logging.h alone accounted for seven of eighteen findings in c10,
+  # every one of which failed to compile once removed. pybind11 caster headers
+  # are invisible by construction: they only specialise type_caster, so no
+  # translation unit ever names a symbol from them, and dropping one leaves a
+  # module that compiles, links and imports but raises TypeError on every call
+  # that passes the affected type.
+  misc-include-cleaner.IgnoreHeaders: '.*/pybind11/.*;.*/ATen/ops/.*;.*/torch/library\.h;.*/ATen/core/op_registration/.*;.*Functions\.h;.*NativeFunctions\.h;.*Operators\.h;.*/torch/csrc/inductor/aoti_torch/generated/.*;.*/c10/util/Logging\.h;.*/c10/util/Exception\.h;.*Macros\.h'

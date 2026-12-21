@@ -196,8 +196,6 @@
 # /aten/src/ATen/AccumulateType.cpp
 # /aten/src/ATen/AccumulateType.h
 # /aten/src/ATen/ArrayRef.h
-# /aten/src/ATen/Backend.h
-# /aten/src/ATen/Backtrace.h
 # /aten/src/ATen/BlasBackend.h
 # /aten/src/ATen/CMakeLists.txt
 # /aten/src/ATen/CPUApplyUtils.h
@@ -267,15 +265,12 @@
 # /aten/src/ATen/NodeCreationHooks.h
 # /aten/src/ATen/NumericUtils.h
 # /aten/src/ATen/OpMathType.h
-# /aten/src/ATen/OpaqueTensorImpl.h
 # /aten/src/ATen/PTThreadPool.h
 # /aten/src/ATen/PadNd.h
 # /aten/src/ATen/Parallel-inl.h
 # /aten/src/ATen/Parallel.h
 # /aten/src/ATen/ParallelCommon.cpp
 # /aten/src/ATen/ParallelFuture.h
-# /aten/src/ATen/ParallelNative.cpp
-# /aten/src/ATen/ParallelNative.h
 # /aten/src/ATen/ParallelOpenMP.cpp
 # /aten/src/ATen/ParallelOpenMP.h
 # /aten/src/ATen/ParallelThreadPoolNative.cpp
@@ -285,14 +280,12 @@
 # /aten/src/ATen/SDPBackend.h
 # /aten/src/ATen/SavedTensorHooks.cpp
 # /aten/src/ATen/SavedTensorHooks.h
-# /aten/src/ATen/Scalar.h
 # /aten/src/ATen/ScalarOps.cpp
 # /aten/src/ATen/ScalarOps.h
 # /aten/src/ATen/ScalarType.h
 # /aten/src/ATen/SequenceNumber.cpp
 # /aten/src/ATen/SequenceNumber.h
 # /aten/src/ATen/SmallVector.h
-# /aten/src/ATen/Storage.h
 # /aten/src/ATen/StorageUtils.cpp
 # /aten/src/ATen/StorageUtils.h
 # /aten/src/ATen/Tensor.h
@@ -307,7 +300,6 @@
 # /aten/src/ATen/TensorMeta.cpp
 # /aten/src/ATen/TensorMeta.h
 # /aten/src/ATen/TensorOperators.h
-# /aten/src/ATen/TensorOptions.h
 # /aten/src/ATen/TensorSubclassLikeUtils.h
 # /aten/src/ATen/TensorUtils.cpp
 # /aten/src/ATen/TensorUtils.h
@@ -315,7 +307,6 @@
 # /aten/src/ATen/ThreadLocalPythonObjects.h
 # /aten/src/ATen/ThreadLocalState.cpp
 # /aten/src/ATen/ThreadLocalState.h
-# /aten/src/ATen/TracerMode.h
 # /aten/src/ATen/TypeDefault.h
 # /aten/src/ATen/Utils.cpp
 # /aten/src/ATen/Utils.h
@@ -328,11 +319,9 @@
 # /aten/src/ATen/accelerator/
 # /aten/src/ATen/autocast_mode.cpp
 # /aten/src/ATen/autocast_mode.h
-# /aten/src/ATen/benchmarks/
 # /aten/src/ATen/ceil_div.h
 # /aten/src/ATen/code_template.h
 # /aten/src/ATen/core/
-# /aten/src/ATen/cpp_custom_type_hack.h
 # /aten/src/ATen/cpu/
 # /aten/src/ATen/detail/
 # /aten/src/ATen/div_rtn.h
@@ -349,7 +338,6 @@
 # /aten/src/ATen/test/
 # /aten/src/ATen/vulkan/
 # /aten/src/README.md
-# /aten/src/THC/
 # /aten/tools/
 #
 # [core_c10_dispatch]
@@ -424,9 +412,7 @@
 # /torch/csrc/TypeInfo.h
 # /torch/csrc/Types.h
 # /torch/csrc/acc/
-# /torch/csrc/copy_utils.h
 # /torch/csrc/cpu/
-# /torch/csrc/empty.c
 # /torch/csrc/export/
 # /torch/csrc/functionalization/
 # /torch/csrc/fx/
@@ -525,7 +511,6 @@
 # /test/test_dataloader.py
 # /test/test_datapipe.py
 # /test/test_decomp.py
-# /test/test_determination.py
 # /test/test_dispatch.py
 # /test/test_dlpack.py
 # /test/test_dynamic_shapes.py
@@ -583,7 +568,6 @@
 # /test/test_scatter_gather_ops.py
 # /test/test_schema_check.py
 # /test/test_segment_reductions.py
-# /test/test_set_default_mobile_cpu_allocator.py
 # /test/test_shape_ops.py
 # /test/test_sort_and_select.py
 # /test/test_stateless.py
@@ -697,11 +681,9 @@
 # /torch/__future__.py
 # /torch/__init__.py
 # /torch/_appdirs.py
-# /torch/_awaits/
 # /torch/_compile.py
 # /torch/_decomp/
 # /torch/_dispatch/
-# /torch/_environment.py
 # /torch/_guards.py
 # /torch/_jit_internal.py
 # /torch/_lazy/
@@ -742,7 +724,8 @@
 # /torch/functional.py
 # /torch/futures/
 # /torch/hub.py
-# /torch/legacy/
+/torch/header_only_apis.txt @janeyx99
+/torch/headeronly/ @janeyx99
 # /torch/lib/
 # /torch/monitor/
 # /torch/mtia/
@@ -1346,7 +1329,6 @@
 # owner: none
 # /benchmarks/framework_overhead_benchmark/
 # /benchmarks/functional_autograd_benchmark/
-# /benchmarks/instruction_counts/
 # /benchmarks/operator_benchmark/
 # /benchmarks/overrides_benchmark/
 # /benchmarks/profiler_benchmark/
@@ -1472,7 +1454,6 @@
 # label: module: nativert
 # owner: none
 # /test/cpp/nativert/
-# /test/export/test_nativert.py
 # /torch/csrc/api/include/torch/nativert/
 # /torch/nativert/
 #

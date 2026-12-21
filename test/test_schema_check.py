@@ -9,7 +9,6 @@ import unittest
 
 from torch.testing._internal.common_utils import (
     HardwareClassification,
-    IS_WINDOWS,
     run_tests,
     slowTestIf,
     TEST_WITH_TORCHDYNAMO,
@@ -18,7 +17,7 @@ from torch.fx.operator_schemas import normalize_function
 from torch._subclasses.schema_check_mode import SchemaCheckMode
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.testing._internal.common_methods_invocations import op_db
-from torch.testing._internal.jit_utils import JitTestCase
+from torch.testing._internal.common_utils import TestCase
 from torch.testing._internal.common_device_type import (
     ops, OpDTypes, instantiate_device_type_tests, preserves_device_selection,
 )
@@ -105,7 +104,7 @@ class IncorrectAliasTensor(torch.Tensor):
 
 # Tests various schema checking functionalities.
 @unittest.skipIf(TEST_WITH_TORCHDYNAMO, "SchemaCheckMode is ignored by dynamo")
-class TestSchemaCheck(JitTestCase):
+class TestSchemaCheck(TestCase):
     hw_classification = HardwareClassification.GENERIC
 
     # Tests that SchemaCheckMode records operator order with grad
@@ -504,12 +503,12 @@ class TestSchemaCheck(JitTestCase):
         with SchemaInfoBindTestMode(self) as schemaInfoCheck:
             x.add(x)
 
-class TestSchemaCheckModeOpInfo(JitTestCase):
+class TestSchemaCheckModeOpInfo(TestCase):
     hw_classification = HardwareClassification.ACCELERATOR
-    setUp = preserves_device_selection(JitTestCase.setUp)
+    setUp = preserves_device_selection(TestCase.setUp)
 
     @ops(op_db, dtypes=OpDTypes.supported)
-    @slowTestIf(IS_WINDOWS)
+    @slowTestIf(False)
     def test_schema_correctness(self, device, dtype, op):
         # Currently torch.equal isn't supported with torch.complex32 or torch.bcomplex32.
         # There's also errors with complex64 and complex128

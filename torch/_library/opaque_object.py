@@ -40,7 +40,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal, NewType, TYPE_CHECKING, TypeAlias
-from typing_extensions import TypeIs
+from typing import TypeIs
 from weakref import WeakKeyDictionary
 
 import torch
@@ -84,7 +84,7 @@ class FakeOpaqueObject:
 
 OpaqueTypeStr = "__torch__.torch.classes.aten.OpaqueObject"
 
-OpaqueType = NewType("OpaqueType", torch._C.ScriptObject)
+OpaqueType = NewType("OpaqueType", CustomClassBase)
 
 # Type for reconstruct_fn: called by PythonKeyTracer.create_arg when make_fx
 # encounters an untracked opaque reference (e.g. a backward closure capture).

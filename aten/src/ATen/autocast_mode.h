@@ -8,6 +8,8 @@
 #include <c10/core/impl/LocalDispatchKeySet.h>
 #include <c10/util/intrusive_ptr.h>
 
+#include <algorithm>
+
 namespace at::autocast {
 
 TORCH_API bool is_autocast_enabled(at::DeviceType device_type);
@@ -22,119 +24,10 @@ TORCH_API int decrement_nesting();
 TORCH_API bool is_autocast_cache_enabled();
 TORCH_API void set_autocast_cache_enabled(bool enabled);
 
-// deprecated CUDA-specific autocast APIs
-C10_DEPRECATED_MESSAGE(
-    "at::autocast::is_enabled() is deprecated. Please use at::autocast::is_autocast_enabled(at::kCUDA) instead.")
-inline bool is_enabled() {
-  TORCH_WARN_DEPRECATION(
-      "at::autocast::",
-      __func__,
-      "() is deprecated. Please use at::autocast::is_autocast_enabled(at::kCUDA) instead.")
-  return is_autocast_enabled(at::kCUDA);
-}
-C10_DEPRECATED_MESSAGE(
-    "at::autocast::set_enabled(enabled) is deprecated. Please use at::autocast::set_autocast_enabled(at::kCUDA, enabled) instead.")
-inline void set_enabled(bool enabled) {
-  TORCH_WARN_DEPRECATION(
-      "at::autocast::",
-      __func__,
-      "(enabled) is deprecated. Please use at::autocast::set_autocast_enabled(at::kCUDA, enabled) instead.")
-  set_autocast_enabled(at::kCUDA, enabled);
-}
-C10_DEPRECATED_MESSAGE(
-    "at::autocast::get_autocast_gpu_dtype() is deprecated. Please use at::autocast::get_autocast_dtype(at::kCUDA) instead.")
-inline at::ScalarType get_autocast_gpu_dtype() {
-  TORCH_WARN_DEPRECATION(
-      "at::autocast::",
-      __func__,
-      "() is deprecated. Please use at::autocast::get_autocast_dtype(at::kCUDA) instead.")
-  return get_autocast_dtype(at::kCUDA);
-}
-C10_DEPRECATED_MESSAGE(
-    "at::autocast::set_autocast_gpu_dtype(dtype) is deprecated. Please use at::autocast::set_autocast_dtype(at::kCUDA, dtype) instead.")
-inline void set_autocast_gpu_dtype(at::ScalarType dtype) {
-  TORCH_WARN_DEPRECATION(
-      "at::autocast::",
-      __func__,
-      "(dtype) is deprecated. Please use at::autocast::set_autocast_dtype(at::kCUDA, dtype) instead.")
-  set_autocast_dtype(at::kCUDA, dtype);
-}
-
-#define DECLARE_DEPRECATED_AUTOCAST_APIS(name, device_type)                                          \
-  C10_DEPRECATED_MESSAGE(                                                                            \
-      "at::autocast::is_" #name                                                                      \
-      "_enabled() is deprecated. Please use at::autocast::is_autocast_enabled(" #device_type         \
-      ") instead.")                                                                                  \
-  inline bool is_##name##_enabled() {                                                                \
-    TORCH_WARN_DEPRECATION(                                                                          \
-        "at::autocast::",                                                                            \
-        __func__,                                                                                    \
-        "() is deprecated. Please use at::autocast::is_autocast_enabled(" #device_type               \
-        ") instead.")                                                                                \
-    return is_autocast_enabled(device_type);                                                         \
-  }                                                                                                  \
-                                                                                                     \
-  C10_DEPRECATED_MESSAGE(                                                                            \
-      "at::autocast::set_" #name                                                                     \
-      "_enabled(enabled) is deprecated. Please use at::autocast::set_autocast_enabled(" #device_type \
-      ", enabled) instead.")                                                                         \
-  inline void set_##name##_enabled(bool enabled) {                                                   \
-    TORCH_WARN_DEPRECATION(                                                                          \
-        "at::autocast::",                                                                            \
-        __func__,                                                                                    \
-        "(enabled) is deprecated. Please use at::autocast::set_autocast_enabled(" #device_type       \
-        ", enabled) instead.")                                                                       \
-    set_autocast_enabled(device_type, enabled);                                                      \
-  }                                                                                                  \
-                                                                                                     \
-  C10_DEPRECATED_MESSAGE(                                                                            \
-      "at::autocast::get_autocast_" #name                                                            \
-      "_dtype() is deprecated. Please use at::autocast::get_autocast_dtype(" #device_type            \
-      ") instead.")                                                                                  \
-  inline at::ScalarType get_autocast_##name##_dtype() {                                              \
-    TORCH_WARN_DEPRECATION(                                                                          \
-        "at::autocast::",                                                                            \
-        __func__,                                                                                    \
-        "() is deprecated. Please at::autocast::get_autocast_dtype(" #device_type                    \
-        ") instead.")                                                                                \
-    return get_autocast_dtype(device_type);                                                          \
-  }                                                                                                  \
-                                                                                                     \
-  C10_DEPRECATED_MESSAGE(                                                                            \
-      "at::autocast::set_autocast_" #name                                                            \
-      "_dtype(dtype) is deprecated. Please use at::autocast::set_autocast_dtype(" #device_type       \
-      ", dtype) instead.")                                                                           \
-  inline void set_autocast_##name##_dtype(at::ScalarType dtype) {                                    \
-    TORCH_WARN_DEPRECATION(                                                                          \
-        "at::autocast::",                                                                            \
-        __func__,                                                                                    \
-        "(dtype) is deprecated. Please use at::autocast::set_autocast_dtype(" #device_type           \
-        ", dtype) instead.")                                                                         \
-    set_autocast_dtype(device_type, dtype);                                                          \
-  }
-
-#define AT_FORALL_DEPRECATED_AUTOCAST_BACKENDS(_) \
-  _(cpu, at::kCPU)                                \
-  _(mtia, at::kMTIA)                              \
-  _(xpu, at::kXPU)                                \
-  _(xla, at::kXLA)                                \
-  _(hpu, at::kHPU)                                \
-  _(ipu, at::kIPU)                                \
-  _(privateuseone, at::kPrivateUse1)
-
-// deprecated other backend specific autocast APIs
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-AT_FORALL_DEPRECATED_AUTOCAST_BACKENDS(DECLARE_DEPRECATED_AUTOCAST_APIS)
-
-const std::array<at::DeviceType, 10> _AUTOCAST_SUPPORTED_DEVICES{
+constexpr std::array _AUTOCAST_SUPPORTED_DEVICES{
     at::kCPU,
     at::kCUDA,
-    at::kMTIA,
-    at::kMAIA,
     at::kXPU,
-    at::kIPU,
-    at::kHPU,
-    at::kXLA,
     at::kPrivateUse1,
     at::kMPS};
 
@@ -144,23 +37,12 @@ inline bool is_autocast_eligible(
     c10::DeviceType device_type) {
   switch (device_type) {
     case c10::DeviceType::CUDA:
-      return (tensor.is_cuda() || tensor.is_xla()) &&
-          tensor.is_floating_point();
+      return tensor.is_cuda() && tensor.is_floating_point();
     case c10::DeviceType::CPU:
       return (tensor.is_cpu() || tensor.is_mkldnn()) &&
           tensor.is_floating_point();
-    case c10::DeviceType::MTIA:
-      return tensor.is_mtia() && tensor.is_floating_point();
-    case c10::DeviceType::MAIA:
-      return tensor.is_maia() && tensor.is_floating_point();
     case c10::DeviceType::XPU:
       return tensor.is_xpu() && tensor.is_floating_point();
-    case c10::DeviceType::IPU:
-      return tensor.is_ipu() && tensor.is_floating_point();
-    case c10::DeviceType::HPU:
-      return tensor.is_hpu() && tensor.is_floating_point();
-    case c10::DeviceType::XLA:
-      return tensor.is_xla() && tensor.is_floating_point();
     case c10::DeviceType::PrivateUse1:
       return tensor.is_privateuseone() && tensor.is_floating_point();
     case c10::DeviceType::MPS:
@@ -178,18 +60,8 @@ inline DispatchKey get_autocast_dispatch_key_from_device_type(
       return DispatchKey::Autocast;
     case c10::DeviceType::CPU:
       return DispatchKey::AutocastCPU;
-    case c10::DeviceType::MTIA:
-      return DispatchKey::AutocastMTIA;
-    case c10::DeviceType::MAIA:
-      return DispatchKey::AutocastMAIA;
     case c10::DeviceType::XPU:
       return DispatchKey::AutocastXPU;
-    case c10::DeviceType::IPU:
-      return DispatchKey::AutocastIPU;
-    case c10::DeviceType::HPU:
-      return DispatchKey::AutocastHPU;
-    case c10::DeviceType::XLA:
-      return DispatchKey::AutocastXLA;
     case c10::DeviceType::PrivateUse1:
       return DispatchKey::AutocastPrivateUse1;
     case c10::DeviceType::MPS:
@@ -202,10 +74,8 @@ inline DispatchKey get_autocast_dispatch_key_from_device_type(
 }
 
 inline bool is_autocast_available(c10::DeviceType device_type) {
-  if (std::find(
-          _AUTOCAST_SUPPORTED_DEVICES.begin(),
-          _AUTOCAST_SUPPORTED_DEVICES.end(),
-          device_type) != _AUTOCAST_SUPPORTED_DEVICES.end()) {
+  if (std::ranges::find(_AUTOCAST_SUPPORTED_DEVICES, device_type) !=
+      _AUTOCAST_SUPPORTED_DEVICES.end()) {
     return true;
   } else {
     return false;
@@ -650,7 +520,7 @@ copy pasted in from VariableTypeEverything.cpp with appropriate substitutions.
 
 #define _KERNEL_OVERLOAD_NARG_IMPL(_0, _1, _2, N, ...) N
 #define _KERNEL_OVERLOAD_NARG(...) \
-  C10_EXPAND_MSVC_WORKAROUND(_KERNEL_OVERLOAD_NARG_IMPL(__VA_ARGS__, 2, 1))
+  _KERNEL_OVERLOAD_NARG_IMPL(__VA_ARGS__, 2, 1)
 
 // Common cases where registration signature matches redispatch signature
 // (that's why SIGNATURE is repeated in the WrapFunction instantiation)
@@ -737,42 +607,6 @@ copy pasted in from VariableTypeEverything.cpp with appropriate substitutions.
       REDISPATCH_SIGNATURE,                         \
       POLICY)
 
-// KERNEL_MTIA/KERNEL_DIFFERENT_REDISPATCH_SIGNATURE_MTIA
-// registration (OP, POLICY) or (OP, OVERLOAD, POLICY) for AutocastMTIA
-#define KERNEL_MTIA(...) KERNEL(c10::DeviceType::MTIA, __VA_ARGS__)
-
-#define KERNEL_DIFFERENT_REDISPATCH_SIGNATURE_MTIA( \
-    REDISPATCH_FUNC,                                \
-    REGISTER_NAME,                                  \
-    REGISTER_SIGNATURE,                             \
-    REDISPATCH_SIGNATURE,                           \
-    POLICY)                                         \
-  KERNEL_DIFFERENT_REDISPATCH_SIGNATURE(            \
-      c10::DeviceType::MTIA,                        \
-      REDISPATCH_FUNC,                              \
-      REGISTER_NAME,                                \
-      REGISTER_SIGNATURE,                           \
-      REDISPATCH_SIGNATURE,                         \
-      POLICY)
-
-// KERNEL_MAIA/KERNEL_DIFFERENT_REDISPATCH_SIGNATURE_MAIA
-// registration (OP, POLICY) or (OP, OVERLOAD, POLICY) for AutocastMAIA
-#define KERNEL_MAIA(...) KERNEL(c10::DeviceType::MAIA, __VA_ARGS__)
-
-#define KERNEL_DIFFERENT_REDISPATCH_SIGNATURE_MAIA( \
-    REDISPATCH_FUNC,                                \
-    REGISTER_NAME,                                  \
-    REGISTER_SIGNATURE,                             \
-    REDISPATCH_SIGNATURE,                           \
-    POLICY)                                         \
-  KERNEL_DIFFERENT_REDISPATCH_SIGNATURE(            \
-      c10::DeviceType::MAIA,                        \
-      REDISPATCH_FUNC,                              \
-      REGISTER_NAME,                                \
-      REGISTER_SIGNATURE,                           \
-      REDISPATCH_SIGNATURE,                         \
-      POLICY)
-
 // KERNEL_XPU/KERNEL_DIFFERENT_REDISPATCH_SIGNATURE_XPU
 // registration (OP, POLICY) or (OP, OVERLOAD, POLICY) for AutocastXPU
 #define KERNEL_XPU(...) KERNEL(c10::DeviceType::XPU, __VA_ARGS__)
@@ -817,7 +651,6 @@ copy pasted in from VariableTypeEverything.cpp with appropriate substitutions.
 // Op lists for different policies.
 // To make sure other backends can reuse the policy op list.
 #define AT_FORALL_LOWER_PRECISION_FP(_)  \
-  _(_convolution, deprecated)            \
   _(_convolution)                        \
   _(conv1d)                              \
   _(conv2d)                              \
@@ -840,7 +673,6 @@ copy pasted in from VariableTypeEverything.cpp with appropriate substitutions.
   _(addbmm)                              \
   _(baddbmm)                             \
   _(bmm)                                 \
-  _(chain_matmul)                        \
   _(linalg_multi_dot)                    \
   _(_thnn_fused_lstm_cell)               \
   _(_thnn_fused_gru_cell)                \
@@ -874,9 +706,6 @@ copy pasted in from VariableTypeEverything.cpp with appropriate substitutions.
   _(native_layer_norm)                \
   _(rms_norm)                         \
   _(group_norm)                       \
-  _(frobenius_norm, dim)              \
-  _(nuclear_norm)                     \
-  _(nuclear_norm, dim)                \
   _(cosine_similarity)                \
   _(poisson_nll_loss)                 \
   _(cosine_embedding_loss)            \

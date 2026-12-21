@@ -59,21 +59,11 @@ if [[ "$BUILD_ENVIRONMENT" == *cuda13* ]]; then
   export USE_FBGEMM=0
 fi
 
-if [[ ${BUILD_ENVIRONMENT} == *"parallelnative"* ]]; then
-  export ATEN_THREADING=NATIVE
-fi
-
-if [[ "$BUILD_ENVIRONMENT" == *s390x* ]]; then
-  # Build for z15 to enable full ZVECTOR support
-  export CFLAGS="$CFLAGS -march=z15"
-  export CXXFLAGS="$CXXFLAGS -march=z15"
-fi
-
 # mkl-static/mkl-include are pip-installed into the active Python environment
 # (a conda env or a venv), not provided by conda. Detect MKL directly rather
 # than guessing from the presence of conda.
 if ! python -m pip show mkl-static >/dev/null 2>&1; then
-  # No MKL (e.g. aarch64/s390x, or ROCm cross compilation on intel build
+  # No MKL (e.g. aarch64, or ROCm cross compilation on intel build
   # machines that later run on amd). Enable MKLDNN, except for ROCm where we
   # deliberately keep some non-mkldnn builds working.
   if [[ "$BUILD_ENVIRONMENT" != *rocm* ]]; then
@@ -185,8 +175,8 @@ if [[ "$BUILD_ENVIRONMENT" == *rocm* ]]; then
   fi
 
   if [[ -n "$CI" && -z "$PYTORCH_ROCM_ARCH" ]]; then
-    echo "PYTORCH_ROCM_ARCH must be set for ROCm CI builds" >&2
-    exit 1
+      echo "Limiting PYTORCH_ROCM_ARCH to gfx1201 for CI builds"
+      export PYTORCH_ROCM_ARCH="gfx1201"
   fi
 
   # hipify sources
@@ -208,7 +198,7 @@ if [[ "$BUILD_ENVIRONMENT" == *xpu* ]]; then
   source /opt/intel/oneapi/pti/latest/env/vars.sh
   # Enable XCCL build
   export USE_XCCL=1
-  export USE_MPI=0
+  export USE_KINETO=1
   export USE_STATIC_MKL=1
   export TORCH_XPU_ARCH_LIST=pvc
   # Use different AOT target list for different runner tests
@@ -265,18 +255,9 @@ fi
 if [[ "$BUILD_ENVIRONMENT" == *-tsan* ]]; then
   export USE_TSAN=1
   export USE_CUDA=0
-  export USE_XNNPACK=0
   export USE_FBGEMM=0
   export USE_DISTRIBUTED=0
   export BUILD_TEST=0
-fi
-
-if [[ "${BUILD_ENVIRONMENT}" == *no-ops* ]]; then
-  export USE_PER_OPERATOR_HEADERS=0
-fi
-
-if [[ "${BUILD_ENVIRONMENT}" != *cuda* && "${BUILD_ENVIRONMENT}" != *-tsan* ]]; then
-  export BUILD_STATIC_RUNTIME_BENCHMARK=ON
 fi
 
 if [[ "$BUILD_ENVIRONMENT" == *-full-debug* ]]; then
@@ -285,9 +266,9 @@ elif [[ "$BUILD_ENVIRONMENT" == *-debug* ]]; then
   export CMAKE_BUILD_TYPE=RelWithAssert
 fi
 
-# Do not change workspace permissions for ROCm and s390x CI jobs
+# Do not change workspace permissions for ROCm CI jobs
 # as it can leave workspace with bad permissions for cancelled jobs
-if [[ "$BUILD_ENVIRONMENT" != *rocm* && "$BUILD_ENVIRONMENT" != *s390x* && "$BUILD_ENVIRONMENT" != *riscv64*cross* && -d /var/lib/jenkins/workspace ]]; then
+if [[ "$BUILD_ENVIRONMENT" != *rocm* && -d /var/lib/jenkins/workspace ]]; then
   # Workaround for dind-rootless userid mapping (https://github.com/pytorch/ci-infra/issues/96)
   WORKSPACE_ORIGINAL_OWNER_ID=$(stat -c '%u' "/var/lib/jenkins/workspace")
   cleanup_workspace() {
@@ -445,31 +426,6 @@ if [[ "$BUILD_ENVIRONMENT" != *libtorch* ]]; then
     make VERBOSE=1
     popd
     assert_git_not_dirty
-
-    # Build jit hook tests
-    JIT_HOOK_BUILD="${CUSTOM_TEST_ARTIFACT_BUILD_DIR}/jit-hook-build"
-    JIT_HOOK_TEST="$PWD/test/jit_hooks"
-    python --version
-    SITE_PACKAGES="$(python -c 'import site; print(";".join([x for x in site.getsitepackages()] + [x + "/torch" for x in site.getsitepackages()]))')"
-    mkdir -p "$JIT_HOOK_BUILD"
-    pushd "$JIT_HOOK_BUILD"
-    cmake "$JIT_HOOK_TEST" -DCMAKE_PREFIX_PATH="$SITE_PACKAGES" -DPython_EXECUTABLE="$(which python)" \
-          -DCMAKE_MODULE_PATH="$CUSTOM_TEST_MODULE_PATH" -DUSE_ROCM="$CUSTOM_TEST_USE_ROCM"
-    make VERBOSE=1
-    popd
-    assert_git_not_dirty
-
-    # Build custom backend tests.
-    CUSTOM_BACKEND_BUILD="${CUSTOM_TEST_ARTIFACT_BUILD_DIR}/custom-backend-build"
-    CUSTOM_BACKEND_TEST="$PWD/test/custom_backend"
-    python --version
-    mkdir -p "$CUSTOM_BACKEND_BUILD"
-    pushd "$CUSTOM_BACKEND_BUILD"
-    cmake "$CUSTOM_BACKEND_TEST" -DCMAKE_PREFIX_PATH="$SITE_PACKAGES" -DPython_EXECUTABLE="$(which python)" \
-          -DCMAKE_MODULE_PATH="$CUSTOM_TEST_MODULE_PATH" -DUSE_ROCM="$CUSTOM_TEST_USE_ROCM"
-    make VERBOSE=1
-    popd
-    assert_git_not_dirty
   fi
 else
   # Test no-Python build
@@ -495,7 +451,4 @@ if [[ "$BUILD_ENVIRONMENT" != *libtorch* ]]; then
   # don't do this for libtorch as libtorch is C++ only and thus won't have python tests run on its build
   PYTHONPATH=. python tools/stats/export_test_times.py
 fi
-# don't do this for s390x or riscv64 as they don't use sccache
-if [[ "$BUILD_ENVIRONMENT" != *s390x* && "$BUILD_ENVIRONMENT" != *riscv64*cross* ]]; then
-  print_sccache_stats
-fi
+print_sccache_stats

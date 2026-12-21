@@ -5,8 +5,8 @@
 #include <ATen/cpu/vec/vec128/vec128_float_neon.h>
 #include <ATen/cpu/vec/vec128/vec128_reduced_precision_common_neon.h>
 #include <ATen/cpu/vec/vec_base.h>
-#include <c10/util/BFloat16.h>
-#include <c10/util/bit_cast.h>
+#include <torch/headeronly/util/BFloat16.h>
+#include <bit>
 #include <c10/util/irange.h>
 
 namespace at::vec {
@@ -14,7 +14,7 @@ namespace at::vec {
 inline namespace CPU_CAPABILITY {
 
 // Following vec128_half_neon.h, we only support aarch64.
-#if !defined(C10_MOBILE) && defined(__aarch64__)
+#if defined(__aarch64__)
 #ifdef __BIG_ENDIAN__
 #error "Big endian is not supported."
 #endif
@@ -247,24 +247,8 @@ class Vectorized<c10::BFloat16> : public Vectorized16<
 
   Vectorized() = default;
 
-// Workaround for GCC <= 13 miscompiling a constant bf16 broadcast: it lowers
-// `vdupq_n_bf16((bf16)1.0f)` to `fmov v?.8h, 1.0e+0` (FP16 immediate, writes
-// 0x3C00 per lane = ~0.00781 as bf16) instead of materializing 0x3F80.
-// Fixed in gcc-14. A plain u16 reinterpret isn't enough -- gcc constant-tracks
-// past `vreinterpretq_bf16_u16(vdupq_n_u16(..))` and rematerializes the buggy
-// fmov at the use site -- so we additionally launder val.x through an asm
-// barrier to make it opaque to the optimizer. Gated on __ARM_FEATURE_BF16
-// since without it `at_vdupq_n_bf16` is a uint16x8_t broadcast (safe path).
-#if __GNUC__ <= 13 && !defined(__clang__) && defined(__ARM_FEATURE_BF16)
-  Vectorized(c10::BFloat16 val) {
-    uint16_t bits = val.x;
-    asm volatile("" : "+r"(bits));
-    values = at_vreinterpretq_bf16_u16(vdupq_n_u16(bits));
-  }
-#else
   Vectorized(c10::BFloat16 val)
-      : Vectorized16(at_vdupq_n_bf16(c10::bit_cast<at_bfloat16_t>(val.x))) {}
-#endif
+      : Vectorized16(at_vdupq_n_bf16(std::bit_cast<at_bfloat16_t>(val.x))) {}
   Vectorized(float val) : Vectorized(c10::BFloat16(val)) {}
   Vectorized(
       value_type val0,
@@ -276,14 +260,14 @@ class Vectorized<c10::BFloat16> : public Vectorized16<
       value_type val6,
       value_type val7)
       : Vectorized16(at_bfloat16x8_t{
-            c10::bit_cast<at_bfloat16_t>(val0.x),
-            c10::bit_cast<at_bfloat16_t>(val1.x),
-            c10::bit_cast<at_bfloat16_t>(val2.x),
-            c10::bit_cast<at_bfloat16_t>(val3.x),
-            c10::bit_cast<at_bfloat16_t>(val4.x),
-            c10::bit_cast<at_bfloat16_t>(val5.x),
-            c10::bit_cast<at_bfloat16_t>(val6.x),
-            c10::bit_cast<at_bfloat16_t>(val7.x)}) {}
+            std::bit_cast<at_bfloat16_t>(val0.x),
+            std::bit_cast<at_bfloat16_t>(val1.x),
+            std::bit_cast<at_bfloat16_t>(val2.x),
+            std::bit_cast<at_bfloat16_t>(val3.x),
+            std::bit_cast<at_bfloat16_t>(val4.x),
+            std::bit_cast<at_bfloat16_t>(val5.x),
+            std::bit_cast<at_bfloat16_t>(val6.x),
+            std::bit_cast<at_bfloat16_t>(val7.x)}) {}
 
   static Vectorized<c10::BFloat16> blendv(
       const Vectorized<c10::BFloat16>& a,
@@ -651,7 +635,7 @@ Vectorized<c10::BFloat16> inline fmadd(
       fmadd(a_float_high, b_float_high, c_float_high));
 }
 
-#endif // !defined(C10_MOBILE) && defined(__aarch64__)
+#endif // defined(__aarch64__)
 
 } // namespace CPU_CAPABILITY
 } // namespace at::vec

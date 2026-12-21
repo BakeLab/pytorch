@@ -2,7 +2,6 @@
 #include <c10/util/Exception.h>
 #include <torch/headeronly/core/TransposeType.h>
 
-C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wswitch-default")
 
 namespace at::native {
 
@@ -17,5 +16,3 @@ namespace at::native {
 }
 
 }  // namespace at::native
-
-C10_DIAGNOSTIC_POP()

@@ -18,9 +18,7 @@
 #include <c10/cuda/CUDAGraphsC10Utils.h>
 #endif
 
-#ifndef _WIN32
 #include <cxxabi.h>
-#endif
 
 #ifndef USE_ROCM
 #include <mutex>
@@ -137,7 +135,7 @@ class TunableOp {
       // > object under construction or destruction, typeid yields the std::type_info object representing the constructor
       // > or destructor’s class.
       // So delay the op signature generation.
-      c10::call_once(signature_init_once_, [this]() { signature_ = CreateSignature(); });
+      std::call_once(signature_init_once_, [this]() { signature_ = CreateSignature(); });
       return signature_;
     }
 
@@ -463,7 +461,6 @@ class TunableOp {
 
   private:
     std::string CreateSignature() {
-#ifndef _WIN32
       const auto* name = typeid(*this).name();
       // NOLINTNEXTLINE(*array*)
       char buf[256];
@@ -471,12 +468,9 @@ class TunableOp {
       abi::__cxa_demangle(name, buf, &buf_len, nullptr);
       buf[255] = '\0';
       return buf;
-#else
-      return typeid(*this).name();
-#endif
     }
 
-    mutable c10::once_flag signature_init_once_;
+    mutable std::once_flag signature_init_once_;
     std::string signature_;
 
     std::unordered_map<std::string, std::unique_ptr<Callable<ParamsT>>> ops_;

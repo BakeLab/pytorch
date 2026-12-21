@@ -1,16 +1,8 @@
 #include <ATen/native/sparse/cuda/cuSPARSELtOps.h>
-#include <c10/cuda/CUDAGuard.h>
-#include <unordered_map>
-#include <vector>
-#include <c10/util/StringUtil.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_cslt_compress_native.h>
 #include <ATen/ops/_cslt_sparse_mm_native.h>
 #include <ATen/ops/_cslt_sparse_mm_search_native.h>
-#endif
 
 #if AT_CUSPARSELT_ENABLED()
 
@@ -50,54 +42,30 @@ cusparseLtHandle_t& get_cusparselt_handle_for_current_device() {
 }
 
 #ifdef USE_ROCM
-// Single global flag for platform-wide hipSparseLt support
-c10::once_flag g_hipSparseLtSupportInitFlag;
-static bool g_hipSparseLtSupported = false;
-
 static const std::vector<std::string>& hipSparseLtSupportedArchs() {
-#if ROCM_VERSION >= 71400
-  static const std::vector<std::string> archs = {"gfx950", "gfx942", "gfx1250"};
-#elif ROCM_VERSION >= 71200
-  static const std::vector<std::string> archs = {"gfx950", "gfx942"};
-#else
-  static const std::vector<std::string> archs = {};
-#endif
+  static const std::vector<std::string> archs = {"gfx950", "gfx1250"};
   return archs;
 }
 
-// Initialize the hipSparseLt support status once for the platform
-static void initHipSparseLtSupport() {
-  // Default to not supported
-  g_hipSparseLtSupported = false;
-
-  // Check only the first available device
-  try {
-    if (at::cuda::device_count() > 0) {
-      g_hipSparseLtSupported = at::detail::getCUDAHooks().isGPUArch(
-          hipSparseLtSupportedArchs(), 0);
-    }
-  } catch (const std::exception&) {
-    // If an exception occurs during device property check, we assume
-    // hipSparseLt is not supported This could happen due to driver issues,
-    // device access problems, or other runtime errors
-    g_hipSparseLtSupported = false;
-    TORCH_WARN(
-        "Exception occurred while checking hipSparseLt support. Assuming not supported.");
-  }
-}
-
 static bool isHipSparseLtSupported() {
-  // Initialize support check only once
-  c10::call_once(g_hipSparseLtSupportInitFlag, initHipSparseLtSupport);
+  static bool g_hipSparseLtSupported = [] {
+    try {
+      if (at::cuda::device_count() > 0) {
+        return at::detail::getCUDAHooks().isGPUArch(
+            hipSparseLtSupportedArchs(), 0);
+      }
+    } catch (const std::exception&) {
+      TORCH_WARN(
+          "Exception occurred while checking hipSparseLt support. Assuming not supported.");
+    }
+    return false;
+  }();
 
-  // Return cached result (platform-wide)
-  if (!g_hipSparseLtSupported) {
-    TORCH_CHECK(
-        false,
-        "hipSparseLt not supported on this device. Supported architectures: ",
-        c10::Join(", ", hipSparseLtSupportedArchs()),
-        ". hipSparseLt on ROCm requires ROCm 7.12 or newer.");
-  }
+  TORCH_CHECK(
+      g_hipSparseLtSupported,
+      "hipSparseLt not supported on this device. Supported architectures: ",
+      c10::Join(", ", hipSparseLtSupportedArchs()),
+      ". hipSparseLt on ROCm requires ROCm 7.12 or newer.");
   return g_hipSparseLtSupported;
 }
 #endif
@@ -128,8 +96,6 @@ at::Tensor _cslt_compress(const Tensor& sparse_input) {
       type = CUDA_R_32F;
       break;
 #endif
-#if defined(CUSPARSELT_VERSION) && CUSPARSELT_VERSION >= 602 || \
-    defined(USE_ROCM)
     case at::ScalarType::Float8_e4m3fn:
       type = CUDA_R_8F_E4M3;
       break;
@@ -137,7 +103,6 @@ at::Tensor _cslt_compress(const Tensor& sparse_input) {
     case at::ScalarType::Float8_e4m3fnuz:
       type = HIP_R_8F_E4M3_FNUZ;
       break;
-#endif
 #endif
     default:
       TORCH_CHECK(
@@ -230,10 +195,6 @@ std::tuple<at::Tensor, int64_t, int64_t, int64_t, int64_t> _cslt_sparse_mm_impl(
       compute_type = CUSPARSE_COMPUTE_32I;
       break;
 
-// cuSPARSELt v0.5.2 onwards changes CUSPARSE_COMPUTE_TF32, CUSPARSE_COMPUT_16F
-// to CUSPARSE_COMPUTE_32F
-#if defined(CUSPARSELT_VERSION) && CUSPARSELT_VERSION >= 502 || \
-    defined(USE_ROCM)
     case at::ScalarType::Half:
       input_type = CUDA_R_16F;
       output_type = CUDA_R_16F;
@@ -254,9 +215,6 @@ std::tuple<at::Tensor, int64_t, int64_t, int64_t, int64_t> _cslt_sparse_mm_impl(
       compute_type = CUSPARSE_COMPUTE_32F;
       break;
 #endif
-// cuSPARSELt >= 0.6.2 or hipSparseLt: add Float8 support
-#if defined(CUSPARSELT_VERSION) && CUSPARSELT_VERSION >= 602 || \
-    defined(USE_ROCM)
     case at::ScalarType::Float8_e4m3fn:
       input_type = CUDA_R_8F_E4M3;
 #ifdef USE_ROCM
@@ -275,28 +233,6 @@ std::tuple<at::Tensor, int64_t, int64_t, int64_t, int64_t> _cslt_sparse_mm_impl(
       output_type = CUDA_R_32F;
       C_type = CUDA_R_32F;
       compute_type = CUSPARSE_COMPUTE_32F;
-      break;
-#endif
-#endif
-// cuSPARSELt <= v0.5.2 uses CUSPARSE_COMPUTE_TF32, CUSPARSE_COMPUTE_16F
-#else
-    case at::ScalarType::Half:
-      input_type = CUDA_R_16F;
-      output_type = CUDA_R_16F;
-      C_type = CUDA_R_16F;
-      compute_type = CUSPARSE_COMPUTE_16F;
-      break;
-    case at::ScalarType::BFloat16:
-      input_type = CUDA_R_16BF;
-      output_type = CUDA_R_16BF;
-      C_type = CUDA_R_16BF;
-      compute_type = CUSPARSE_COMPUTE_16F;
-      break;
-    case at::ScalarType::Float:
-      input_type = CUDA_R_32F;
-      output_type = CUDA_R_32F;
-      C_type = CUDA_R_32F;
-      compute_type = CUSPARSE_COMPUTE_TF32;
       break;
 #endif
     default:
@@ -338,9 +274,6 @@ std::tuple<at::Tensor, int64_t, int64_t, int64_t, int64_t> _cslt_sparse_mm_impl(
               "Unsupported out_dtype passed, must be one of {fp16, bf16, int32} for int8 inputs");
       }
     }
-// cslt 0.6.2+ or hipSparseLt: fp8 output dtype support
-#if defined(CUSPARSELT_VERSION) && CUSPARSELT_VERSION >= 602 || \
-    defined(USE_ROCM)
     else if (input_type == CUDA_R_8F_E4M3
 #ifdef USE_ROCM
              || input_type == HIP_R_8F_E4M3_FNUZ
@@ -366,16 +299,17 @@ std::tuple<at::Tensor, int64_t, int64_t, int64_t, int64_t> _cslt_sparse_mm_impl(
           C_type = CUDA_R_32F;
           break;
         default:
-          TORCH_CHECK(
-              false,
 #ifdef USE_ROCM
-              "Unsupported out_dtype passed, must be float32 for fp8 inputs on ROCm");
+          constexpr auto error_message =
+              "Unsupported out_dtype passed, must be float32 for fp8 inputs on ROCm";
 #else
-              "Unsupported out_dtype passed, must be one of {fp8, fp16, bf16, float32} for fp8 inputs");
+          constexpr auto error_message =
+              "Unsupported out_dtype passed, must be one of {fp8, fp16, bf16, float32} for fp8 inputs";
 #endif
+          TORCH_CHECK(false, error_message);
+          break;
       }
     }
-#endif
     else {
       TORCH_CHECK(
           false, "out_dtype support only available for int8/fp8 inputs");

@@ -778,21 +778,13 @@ class DeviceCachingAllocator {
 
   std::vector<Block*> get_all_blocks() const {
     std::vector<Block*> blocks;
-    blocks.insert(
-        blocks.end(), small_blocks.blocks.begin(), small_blocks.blocks.end());
-    blocks.insert(
-        blocks.end(), large_blocks.blocks.begin(), large_blocks.blocks.end());
+    blocks.append_range(small_blocks.blocks);
+    blocks.append_range(large_blocks.blocks);
     for (const auto& gp : graph_pools) {
-      blocks.insert(
-          blocks.end(),
-          gp.second->small_blocks.blocks.begin(),
-          gp.second->small_blocks.blocks.end());
-      blocks.insert(
-          blocks.end(),
-          gp.second->large_blocks.blocks.begin(),
-          gp.second->large_blocks.blocks.end());
+      blocks.append_range(gp.second->small_blocks.blocks);
+      blocks.append_range(gp.second->large_blocks.blocks);
     }
-    blocks.insert(blocks.end(), active_blocks.begin(), active_blocks.end());
+    blocks.append_range(active_blocks);
     return blocks;
   }
 
@@ -2291,9 +2283,6 @@ class DeviceCachingAllocator {
 
   ShareableHandle shareIpcHandle(Block* block) {
     std::lock_guard<std::recursive_mutex> lock(mutex);
-#ifdef _WIN32
-    TORCH_CHECK(false, "IPC sharing is not supported on Windows.");
-#endif
     std::ostringstream ss;
     ss.put(SHAREABLE_HANDLE_VERSION);
     ptrdiff_t offset = 0;
@@ -2429,9 +2418,6 @@ class NativeCachingAllocator : public XPUAllocator {
   // pointer, ensuring each handle is opened at most once per process.
   struct MemHandleCacheEntry {
     MemHandleCacheEntry(c10::DeviceIndex device, std::string& handle) {
-#ifdef _WIN32
-      TORCH_CHECK(false, "IPC sharing is not supported on Windows.");
-#endif
       std::istringstream ss(handle);
       auto version = ss.get();
       TORCH_CHECK(

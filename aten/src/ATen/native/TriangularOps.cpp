@@ -1,5 +1,4 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 #include <ATen/Dispatch.h>
 #include <ATen/Parallel.h>
 #include <ATen/TensorMeta.h>
@@ -8,17 +7,12 @@
 #include <c10/util/irange.h>
 #include <c10/util/Exception.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/arange.h>
 #include <ATen/ops/empty_like.h>
 #include <ATen/ops/trace_backward_native.h>
 #include <ATen/ops/tril_native.h>
 #include <ATen/ops/triu_native.h>
 #include <ATen/ops/zeros.h>
-#endif
 
 namespace at::meta {
 
@@ -144,9 +138,7 @@ void compute_triu_tril(const Tensor& self, int64_t k, const Tensor &result) {
 
   bool inplace_op = self.is_same(result);
 
-  bool inplace_update = false;
-  Tensor self_c;
-  std::tie(inplace_update, self_c) = checkTrilTriuBatchContiguous(self, inplace_op);
+  auto [inplace_update, self_c] = checkTrilTriuBatchContiguous(self, inplace_op);
 
   Tensor result_c;
   if (inplace_op && !inplace_update) {

@@ -32,7 +32,6 @@ from torch.testing import FileCheck
 from torch.testing._internal.common_utils import (
     instantiate_parametrized_tests,
     IS_MACOS,
-    IS_WINDOWS,
     parametrize,
 )
 from torch.testing._internal.inductor_utils import (
@@ -56,7 +55,7 @@ from torch.utils._sympy.numbers import int_oo
 
 
 # int64_t is long long on MacOS, but long on 64-bit Linux
-LONG_SUFFIX = "LL" if IS_MACOS or IS_WINDOWS else "L"
+LONG_SUFFIX = "LL" if IS_MACOS else "L"
 DO_PERF_TEST = os.environ.get("DO_PERF_TEST") == "1"
 REDUCTION_INVARIANT_X_LOAD = r"tl\.load\([^\n]*\[XBLOCK, 1\]"
 REDUCTION_INVARIANT_YX_LOAD = r"tl\.load\([^\n]*\[YBLOCK, 1, 1\]"
@@ -1059,7 +1058,7 @@ class TestPrecomputedSizeHinting(InductorTestCase):
 
         # Create a backed symbol with a concrete hint value
         s0 = sizevars.shape_env.create_symbol(168, source=ConstantSource("s0"))
-        sizevars.shape_env.var_to_val[s0] = sympy.Integer(168)
+        sizevars.shape_env.backed_var_to_val[s0] = sympy.Integer(168)
         sizevars.backed_var_to_val[s0] = sympy.Integer(168)
 
         # Create a complex expression that would be precomputed
@@ -1083,7 +1082,7 @@ class TestPrecomputedSizeHinting(InductorTestCase):
 
         # Create a backed symbol with a concrete hint value
         s0 = sizevars.shape_env.create_symbol(42, source=ConstantSource("s0"))
-        sizevars.shape_env.var_to_val[s0] = sympy.Integer(42)
+        sizevars.shape_env.backed_var_to_val[s0] = sympy.Integer(42)
         sizevars.backed_var_to_val[s0] = sympy.Integer(42)
 
         # Create a complex expression
@@ -1103,7 +1102,7 @@ class TestPrecomputedSizeHinting(InductorTestCase):
 
         # Create a backed symbol
         s0 = sizevars.shape_env.create_symbol(10, source=ConstantSource("s0"))
-        sizevars.shape_env.var_to_val[s0] = sympy.Integer(10)
+        sizevars.shape_env.backed_var_to_val[s0] = sympy.Integer(10)
         sizevars.backed_var_to_val[s0] = sympy.Integer(10)
 
         # Register s0 * 5 as precomputed (ps0 = 50)

@@ -120,7 +120,6 @@ def tensor_totype(t):
         if (
             t.is_mps
             or (t.is_xpu and not torch.xpu.get_device_properties(t.device).has_fp64)
-            or t.is_maia
         )
         else torch.double
     )
@@ -428,11 +427,8 @@ def _str_intern(inp, *, tensor_contents=None):
 
     # Note [Print tensor device]:
     # A general logic here is we only print device when it doesn't match
-    # the device specified in default tensor type.
-    # Currently torch.set_default_tensor_type() only supports CPU/CUDA, thus
-    # torch._C._get_default_device() only returns either cpu or cuda.
-    # In other cases, we don't have a way to set them as default yet,
-    # and we should always print out device for them.
+    # the device specified as the default device. We still print the device
+    # for non-current CUDA devices and MPS tensors.
     if (
         self.device.type != torch._C._get_default_device()
         or (
@@ -442,12 +438,6 @@ def _str_intern(inp, *, tensor_contents=None):
         or (self.device.type == "mps")
     ):
         suffixes.append("device='" + str(self.device) + "'")
-
-    # Tensor printing performs tensor operations like slice, indexing, etc to make it in a
-    # representable format. These operations on ipu/xla/lazy/mtia tensor results in compilations. Hence,
-    # to avoid compilations, copying the tensor to cpu before printing.
-    if self.device.type in ["xla", "lazy", "ipu", "mtia"]:
-        self = self.to("cpu")
 
     # TODO: add an API to map real -> complex dtypes
     _default_complex_dtype = (

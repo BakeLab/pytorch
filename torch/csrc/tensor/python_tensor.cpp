@@ -1,7 +1,6 @@
 #include <torch/csrc/tensor/python_tensor.h>
 
 #include <pybind11/pybind11.h>
-#include <torch/csrc/utils/pybind.h>
 
 #include <torch/csrc/Dtype.h>
 #include <torch/csrc/DynamicTypes.h>
@@ -14,9 +13,8 @@
 #include <torch/csrc/utils/tensor_new.h>
 #include <torch/csrc/utils/tensor_types.h>
 
-#include <ATen/ATen.h>
 
-#include <sstream>
+#include <algorithm>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -206,13 +204,6 @@ static void py_initialize_tensor_type(
   TORCH_CHECK_PYTHON(PyDict_Merge(type.tp_dict, tp_dict, 0) >= 0);
 }
 
-static std::string get_name(Backend backend, ScalarType scalarType) {
-  std::ostringstream ss;
-  ss << torch::utils::backend_to_string(backend) << '.' << toString(scalarType)
-     << "Tensor";
-  return std::move(ss).str();
-}
-
 static THPObjectPtr get_storage_obj(Backend backend, ScalarType dtype) {
   auto module_name = torch::utils::backend_to_string(backend);
   auto module_obj = THPObjectPtr(PyImport_ImportModule(module_name));
@@ -337,7 +328,7 @@ static void initialize_aten_types(std::vector<PyTensorType*>& tensor_types) {
     Backend backend = declared_types[i].first;
     ScalarType scalar_type = declared_types[i].second;
     set_type(tensor_type, backend, scalar_type);
-    set_name(tensor_type, get_name(backend, scalar_type));
+    set_name(tensor_type, torch::utils::type_to_string(backend, scalar_type));
   }
 
   set_default_tensor_type(Backend::CPU, ScalarType::Float);
@@ -398,8 +389,8 @@ static void py_bind_tensor_types(
 }
 
 static bool PyTensorType_Check(PyObject* obj) {
-  auto it = std::find_if(
-      tensor_types.begin(), tensor_types.end(), [obj](PyTensorType* x) {
+  auto it = std::ranges::find_if(
+      tensor_types, [obj](PyTensorType* x) {
         return (PyObject*)x == obj;
       });
   return it != tensor_types.end();

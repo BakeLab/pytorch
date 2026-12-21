@@ -2,15 +2,7 @@
 from types import SimpleNamespace
 from unittest import mock
 
-import torch
-from torch._dynamo.device_interface import (
-    CpuInterface,
-    CudaInterface,
-    DeviceInterface,
-    get_interface_for_device,
-    MtiaInterface,
-    XpuInterface,
-)
+from torch._dynamo.device_interface import DeviceInterface, XpuInterface
 from torch._inductor import config, ir
 from torch._inductor.codegen.common import (
     _initialize_device_op_overrides,
@@ -27,6 +19,8 @@ from torch.testing._internal.common_utils import (
     run_tests,
     TestCase,
 )
+import torch
+from torch._dynamo.device_interface import CpuInterface, CudaInterface, get_interface_for_device
 
 
 class TestMultiProcessorCount(TestCase):
@@ -60,18 +54,6 @@ class TestMultiProcessorCount(TestCase):
         ):
             self.assertEqual(XpuInterface.get_multi_processor_count(), 16)
             self.assertEqual(XpuInterface.get_multi_processor_count(), 32)
-
-    def test_mtia_override(self):
-        with mock.patch.object(
-            MtiaInterface,
-            "get_device_properties",
-            side_effect=[
-                SimpleNamespace(multi_processor_count=16),
-                SimpleNamespace(),
-            ],
-        ):
-            self.assertEqual(MtiaInterface.get_multi_processor_count(), 16)
-            self.assertEqual(MtiaInterface.get_multi_processor_count(), 64)
 
 
 class TestDevicePropertiesCreate(TestCase):
@@ -211,7 +193,6 @@ class TestAttentionFusionDeviceHooks(TestCase):
     def test_registered_non_cuda_inherits_base_defaults(self):
         self.assertIs(get_interface_for_device("cpu"), CpuInterface)
         self.assertIs(get_interface_for_device("xpu"), XpuInterface)
-        self.assertIs(get_interface_for_device("mtia"), MtiaInterface)
         self.assertTrue(CpuInterface.is_fp32_attention_fusion_safe(torch.float32))
         self.assertTrue(CpuInterface.is_fp32_softmax_attention_fusion_safe())
         self.assertFalse(CpuInterface.keep_attention_on_math_path())
@@ -227,7 +208,7 @@ class TestAttentionFusionDeviceHooks(TestCase):
             nodes=[],
         )
 
-    @parametrize("device_type", ["cpu", "xpu", "mtia"])
+    @parametrize("device_type", ["cpu", "xpu"])
     def test_sfdp_checks_registered_device_falls_through(self, device_type):
         from torch._inductor.fx_passes.fuse_attention import (
             _sfdp_extra_check,

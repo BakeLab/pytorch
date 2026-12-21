@@ -1,7 +1,7 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/core/Tensor.h>
+#include <ATen/cuda/ApplyGridUtils.cuh>
 #include <ATen/Dispatch.h>
-#include <ATen/cuda/CUDAApplyUtils.cuh>
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/cuda/CUDAGraphsUtils.cuh>
 #include <ATen/cuda/Exceptions.h>
@@ -13,10 +13,6 @@
 #include <c10/util/Exception.h>
 #include <ATen/native/cuda/Loops.cuh>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_efficientzerotensor_native.h>
 #include <ATen/ops/empty_native.h>
 #include <ATen/ops/empty_strided_native.h>
@@ -26,7 +22,6 @@
 #include <ATen/ops/triu_indices_native.h>
 #include <ATen/ops/triu_native.h>
 #include <ATen/ops/zero_native.h>
-#endif
 
 #include <algorithm>
 #include <cmath>

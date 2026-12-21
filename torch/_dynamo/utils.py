@@ -62,7 +62,7 @@ from typing import (
     TypeGuard,
     TypeVar,
 )
-from typing_extensions import ParamSpec, TypeIs
+from typing import ParamSpec, TypeIs
 
 import torch
 import torch._functorch.config
@@ -89,7 +89,7 @@ from torch._utils_internal import (
     signpost_event,
 )
 from torch.fx._utils import _format_graph_code, lazy_format_graph_code
-from torch.monitor import _WaitCounter
+from torch._monitor import _WaitCounter
 from torch.nn.modules.lazy import LazyModuleMixin
 from torch.utils._ordered_set import OrderedSet
 from torch.utils._python_dispatch import is_traceable_wrapper_subclass
@@ -1279,19 +1279,14 @@ def constants_identical(a: Any, b: Any, /) -> bool:
 
 
 _builtin_final_typing_classes: tuple[Any, ...] = tuple()
-if sys.version_info >= (3, 12):
-    # Some typing classes moved to C in 3.12,
-    # which no longer have the _Final mixin.
-    # Check for consistency e.g. here:
-    # https://github.com/python/cpython/blob/f2b82b3b3b1f8c7a81e84df35ee921e44517cf32/Lib/typing.py#L32
-    _builtin_final_typing_classes = (
-        typing.ParamSpecArgs,
-        typing.ParamSpecKwargs,
-        typing.ParamSpec,
-        typing.TypeVar,
-        typing.TypeVarTuple,
-        typing.TypeAliasType,
-    )
+_builtin_final_typing_classes = (
+    typing.ParamSpecArgs,
+    typing.ParamSpecKwargs,
+    typing.ParamSpec,
+    typing.TypeVar,
+    typing.TypeVarTuple,
+    typing.TypeAliasType,
+)
 
 
 def get_inputs_devices(
@@ -1309,20 +1304,15 @@ def get_inputs_devices(
     ] + [None]
 
 
-if sys.version_info >= (3, 14):
-    _builtin_final_typing_classes += (typing.Union,)
-
-
 def is_typing(value: object) -> bool:
     # _Final catches most of typing classes:
     #   - Any
     #   - Callable
-    #   - Union (Python < 3.14)
-    #   ...
+    #   - TypeAliasType
     #
     # NB: we intentionally ignore classes that inherit from Generic, since they
     # can be used as both TypingVariable as well as UserDefinedClassVariable.
-    if sys.version_info >= (3, 12) and isinstance(value, _builtin_final_typing_classes):
+    if isinstance(value, _builtin_final_typing_classes):
         return True
     return (
         isinstance(value, (types.UnionType, typing._Final))  # type: ignore[attr-defined]
@@ -2735,22 +2725,18 @@ def clone_input(x: torch.Tensor, *, dtype: torch.dtype | None = None) -> torch.T
                 layout=x.layout,
             )
         elif is_traceable_wrapper_subclass(x):
-            # Questionable - but this is required to not fail executorch related
-            # torchao tests.
+            # Questionable - but this is required to not fail torchao tests.
             return torch_clone(x)
 
         needed_size = sum(
             (shape - 1) * stride for shape, stride in zip(x.size(), x.stride())
         )
-        if x.is_quantized:
-            result = torch.empty_quantized((needed_size + 32,), x)
-        else:
-            result = torch.empty(
-                needed_size + 32,
-                dtype=dtype or x.dtype,
-                device=x.device,
-                pin_memory=is_pinned_cpu_tensor(x),
-            )
+        result = torch.empty(
+            needed_size + 32,
+            dtype=dtype or x.dtype,
+            device=x.device,
+            pin_memory=is_pinned_cpu_tensor(x),
+        )
         cache_line_offset = (
             (x.data_ptr() - result.data_ptr()) % 32
         ) // x.element_size()
@@ -2866,43 +2852,6 @@ def preserve_rng_state(
                 and device is not None
             ):
                 device_module.set_rng_state(device_rng_state, device)
-
-
-def is_jit_model(
-    model0: object,
-) -> TypeIs[
-    torch.jit._trace.TopLevelTracedModule
-    | torch.jit._script.RecursiveScriptModule
-    | torch.jit.ScriptFunction[Any, Any]
-    | torch.jit.ScriptModule
-]:
-    return isinstance(
-        model0,
-        (
-            torch.jit._trace.TopLevelTracedModule,
-            torch.jit._script.RecursiveScriptModule,
-            torch.jit.ScriptFunction,
-            torch.jit.ScriptModule,
-        ),
-    )
-
-
-def torchscript(model: Any, example_inputs: Any, verbose: bool = False) -> Any:
-    if is_jit_model(model):
-        # already done?
-        return model
-
-    try:
-        return torch.jit._trace.trace(model, example_inputs)
-    except Exception:
-        try:
-            return torch.jit._script.script(model)
-        except Exception:
-            if verbose:
-                log.exception("jit error")
-            else:
-                log.error("Both torch.jit.trace and torch.jit.script failed")
-    return None
 
 
 def getfile(obj: object) -> str | None:
@@ -3631,8 +3580,8 @@ def const_repr(x: Any, *, local: Any) -> str:
             else:
                 return f"({elems_repr})"
     elif isinstance(x, enum.Enum):
-        # To workaround repr(Enum) returning invalid global reference before python 3.11
-        # by calling enum_repr and removing quotes to render enum in guard code.
+        # repr(SomeEnum.MEMBER) is "<SomeEnum.MEMBER: 1>", which guard code
+        # cannot evaluate; enum_repr renders a reference that it can.
         return enum_repr(x, local=local).replace("'", "")
     elif is_builtin_callable(x):
         return x.__name__
@@ -5258,7 +5207,7 @@ def is_compile_supported(device_type: DeviceLikeType) -> Any:
     compile_supported = is_dynamo_supported()
     if type == "cpu":
         pass
-    elif type in ["cuda", "xpu", "mtia"] and compile_supported:
+    elif type in ["cuda", "xpu"] and compile_supported:
         compile_supported = has_triton()
     else:
         compile_supported = False
@@ -5507,24 +5456,7 @@ def format_source_range(
         return ""
 
     if (
-        end_lineno is not None
-        and end_lineno != lineno
-        and col_offset is not None
-        and end_col_offset is not None
-        and not _is_expression_range(source_lines, col_offset, end_col_offset)
-    ):
-        # Python 3.11 gives statement-level instructions such as FOR_ITER a
-        # range spanning the whole statement body. Only multiline expressions
-        # are rendered as ranges.
-        return source_lines[0]
-
-    if (
-        sys.version_info >= (3, 13)
-        and end_lineno is not None
-        and end_lineno != lineno
-        and col_offset is not None
-        and end_col_offset is not None
-        and not any("\t" in line for line in source_lines)
+        end_lineno is not None and end_lineno != lineno and (col_offset is not None) and (end_col_offset is not None)
     ):
         # Keep single-line ranges on Dynamo's manual path. The stdlib traceback
         # formatter is useful for multiline spans on 3.13+, but for single-line
@@ -6381,7 +6313,7 @@ def is_pybind11_enum_member(value: object) -> bool:
 
 def _make_inlined(
     tx: InstructionTranslatorBase,
-    f: types.FunctionType | torch.jit.ScriptFunction,  # type: ignore[type-arg]
+    f: types.FunctionType | torch._C.ScriptFunction,  # type: ignore[type-arg]
 ) -> Callable[..., VariableTracker]:
     if not callable(f):
         raise AssertionError("Expect f to be a python callable.")

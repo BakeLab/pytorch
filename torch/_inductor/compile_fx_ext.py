@@ -7,13 +7,11 @@ import importlib
 import logging
 import os
 import queue
-import sys
 import tempfile
 import warnings
 from abc import abstractmethod
 from dataclasses import dataclass
-from typing import final, Self, TYPE_CHECKING, TypeGuard
-from typing_extensions import override
+from typing import final, override, Self, TYPE_CHECKING, TypeGuard
 
 import torch._inductor.async_compile
 import torch.fx
@@ -339,22 +337,12 @@ class _LoggerState:
             return True
 
         root = logging.getLogger("torch._inductor")
-        if sys.version_info < (3, 12):
-            # logging.getChildren() doesn't exist until 3.12
-            logging._acquireLock()  # type: ignore[attr-defined]
-            try:
-                for logger in root.manager.loggerDict.values():
-                    if filter(logger):
-                        self.loggers[logger.name] = logger.level
-            finally:
-                logging._releaseLock()  # type: ignore[attr-defined]
-        else:
-            q = [root]
-            while q:
-                logger = q.pop()
-                if filter(logger):
-                    self.loggers[logger.name] = logger.level
-                q.extend(logger.getChildren())
+        q = [root]
+        while q:
+            logger = q.pop()
+            if filter(logger):
+                self.loggers[logger.name] = logger.level
+            q.extend(logger.getChildren())
 
     def __enter__(self) -> _CapturedLogs:
         if self.captured_logs is not None:

@@ -1,13 +1,9 @@
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
-#include <ATen/core/Tensor.h>
 
+#include <ATen/core/functional.h>
 #include <ATen/native/Histogram.h>
 #include <ATen/native/Resize.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_histogramdd_bin_edges.h>
 #include <ATen/ops/_histogramdd_bin_edges_native.h>
 #include <ATen/ops/_histogramdd_from_bin_cts.h>
@@ -20,8 +16,8 @@
 #include <ATen/ops/histogram_native.h>
 #include <ATen/ops/histogramdd_native.h>
 #include <ATen/ops/linspace.h>
-#endif
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 #include <tuple>
@@ -163,8 +159,7 @@ void histogramdd_prepare_out(const Tensor& input, const std::vector<int64_t>& bi
 
 void histogramdd_prepare_out(const Tensor& input, TensorList bins,
         const Tensor& hist, const TensorList& bin_edges) {
-    std::vector<int64_t> bin_ct(bins.size());
-    std::transform(bins.begin(), bins.end(), bin_ct.begin(), [](Tensor t) { return t.numel() - 1; });
+    auto bin_ct = fmap(bins, [](const Tensor& t) { return t.numel() - 1; });
     histogramdd_prepare_out(input, bin_ct, hist, bin_edges);
 }
 

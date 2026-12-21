@@ -5,9 +5,6 @@
 #include <ATen/native/cuda/ForeachFunctors.cuh>
 #include <ATen/native/cuda/ForeachMinMaxFunctors.cuh>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_foreach_add_native.h>
 #include <ATen/ops/_foreach_clamp_max_native.h>
 #include <ATen/ops/_foreach_clamp_min_native.h>
@@ -17,12 +14,11 @@
 #include <ATen/ops/_foreach_sub_native.h>
 
 #include <ATen/ops/empty_like_native.h>
-#endif
 
 namespace at::native {
 
 template <typename T, template <class> class Op>
-std::vector<Tensor> foreach_binary_op(
+static std::vector<Tensor> foreach_binary_op(
     TensorList tensors,
     at::ArrayRef<Scalar> scalars) {
   std::vector<at::Tensor> vec_res;
@@ -49,7 +45,9 @@ std::vector<Tensor> foreach_binary_op(
 }
 
 template <typename T, template <class> class Op>
-void foreach_binary_op_(TensorList tensors, at::ArrayRef<Scalar> scalars) {
+static void foreach_binary_op_(
+    TensorList tensors,
+    at::ArrayRef<Scalar> scalars) {
   auto tensor_lists = c10::make_nested<Tensor>(tensors.vec());
 
   using opmath_t = at::opmath_type<T>;
@@ -66,7 +64,7 @@ void foreach_binary_op_(TensorList tensors, at::ArrayRef<Scalar> scalars) {
 }
 
 template <template <class> class Op>
-std::vector<Tensor> all_types_complex_bool_half_bfloat16(
+static std::vector<Tensor> all_types_complex_bool_half_bfloat16(
     TensorList tensors,
     at::ArrayRef<Scalar> scalars) {
   return AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND3(
@@ -79,7 +77,7 @@ std::vector<Tensor> all_types_complex_bool_half_bfloat16(
 }
 
 template <template <class> class Op>
-void all_types_complex_bool_half_bfloat16_(
+static void all_types_complex_bool_half_bfloat16_(
     TensorList tensors,
     at::ArrayRef<Scalar> scalars) {
   AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND3(
@@ -92,7 +90,7 @@ void all_types_complex_bool_half_bfloat16_(
 }
 
 template <template <class> class Op>
-std::vector<Tensor> all_types_half_bfloat16(
+static std::vector<Tensor> all_types_half_bfloat16(
     TensorList tensors,
     at::ArrayRef<Scalar> scalars) {
   return AT_DISPATCH_ALL_TYPES_AND2(
@@ -104,7 +102,7 @@ std::vector<Tensor> all_types_half_bfloat16(
 }
 
 template <template <class> class Op>
-void all_types_half_bfloat16_(
+static void all_types_half_bfloat16_(
     TensorList tensors,
     at::ArrayRef<Scalar> scalars) {
   AT_DISPATCH_ALL_TYPES_AND2(
@@ -116,7 +114,7 @@ void all_types_half_bfloat16_(
 }
 
 template <template <class> class Op>
-std::vector<Tensor> all_types_complex_half_bfloat16(
+static std::vector<Tensor> all_types_complex_half_bfloat16(
     TensorList tensors,
     at::ArrayRef<Scalar> scalars) {
   return AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND2(
@@ -128,7 +126,7 @@ std::vector<Tensor> all_types_complex_half_bfloat16(
 }
 
 template <template <class> class Op>
-void all_types_complex_half_bfloat16_(
+static void all_types_complex_half_bfloat16_(
     TensorList tensors,
     at::ArrayRef<Scalar> scalars) {
   AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND2(

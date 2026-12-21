@@ -66,18 +66,18 @@ thread_local std::array<at::ScalarType, at::COMPILE_TIME_MAX_DEVICE_TYPES>
         at::ScalarType::Undefined, // IDEEP.
         at::kHalf, // AMD HIP
         at::ScalarType::Undefined, // FPGA
-        at::kBFloat16, // ONNX Runtime / Microsoft
-        at::kBFloat16, // XLA / TPU
+        at::ScalarType::Undefined, // MAIA
+        at::ScalarType::Undefined, // XLA
         at::ScalarType::Undefined, // Vulkan
         at::ScalarType::Undefined, // Metal
         at::kHalf, // XPU
         at::kHalf, // MPS
         at::ScalarType::Undefined, // Meta (tensors with no data)
-        at::kBFloat16, // HPU / HABANA
-        at::ScalarType::Undefined, // SX-Aurora / NEC
+        at::ScalarType::Undefined, // HPU
+        at::ScalarType::Undefined, // VE
         at::ScalarType::Undefined, // Lazy Tensors
-        at::kHalf, // Graphcore IPU
-        at::kHalf, // Meta training and inference devices
+        at::ScalarType::Undefined, // IPU
+        at::ScalarType::Undefined, // MTIA
         at::kHalf, // PrivateUse1 device
 };
 
@@ -192,7 +192,7 @@ TORCH_LIBRARY_IMPL(aten, Autocast, m) {
 
   AT_FORALL_FP32(_KERNEL_CUDA_FP32)
 
-  // Standalone (not in AT_FORALL_FP32, which also feeds MTIA/MAIA/XPU).
+  // Standalone (not in AT_FORALL_FP32, which also feeds XPU).
   KERNEL_CUDA(linalg_matrix_sqrth, fp32)
 
   // fp32_set_opt_dtype
@@ -227,7 +227,6 @@ TORCH_LIBRARY_IMPL(_, AutocastMPS, m) {
 
 TORCH_LIBRARY_IMPL(aten, AutocastMPS, m) {
   // lower_precision_fp
-  KERNEL_MPS(_convolution, deprecated, lower_precision_fp)
   KERNEL_MPS(_convolution, lower_precision_fp)
   KERNEL_MPS(conv1d, lower_precision_fp)
   KERNEL_MPS(conv2d, lower_precision_fp)
@@ -249,7 +248,6 @@ TORCH_LIBRARY_IMPL(aten, AutocastMPS, m) {
   KERNEL_MPS(addbmm, lower_precision_fp)
   KERNEL_MPS(baddbmm, lower_precision_fp)
   KERNEL_MPS(bmm, lower_precision_fp)
-  KERNEL_MPS(chain_matmul, lower_precision_fp)
   KERNEL_MPS(linalg_multi_dot, lower_precision_fp)
   KERNEL_MPS(lstm_cell, lower_precision_fp)
   KERNEL_MPS(_lstm_mps, lower_precision_fp)
@@ -278,9 +276,6 @@ TORCH_LIBRARY_IMPL(aten, AutocastMPS, m) {
   KERNEL_MPS(layer_norm, fp32)
   KERNEL_MPS(native_layer_norm, fp32)
   KERNEL_MPS(group_norm, fp32)
-  KERNEL_MPS(frobenius_norm, dim, fp32)
-  KERNEL_MPS(nuclear_norm, fp32)
-  KERNEL_MPS(nuclear_norm, dim, fp32)
   KERNEL_MPS(batch_norm, fp32)
   KERNEL_MPS(cosine_similarity, fp32)
   KERNEL_MPS(poisson_nll_loss, fp32)
@@ -352,10 +347,8 @@ TORCH_LIBRARY_IMPL(aten, AutocastCPU, m) {
   KERNEL_CPU(_addmm_activation, lower_precision_fp)
   KERNEL_CPU(addbmm, lower_precision_fp)
   KERNEL_CPU(linear, lower_precision_fp)
-  KERNEL_CPU(_convolution, deprecated, lower_precision_fp)
   KERNEL_CPU(matmul, lower_precision_fp)
   KERNEL_CPU(conv_tbc, lower_precision_fp)
-  KERNEL_CPU(mkldnn_rnn_layer, lower_precision_fp)
   KERNEL_CPU(conv_transpose1d, lower_precision_fp)
   KERNEL_CPU(conv_transpose2d, input, lower_precision_fp)
   KERNEL_CPU(conv_transpose3d, input, lower_precision_fp)
@@ -385,7 +378,6 @@ TORCH_LIBRARY_IMPL(aten, AutocastCPU, m) {
   KERNEL_CPU(cholesky_inverse, fp32)
   KERNEL_CPU(cholesky_solve, fp32)
   KERNEL_CPU(inverse, fp32)
-  KERNEL_CPU(lu_solve, fp32)
   KERNEL_CPU(orgqr, fp32)
   KERNEL_CPU(ormqr, fp32)
   KERNEL_CPU(pinverse, fp32)
@@ -447,10 +439,7 @@ TORCH_LIBRARY_IMPL(aten, AutocastCPU, m) {
   KERNEL_CPU(linalg_householder_product, fp32)
   KERNEL_CPU(linalg_tensorinv, fp32)
   KERNEL_CPU(linalg_tensorsolve, fp32)
-  KERNEL_CPU(fake_quantize_per_tensor_affine, fp32)
   KERNEL_CPU(geqrf, fp32)
-  KERNEL_CPU(_lu_with_info, fp32)
-  KERNEL_CPU(svd, fp32)
   KERNEL_CPU(triangular_solve, fp32)
   KERNEL_CPU(fractional_max_pool2d, fp32)
   KERNEL_CPU(fractional_max_pool3d, fp32)
@@ -469,82 +458,6 @@ TORCH_LIBRARY_IMPL(aten, AutocastCPU, m) {
   KERNEL_CPU(cat, promote)
   KERNEL_CPU(index_copy, promote)
 
-}
-
-// MTIA
-TORCH_LIBRARY_IMPL(_, AutocastMTIA, m) {
-  m.fallback(torch::CppFunction::makeFallthrough());
-}
-
-TORCH_LIBRARY_IMPL(aten, AutocastMTIA, m) {
-  // lower_precision_fp
-#define _KERNEL_MTIA_LOW_PRECISION_FP(...) \
-  KERNEL_MTIA(__VA_ARGS__, lower_precision_fp)
-
-  AT_FORALL_LOWER_PRECISION_FP(_KERNEL_MTIA_LOW_PRECISION_FP)
-
-  // fp32
-#define _KERNEL_MTIA_FP32(...) KERNEL_MTIA(__VA_ARGS__, fp32)
-
-  AT_FORALL_FP32(_KERNEL_MTIA_FP32)
-
-  // fp32_set_opt_dtype
-#define _KERNEL_MTIA_FP32_SET_OPT_DTYPE(...) \
-  KERNEL_MTIA(__VA_ARGS__, fp32_set_opt_dtype)
-
-  AT_FORALL_FP32_SET_OPT_DTYPE(_KERNEL_MTIA_FP32_SET_OPT_DTYPE)
-
-  // fp32_append_dtype
-  // The fp32_append_dtype wrapper overrides implicit promotion behavior.
-  // norm does not implicitly promote, but be aware when adding new ops to this policy.
-  AT_FORALL_DIFFERENT_REDISPATCH_SIGNATURE(
-      KERNEL_DIFFERENT_REDISPATCH_SIGNATURE_MTIA)
-
-  // promote
-#define _KERNEL_MTIA_PROMOTE(...) KERNEL_MTIA(__VA_ARGS__, promote)
-
-  AT_FORALL_PROMOTE(_KERNEL_MTIA_PROMOTE)
-
-  m.impl(TORCH_SELECTIVE_NAME("aten::binary_cross_entropy"),
-         TORCH_FN((&at::autocast::binary_cross_entropy_banned)));
-}
-
-// MAIA
-TORCH_LIBRARY_IMPL(_, AutocastMAIA, m) {
-  m.fallback(torch::CppFunction::makeFallthrough());
-}
-
-TORCH_LIBRARY_IMPL(aten, AutocastMAIA, m) {
-  // lower_precision_fp
-#define _KERNEL_MAIA_LOW_PRECISION_FP(...) \
-  KERNEL_MAIA(__VA_ARGS__, lower_precision_fp)
-
-  AT_FORALL_LOWER_PRECISION_FP(_KERNEL_MAIA_LOW_PRECISION_FP)
-
-  // fp32
-#define _KERNEL_MAIA_FP32(...) KERNEL_MAIA(__VA_ARGS__, fp32)
-
-  AT_FORALL_FP32(_KERNEL_MAIA_FP32)
-
-  // fp32_set_opt_dtype
-#define _KERNEL_MAIA_FP32_SET_OPT_DTYPE(...) \
-  KERNEL_MAIA(__VA_ARGS__, fp32_set_opt_dtype)
-
-  AT_FORALL_FP32_SET_OPT_DTYPE(_KERNEL_MAIA_FP32_SET_OPT_DTYPE)
-
-  // fp32_append_dtype
-  // The fp32_append_dtype wrapper overrides implicit promotion behavior.
-  // norm does not implicitly promote, but be aware when adding new ops to this policy.
-  AT_FORALL_DIFFERENT_REDISPATCH_SIGNATURE(
-      KERNEL_DIFFERENT_REDISPATCH_SIGNATURE_MAIA)
-
-  // promote
-#define _KERNEL_MAIA_PROMOTE(...) KERNEL_MAIA(__VA_ARGS__, promote)
-
-  AT_FORALL_PROMOTE(_KERNEL_MAIA_PROMOTE)
-
-  m.impl(TORCH_SELECTIVE_NAME("aten::binary_cross_entropy"),
-         TORCH_FN((&at::autocast::binary_cross_entropy_banned)));
 }
 
 // XPU

@@ -1,13 +1,8 @@
 #include <ATen/DeviceAccelerator.h>
 #include <fmt/core.h>
-#include <sys/types.h>
-#include <torch/csrc/python_headers.h>
 #include <csignal>
 #include <optional>
 
-#ifndef _MSC_VER
-#include <sys/socket.h>
-#endif
 
 #include <ATen/ATen.h>
 #include <ATen/BlasBackend.h>
@@ -38,11 +33,9 @@
 #include <c10/util/Logging.h>
 #include <c10/util/env.h>
 #include <c10/util/irange.h>
-#include <libshm.h>
 #include <pybind11/options.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
-#include <torch/csrc/utils/pybind.h>
 #include <cstdlib>
 #include <iostream>
 #include <unordered_map>
@@ -65,7 +58,6 @@
 #include <torch/csrc/TensorIterator.h>
 #include <torch/csrc/TypeInfo.h>
 #include <torch/csrc/acc/Module.h>
-#include <torch/csrc/api/include/torch/python/init.h>
 #include <torch/csrc/autograd/generated/python_return_types.h>
 #include <torch/csrc/autograd/python_cpp_function.h>
 #include <torch/csrc/autograd/python_enum_tag.h>
@@ -89,15 +81,10 @@
 #include <torch/csrc/inductor/aoti_runner/pybind.h>
 #include <torch/csrc/instruction_counter/Module.h>
 #include <torch/csrc/jit/python/init.h>
-#include <torch/csrc/jit/python/python_ir.h>
-#include <torch/csrc/jit/python/python_tracer.h>
-#include <torch/csrc/jit/serialization/pickler.h>
-#include <torch/csrc/lazy/python/init.h>
-#include <torch/csrc/monitor/python_init.h>
+#include <torch/csrc/jit/python/python_types.h>
+#include <torch/csrc/jit/serialization/pickler_helper.h>
 #include <torch/csrc/mps/Module.h>
-#include <torch/csrc/mtia/Module.h>
 #include <torch/csrc/multiprocessing/init.h>
-#include <torch/csrc/onnx/init.h>
 #include <torch/csrc/profiler/python/init.h>
 #include <torch/csrc/tensor/python_tensor.h>
 #include <torch/csrc/utils/cpp_stacktraces.h>
@@ -124,7 +111,6 @@
 
 #ifdef USE_CUDA
 #include <ATen/ROCmFABackend.h>
-#include <ATen/cuda/CUDABlas.h>
 #include <ATen/native/transformers/cuda/sdp_utils.h>
 #include <torch/csrc/inductor/static_launcher/cuda.h>
 #ifdef __HIP_PLATFORM_AMD__
@@ -136,29 +122,18 @@
 
 #ifdef USE_XPU
 #include <ATen/native/transformers/xpu/sdp_utils.h>
-#ifndef _WIN32
 #include <torch/csrc/inductor/static_launcher/xpu.h>
-#endif
 #endif
 
 #ifdef USE_DISTRIBUTED
 #ifdef USE_C10D
-#include <torch/csrc/distributed/autograd/python_autograd.h>
 #include <torch/csrc/distributed/c10d/c10d.h>
-#include <torch/csrc/distributed/rpc/rpc.h>
-#include <torch/csrc/distributed/rpc/testing/testing.h>
 #endif
-#endif
-
-#if defined(USE_VALGRIND)
-#include <callgrind.h>
-#endif
-
-#ifdef USE_ITT
-#include <torch/csrc/itt.h>
 #endif
 
 #include <torch/nativert/python/Bindings.h>
+
+#include <ranges>
 
 namespace py = pybind11;
 
@@ -203,7 +178,7 @@ static PyObject* THPModule_initNames(PyObject* self, PyObject* arg) {
 // classes
 static PyObject* THPModule_initExtension(
     PyObject* _unused,
-    PyObject* shm_manager_path) {
+    PyObject* noargs) {
   HANDLE_TH_ERRORS
 #if !defined(FBCODE_CAFFE2) && !defined(__aarch64__)
   if (torch::get_cpp_stacktraces_enabled()) {
@@ -218,7 +193,7 @@ static PyObject* THPModule_initExtension(
       std::stringstream oss;
       oss << "C++ CapturedTraceback:" << '\n';
       const auto& s_tb = s_tbs.tracebacks.at(0);
-      for (auto idx : c10::irange(s_tb.size())) {
+      for (auto&& [idx, s_tb_elem] : std::views::enumerate(s_tb)) {
         // Skip the first few frames:
         //  #1 torch::CapturedTraceback::gather(bool, bool, bool)
         //  #2 THPModule_initExtension
@@ -226,7 +201,7 @@ static PyObject* THPModule_initExtension(
         if (idx <= 3) {
           continue;
         }
-        auto frame_id = s_tb[idx];
+        auto frame_id = s_tb_elem;
         const auto& frame = s_tbs.all_frames.at(frame_id);
         oss << '#' << idx << ' ' << frame.funcname << " from " << frame.filename
             << ':' << frame.lineno << '\n';
@@ -235,19 +210,11 @@ static PyObject* THPModule_initExtension(
     });
   }
 #endif
-  if (!THPUtils_checkString(shm_manager_path)) {
-    THPUtils_setError(
-        "initialization error - expected bytes/string object as shm_manager_path!");
-    return nullptr;
-  }
   torch::utils::initializeLayouts();
   torch::utils::initializeMemoryFormats();
   torch::utils::initializeQSchemes();
   torch::utils::initializeDtypes();
   torch::tensors::initialize_python_bindings();
-  std::string path = THPUtils_unpackString(shm_manager_path);
-  libshm_init(path.c_str());
-
   auto module = THPObjectPtr(PyImport_ImportModule("torch"));
   TORCH_CHECK_PYTHON(module);
 
@@ -581,17 +548,6 @@ static PyObject* THPModule_showConfig(PyObject* module, PyObject* noargs) {
 static PyObject* THPModule_cxxFlags(PyObject* module, PyObject* noargs) {
   HANDLE_TH_ERRORS
   return THPUtils_packString(at::get_cxx_flags());
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPModule_cxxCompiler(PyObject* module, PyObject* noargs) {
-  HANDLE_TH_ERRORS
-  auto [name, version] = at::get_cxx_compiler();
-  auto tuple = PyTuple_New(2);
-  TORCH_CHECK_PYTHON(tuple);
-  PyTuple_SET_ITEM(tuple, 0, THPUtils_packString(name));
-  PyTuple_SET_ITEM(tuple, 1, THPUtils_packString(version));
-  return tuple;
   END_HANDLE_TH_ERRORS
 }
 
@@ -1017,8 +973,8 @@ static PyObject* THPModule_sDPPriorityOrder(
   auto ordervec = at::globalContext().sDPPriorityOrder();
   auto order =
       THPObjectPtr(PyList_New(static_cast<Py_ssize_t>(ordervec.size())));
-  for (const auto i : c10::irange(ordervec.size())) {
-    PyObject* i64 = THPUtils_packInt64(static_cast<int64_t>(ordervec[i]));
+  for (auto&& [i, ordervec_elem] : std::views::enumerate(ordervec)) {
+    PyObject* i64 = THPUtils_packInt64(static_cast<int64_t>(ordervec_elem));
     if (!i64)
       return nullptr;
     PyList_SET_ITEM(order.get(), i, i64);
@@ -1206,29 +1162,6 @@ static PyObject* THPModule_userEnabledCuDNN(
     Py_RETURN_FALSE;
 }
 
-static PyObject* THPModule_setUserEnabledMkldnn(
-    PyObject* _unused,
-    PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_CHECK(
-      PyBool_Check(arg),
-      "set_enabled_mkldnn expects a bool, "
-      "but got ",
-      THPUtils_typename(arg));
-  at::globalContext().setUserEnabledMkldnn(Py_IsTrue(arg));
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPModule_userEnabledMkldnn(
-    PyObject* _unused,
-    PyObject* noargs) {
-  if (at::globalContext().userEnabledMkldnn())
-    Py_RETURN_TRUE;
-  else
-    Py_RETURN_FALSE;
-}
-
 static PyObject* THPModule_setDeterministicCuDNN(
     PyObject* _unused,
     PyObject* arg) {
@@ -1351,29 +1284,6 @@ static PyObject* THPModule_deterministicFillUninitializedMemory(
     PyObject* _unused,
     PyObject* noargs) {
   if (at::globalContext().deterministicFillUninitializedMemory())
-    Py_RETURN_TRUE;
-  else
-    Py_RETURN_FALSE;
-}
-
-static PyObject* THPModule_setUserEnabledNNPACK(
-    PyObject* _unused,
-    PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_CHECK(
-      PyBool_Check(arg),
-      "set_enabled_NNPACK expects a bool, "
-      "but got ",
-      THPUtils_typename(arg));
-  at::globalContext().setUserEnabledNNPACK(Py_IsTrue(arg));
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPModule_userEnabledNNPACK(
-    PyObject* _unused,
-    PyObject* noargs) {
-  if (at::globalContext().userEnabledNNPACK())
     Py_RETURN_TRUE;
   else
     Py_RETURN_FALSE;
@@ -1702,7 +1612,13 @@ static PyObject* THPModule_getAllDtypes(PyObject* _unused, PyObject* noargs) {
   THPObjectPtr result(PyList_New(0));
   TORCH_CHECK_PYTHON(result);
   for (auto scalar_type : all_scalar_types) {
-    if (c10::isQIntType(scalar_type) || c10::isSubByteIntType(scalar_type)) {
+    // Quantized enum values remain for serialization, but have no Python dtype.
+    if (scalar_type == at::ScalarType::QInt8 ||
+        scalar_type == at::ScalarType::QUInt8 ||
+        scalar_type == at::ScalarType::QInt32 ||
+        scalar_type == at::ScalarType::QUInt4x2 ||
+        scalar_type == at::ScalarType::QUInt2x4 ||
+        c10::isSubByteIntType(scalar_type)) {
       continue;
     }
     auto* dtype = reinterpret_cast<PyObject*>(torch::getTHPDtype(scalar_type));
@@ -1718,51 +1634,6 @@ static PyObject* THPModule_getDefaultDevice(PyObject* _unused, PyObject* arg) {
       dispatchKeyToDeviceType(torch::tensors::get_default_dispatch_key()),
       /*lower_case=*/true));
   END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPModule_setQEngine(PyObject* /* unused */, PyObject* arg) {
-  HANDLE_TH_ERRORS
-  TORCH_CHECK(
-      THPUtils_checkLong(arg),
-      "set_qengine expects an int, "
-      "but got ",
-      THPUtils_typename(arg));
-  auto qengine = THPUtils_unpackLong(arg);
-  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-  at::globalContext().setQEngine(static_cast<at::QEngine>(qengine));
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPModule_qEngine(PyObject* _unused, PyObject* noargs) {
-  return THPUtils_packInt64(
-      static_cast<int64_t>(at::globalContext().qEngine()));
-}
-
-static PyObject* THPModule_supportedQEngines(
-    PyObject* _unused,
-    PyObject* noargs) {
-  const auto& qengines = at::globalContext().supportedQEngines();
-  auto list =
-      THPObjectPtr(PyList_New(static_cast<Py_ssize_t>(qengines.size())));
-  if (!list)
-    return nullptr;
-  for (const auto i : c10::irange(qengines.size())) {
-    PyObject* i64 = THPUtils_packInt64(static_cast<int64_t>(qengines[i]));
-    if (!i64)
-      return nullptr;
-    PyList_SET_ITEM(list.get(), i, i64);
-  }
-  return list.release();
-}
-
-static PyObject* THPModule_isEnabledXNNPACK(
-    PyObject* _unused,
-    PyObject* noargs) {
-  if (at::globalContext().isXNNPACKAvailable())
-    Py_RETURN_TRUE;
-  else
-    Py_RETURN_FALSE;
 }
 
 static PyObject* THPModule_setCheckSparseTensorInvariants(
@@ -1850,10 +1721,10 @@ static PyObject* THPModule_getCurrentGraphTaskExecutionOrder(
   auto list = THPObjectPtr(PyList_New(static_cast<Py_ssize_t>(nodes.size())));
   if (!list)
     return nullptr;
-  for (const auto i : c10::irange(nodes.size())) {
+  for (auto&& [i, nodes_elem] : std::views::enumerate(nodes)) {
     // This node is guaranteed to be alive since the backward is still running
     PyObject* pyobj_node =
-        torch::autograd::functionToPyObject(nodes[i]->getptr());
+        torch::autograd::functionToPyObject(nodes_elem->getptr());
     PyList_SET_ITEM(list.get(), i, pyobj_node);
   }
   return list.release();
@@ -2063,7 +1934,7 @@ static PyObject* LogAPIUsageOnceFromPython(PyObject* self, PyObject* event) {
 
 static std::initializer_list<PyMethodDef> TorchMethods = {
     {"_log_api_usage_once", LogAPIUsageOnceFromPython, METH_O, nullptr},
-    {"_initExtension", THPModule_initExtension, METH_O, nullptr},
+    {"_initExtension", THPModule_initExtension, METH_NOARGS, nullptr},
     {"_autograd_init", THPAutograd_initExtension, METH_NOARGS, nullptr},
     {"_add_docstr", THPModule_addDocStr, METH_VARARGS, nullptr},
     {"_swap_tensor_impl", THPModule_swap_tensor_impl, METH_VARARGS, nullptr},
@@ -2086,7 +1957,6 @@ static std::initializer_list<PyMethodDef> TorchMethods = {
      nullptr},
     {"_show_config", THPModule_showConfig, METH_NOARGS, nullptr},
     {"_cxx_flags", THPModule_cxxFlags, METH_NOARGS, nullptr},
-    {"_cxx_compiler", THPModule_cxxCompiler, METH_NOARGS, nullptr},
     {"_parallel_info", THPModule_parallelInfo, METH_NOARGS, nullptr},
     {"_get_cpu_capability", THPModule_getCpuCapability, METH_NOARGS, nullptr},
     {"_set_backcompat_broadcast_warn",
@@ -2165,8 +2035,6 @@ static std::initializer_list<PyMethodDef> TorchMethods = {
     {"_set_sdp_use_cudnn", THPModule_setSDPUseCuDNN, METH_O, nullptr},
     {"_get_cudnn_enabled", THPModule_userEnabledCuDNN, METH_NOARGS, nullptr},
     {"_set_cudnn_enabled", THPModule_setUserEnabledCuDNN, METH_O, nullptr},
-    {"_get_mkldnn_enabled", THPModule_userEnabledMkldnn, METH_NOARGS, nullptr},
-    {"_set_mkldnn_enabled", THPModule_setUserEnabledMkldnn, METH_O, nullptr},
     {"_get_cudnn_allow_tf32", THPModule_allowTF32CuDNN, METH_NOARGS, nullptr},
     {"_set_cudnn_allow_tf32", THPModule_setAllowTF32CuDNN, METH_O, nullptr},
     {"_get_onednn_allow_tf32", THPModule_allowTF32OneDNN, METH_NOARGS, nullptr},
@@ -2219,8 +2087,6 @@ static std::initializer_list<PyMethodDef> TorchMethods = {
      THPModule_setDeterministicFillUninitializedMemory,
      METH_O,
      nullptr},
-    {"_get_nnpack_enabled", THPModule_userEnabledNNPACK, METH_NOARGS, nullptr},
-    {"_set_nnpack_enabled", THPModule_setUserEnabledNNPACK, METH_O, nullptr},
     {"_get_warnAlways", THPModule_warnAlways, METH_NOARGS, nullptr},
     {"_set_warnAlways", THPModule_setWarnAlways, METH_O, nullptr},
     {"_warn", THPModule_warn, METH_NOARGS, nullptr},
@@ -2339,10 +2205,6 @@ static std::initializer_list<PyMethodDef> TorchMethods = {
     {"get_default_dtype", THPModule_getDefaultDtype, METH_NOARGS, nullptr},
     {"_get_all_dtypes", THPModule_getAllDtypes, METH_NOARGS, nullptr},
     {"_get_default_device", THPModule_getDefaultDevice, METH_NOARGS, nullptr},
-    {"_get_qengine", THPModule_qEngine, METH_NOARGS, nullptr},
-    {"_set_qengine", THPModule_setQEngine, METH_O, nullptr},
-    {"_supported_qengines", THPModule_supportedQEngines, METH_NOARGS, nullptr},
-    {"_is_xnnpack_enabled", THPModule_isEnabledXNNPACK, METH_NOARGS, nullptr},
     {"_set_check_sparse_tensor_invariants",
      THPModule_setCheckSparseTensorInvariants,
      METH_O,
@@ -2504,11 +2366,7 @@ extern "C" void _signalHandler(int signum) {
   // If we hit another signal don't run this handler again.
   std::signal(signum, oldAction);
 
-#ifdef _WIN32
-  const char* signame = "<unknown>";
-#else
   const char* signame = strsignal(signum);
-#endif
 
   fprintf(
       stderr,
@@ -2565,14 +2423,6 @@ PyObject* initModule() {
 #if defined(USE_DISTRIBUTED) && defined(USE_C10D)
   THPUtils_addPyMethodDefs(
       methods, torch::distributed::c10d::python_functions());
-#ifndef _WIN32
-  THPUtils_addPyMethodDefs(
-      methods, torch::distributed::rpc::python_functions());
-  THPUtils_addPyMethodDefs(
-      methods, torch::distributed::autograd::python_functions());
-  THPUtils_addPyMethodDefs(
-      methods, torch::distributed::rpc::testing::python_functions());
-#endif
 #endif
 
   static struct PyModuleDef torchmodule = {
@@ -2612,13 +2462,9 @@ PyObject* initModule() {
   ASSERT_TRUE(THPVariable_initModule(module));
   ASSERT_TRUE(THPFunction_initModule(module));
   ASSERT_TRUE(THPEngine_initModule(module));
-  // NOTE: We need to be able to access OperatorExportTypes from ONNX for use in
-  // the export side of JIT, so this ONNX init needs to appear before the JIT
-  // init.
-  torch::onnx::initONNXBindings(module);
   torch::autograd::initEnumTag(module);
   torch::jit::initJITBindings(module);
-  torch::monitor::initMonitorBindings(module);
+  torch::jit::initPythonTypeBindings(module);
   torch::impl::dispatch::initDispatchBindings(module);
   torch::dynamo::initDynamoBindings(module);
   torch::functorch::impl::initFuncTorchBindings(module);
@@ -2632,14 +2478,9 @@ PyObject* initModule() {
   torch::autograd::initSpecialFunctions(module);
   torch::autograd::init_legacy_variable(module);
   torch::profiler::initPythonBindings(module);
-  torch::python::init_bindings(module);
-  torch::lazy::initLazyBindings(module);
   torch::_export::initExportBindings(module);
   torch::inductor::initAOTIRunnerBindings(module);
   torch::inductor::initAOTIPackageBindings(module);
-#ifdef USE_ITT
-  torch::profiler::initIttBindings(module);
-#endif
 #ifdef USE_CUDA
   torch::cuda::initModule(module);
 #endif
@@ -2647,7 +2488,7 @@ PyObject* initModule() {
   ASSERT_TRUE(StaticCudaLauncher_init(module));
   ASSERT_TRUE(FastCudaLauncher_init(module));
 #endif
-#if defined(USE_XPU) && !defined(_WIN32)
+#if defined(USE_XPU)
   ASSERT_TRUE(StaticXpuLauncher_init(module));
   ASSERT_TRUE(FastXpuLauncher_init(module));
 #endif
@@ -2658,7 +2499,6 @@ PyObject* initModule() {
 #ifdef USE_XPU
   torch::xpu::initModule(module);
 #endif
-  torch::mtia::initModule(module);
   torch::cpu::initModule(module);
   torch::accelerator::initModule(module);
   torch::instruction_counter::initModule(module);
@@ -3241,92 +3081,7 @@ Call this whenever a new thread is created in order to propagate values from
       set_module_attr("has_openmp", at::hasOpenMP() ? Py_True : Py_False));
   ASSERT_TRUE(set_module_attr("has_mkl", at::hasMKL() ? Py_True : Py_False));
   ASSERT_TRUE(
-      set_module_attr("_has_kleidiai", at::hasKleidiAI() ? Py_True : Py_False));
-  ASSERT_TRUE(
       set_module_attr("has_lapack", at::hasLAPACK() ? Py_True : Py_False));
-  ASSERT_TRUE(set_module_attr(
-      "_has_eigen_sparse", at::hasEigenSparse() ? Py_True : Py_False));
-
-  py_module.def("_valgrind_supported_platform", []() {
-#if defined(USE_VALGRIND)
-    return true;
-#else
-      return false;
-#endif
-  });
-
-  py_module.def("_valgrind_toggle", []() {
-#if defined(USE_VALGRIND)
-    CALLGRIND_TOGGLE_COLLECT;
-#else
-      TORCH_CHECK(false, "Valgrind is not supported.");
-#endif
-  });
-
-  py_module.def("_valgrind_toggle_and_dump_stats", []() {
-#if defined(USE_VALGRIND)
-    // NB: If we don't toggle collect around dump stats, callgrind_annotate
-    //     won't process the results correctly. Specifically,
-    //     `callgrind_annotate --inclusive=no` will be almost completely empty.
-    CALLGRIND_TOGGLE_COLLECT;
-    CALLGRIND_DUMP_STATS;
-#else
-      TORCH_CHECK(false, "Valgrind is not supported.");
-#endif
-  });
-
-  py_module.def(
-      "_is_contiguous_or_false",
-      [](c10::SymIntArrayRef sizes, c10::SymIntArrayRef strides) {
-        TORCH_CHECK(
-            sizes.size() == strides.size(),
-            "sizes and strides must have the same length");
-        return c10::_is_contiguous_or_false(sizes, strides);
-      });
-  py_module.def(
-      "_is_channels_last_contiguous_2d_or_false",
-      [](c10::SymIntArrayRef sizes, c10::SymIntArrayRef strides) {
-        TORCH_CHECK(
-            sizes.size() == strides.size(),
-            "sizes and strides must have the same length");
-        return c10::_is_channels_last_contiguous_2d_or_false(sizes, strides);
-      });
-  py_module.def(
-      "_is_channels_last_contiguous_3d_or_false",
-      [](c10::SymIntArrayRef sizes, c10::SymIntArrayRef strides) {
-        TORCH_CHECK(
-            sizes.size() == strides.size(),
-            "sizes and strides must have the same length");
-        return c10::_is_channels_last_contiguous_3d_or_false(sizes, strides);
-      });
-  py_module.def(
-      "_is_contiguous",
-      [](c10::SymIntArrayRef sizes,
-         c10::SymIntArrayRef strides,
-         const c10::SymInt& numel) {
-        TORCH_CHECK(
-            sizes.size() == strides.size(),
-            "sizes and strides must have the same length");
-        return c10::_compute_contiguous<c10::SymInt>(sizes, strides, numel);
-      });
-  py_module.def(
-      "_is_channels_last_contiguous_2d",
-      [](c10::SymIntArrayRef sizes, c10::SymIntArrayRef strides) {
-        TORCH_CHECK(
-            sizes.size() == strides.size(),
-            "sizes and strides must have the same length");
-        return c10::_compute_channels_last_contiguous_2d<c10::SymInt>(
-            sizes, strides);
-      });
-  py_module.def(
-      "_is_channels_last_contiguous_3d",
-      [](c10::SymIntArrayRef sizes, c10::SymIntArrayRef strides) {
-        TORCH_CHECK(
-            sizes.size() == strides.size(),
-            "sizes and strides must have the same length");
-        return c10::_compute_channels_last_contiguous_3d<c10::SymInt>(
-            sizes, strides);
-      });
 
   py::class_<WeakTensorRef>(py_module, "_WeakTensorRef")
       .def(py::init([](const py::object& tensor) {
@@ -3343,9 +3098,6 @@ Call this whenever a new thread is created in order to propagate values from
       .value("Miopen", at::native::ConvBackend::Miopen)
       .value("MiopenDepthwise", at::native::ConvBackend::MiopenDepthwise)
       .value("MiopenTranspose", at::native::ConvBackend::MiopenTranspose)
-      .value("Mkldnn", at::native::ConvBackend::Mkldnn)
-      .value("MkldnnEmpty", at::native::ConvBackend::MkldnnEmpty)
-      .value("NnpackSpatial", at::native::ConvBackend::NnpackSpatial)
       .value("Overrideable", at::native::ConvBackend::Overrideable)
       .value("Slow2d", at::native::ConvBackend::Slow2d)
       .value("Slow3d", at::native::ConvBackend::Slow3d)
@@ -3355,7 +3107,6 @@ Call this whenever a new thread is created in order to propagate values from
       .value("SlowTranspose3d", at::native::ConvBackend::SlowTranspose3d)
       .value(
           "Winograd3x3Depthwise", at::native::ConvBackend::Winograd3x3Depthwise)
-      .value("Xnnpack2d", at::native::ConvBackend::Xnnpack2d)
       .value("Mps", at::native::ConvBackend::Mps)
       .value("MpsTranspose,", at::native::ConvBackend::MpsTranspose);
 
@@ -3540,8 +3291,7 @@ Call this whenever a new thread is created in order to propagate values from
 
   py::enum_<at::LinalgBackend>(py_module, "_LinalgBackend")
       .value("Default", at::LinalgBackend::Default)
-      .value("Cusolver", at::LinalgBackend::Cusolver)
-      .value("Magma", at::LinalgBackend::Magma);
+      .value("Cusolver", at::LinalgBackend::Cusolver);
 
   py_module.def("_set_linalg_preferred_backend", [](at::LinalgBackend b) {
     at::globalContext().setLinalgPreferredBackend(b);
@@ -3802,15 +3552,8 @@ Call this whenever a new thread is created in order to propagate values from
 #endif
 
   ASSERT_TRUE(set_module_attr("_has_cuda", has_cuda));
-  ASSERT_TRUE(
-      set_module_attr("_has_magma", at::hasMAGMA() ? Py_True : Py_False));
   ASSERT_TRUE(set_module_attr("_has_mps", has_mps));
   ASSERT_TRUE(set_module_attr("_has_xpu", has_xpu));
-  ASSERT_TRUE(
-      set_module_attr("_has_mkldnn", at::hasMKLDNN() ? Py_True : Py_False));
-  ASSERT_TRUE(set_module_attr(
-      "_has_mkldnn_acl", AT_MKLDNN_ACL_ENABLED() ? Py_True : Py_False));
-
   ASSERT_TRUE(set_module_attr("_GLIBCXX_USE_CXX11_ABI", Py_True));
 
   py_module.def(
@@ -3823,6 +3566,58 @@ Call this whenever a new thread is created in order to propagate values from
       static_cast<void (*)(
           const at::Tensor&, std::unordered_map<std::string, bool>)>(
           torch::jit::setTensorMetadata));
+  py_module.def(
+      "_is_contiguous_or_false",
+      [](c10::SymIntArrayRef sizes, c10::SymIntArrayRef strides) {
+        TORCH_CHECK(
+            sizes.size() == strides.size(),
+            "sizes and strides must have the same length");
+        return c10::_is_contiguous_or_false(sizes, strides);
+      });
+  py_module.def(
+      "_is_channels_last_contiguous_2d_or_false",
+      [](c10::SymIntArrayRef sizes, c10::SymIntArrayRef strides) {
+        TORCH_CHECK(
+            sizes.size() == strides.size(),
+            "sizes and strides must have the same length");
+        return c10::_is_channels_last_contiguous_2d_or_false(sizes, strides);
+      });
+  py_module.def(
+      "_is_channels_last_contiguous_3d_or_false",
+      [](c10::SymIntArrayRef sizes, c10::SymIntArrayRef strides) {
+        TORCH_CHECK(
+            sizes.size() == strides.size(),
+            "sizes and strides must have the same length");
+        return c10::_is_channels_last_contiguous_3d_or_false(sizes, strides);
+      });
+  py_module.def(
+      "_is_contiguous",
+      [](c10::SymIntArrayRef sizes,
+         c10::SymIntArrayRef strides,
+         const c10::SymInt& numel) {
+        TORCH_CHECK(
+            sizes.size() == strides.size(),
+            "sizes and strides must have the same length");
+        return c10::_compute_contiguous<c10::SymInt>(sizes, strides, numel);
+      });
+  py_module.def(
+      "_is_channels_last_contiguous_2d",
+      [](c10::SymIntArrayRef sizes, c10::SymIntArrayRef strides) {
+        TORCH_CHECK(
+            sizes.size() == strides.size(),
+            "sizes and strides must have the same length");
+        return c10::_compute_channels_last_contiguous_2d<c10::SymInt>(
+            sizes, strides);
+      });
+  py_module.def(
+      "_is_channels_last_contiguous_3d",
+      [](c10::SymIntArrayRef sizes, c10::SymIntArrayRef strides) {
+        TORCH_CHECK(
+            sizes.size() == strides.size(),
+            "sizes and strides must have the same length");
+        return c10::_compute_channels_last_contiguous_3d<c10::SymInt>(
+            sizes, strides);
+      });
   py_module.def(
       "_copy_backend_meta",
       &torch::jit::copyBackendMeta,

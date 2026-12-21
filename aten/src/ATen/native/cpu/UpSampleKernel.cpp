@@ -11,13 +11,9 @@
 #include <ATen/native/cpu/UpSampleKernelAVXAntialias.h>
 #include <ATen/native/cpu/UpSampleKernelNEONAntialias.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_native.h>
 #include <ATen/ops/ones.h>
-#endif
 
 namespace at::native {
 namespace {
@@ -1726,7 +1722,6 @@ void upsample_non_separable_Nd_kernel_impl(
     // name for internal BC.
     AT_DISPATCH_FLOATING_TYPES_AND2(
         kBFloat16, kHalf, iter.dtype(), "upsample_generic_Nd", [&] {
-        // MSVC can not catch constexpr int interp_size here
         constexpr int mode = F::interp_size;
         upsample_non_separable<scalar_t, out_ndims, mode>(iter);
     });
@@ -2060,7 +2055,7 @@ void upsample_bilinear2d_kernel_impl(
     std::optional<double> scales_w) {
 
   if (input.dtype() == at::kByte) {
-    #ifdef CPU_CAPABILITY_AVX2
+    #ifdef __AVX2__
       if (input.size(1) <= 4) {
         return upsample_avx_bilinear_bicubic_uint8<scale_t, HelperInterpLinear>(input,
           output, align_corners, {scales_h, scales_w},
@@ -2074,7 +2069,7 @@ void upsample_bilinear2d_kernel_impl(
           input, output, align_corners, {scales_h, scales_w},
           /*antialias=*/false);
       }
-    #endif  // CPU_CAPABILITY_AVX2
+    #endif  // __AVX2__
     return upsample_separable_Nd_kernel_impl<2, scale_t, HelperInterpLinear>(
       output, input, align_corners, {scales_h, scales_w},
       /*antialias=*/false);
@@ -2090,7 +2085,7 @@ void upsample_bilinear2d_aa_kernel_impl(
     std::optional<double> scales_h,
     std::optional<double> scales_w) {
   if (input.dtype() == at::kByte) {
-    #ifdef CPU_CAPABILITY_AVX2
+    #ifdef __AVX2__
       if (input.size(1) <= 4) {
         return upsample_avx_bilinear_bicubic_uint8<scale_t, HelperInterpLinear>(
           input, output, align_corners, {scales_h, scales_w},
@@ -2104,7 +2099,7 @@ void upsample_bilinear2d_aa_kernel_impl(
           input, output, align_corners, {scales_h, scales_w},
           /*antialias=*/true);
       }
-    #endif  // CPU_CAPABILITY_AVX2
+    #endif  // __AVX2__
   }
   return upsample_separable_Nd_kernel_impl<2, scale_t, HelperInterpLinear>(
     output, input, align_corners, {scales_h, scales_w},
@@ -2136,7 +2131,7 @@ void upsample_bicubic2d_kernel_impl(
     std::optional<double> scales_w) {
 
   if (input.dtype() == at::kByte) {
-    #ifdef CPU_CAPABILITY_AVX2
+    #ifdef __AVX2__
       if (input.size(1) <= 4) {
         return upsample_avx_bilinear_bicubic_uint8<scale_t, HelperInterpCubic>(input,
           output, align_corners, {scales_h, scales_w},
@@ -2150,7 +2145,7 @@ void upsample_bicubic2d_kernel_impl(
           input, output, align_corners, {scales_h, scales_w},
           /*antialias=*/false);
       }
-    #endif  // CPU_CAPABILITY_AVX2
+    #endif  // __AVX2__
     return upsample_separable_Nd_kernel_impl<2, scale_t, HelperInterpCubic>(
       output, input, align_corners, {scales_h, scales_w},
       /*antialias=*/false);
@@ -2167,7 +2162,7 @@ void upsample_bicubic2d_aa_kernel_impl(
     std::optional<double> scales_w) {
 
   if (input.dtype() == at::kByte) {
-    #ifdef CPU_CAPABILITY_AVX2
+    #ifdef __AVX2__
       if (input.size(1) <= 4) {
         return upsample_avx_bilinear_bicubic_uint8<scale_t, HelperInterpCubic>(
           input, output, align_corners, {scales_h, scales_w},
@@ -2181,7 +2176,7 @@ void upsample_bicubic2d_aa_kernel_impl(
           input, output, align_corners, {scales_h, scales_w},
           /*antialias=*/true);
       }
-    #endif  // CPU_CAPABILITY_AVX2
+    #endif  // __AVX2__
   }
   return upsample_separable_Nd_kernel_impl<2, scale_t, HelperInterpCubic>(
     output, input, align_corners, {scales_h, scales_w},
@@ -2196,7 +2191,7 @@ void upsample_lanczos2d_aa_kernel_impl(
     std::optional<double> scales_w) {
 
   if (input.dtype() == at::kByte) {
-    #ifdef CPU_CAPABILITY_AVX2
+    #ifdef __AVX2__
       if (input.size(1) <= 4) {
         return upsample_avx_bilinear_bicubic_uint8<scale_t, HelperInterpLanczos>(
           input, output, align_corners, {scales_h, scales_w},
@@ -2210,7 +2205,7 @@ void upsample_lanczos2d_aa_kernel_impl(
           input, output, align_corners, {scales_h, scales_w},
           /*antialias=*/true);
       }
-    #endif  // CPU_CAPABILITY_AVX2
+    #endif  // __AVX2__
   }
   return upsample_separable_Nd_kernel_impl<2, scale_t, HelperInterpLanczos>(
     output, input, align_corners, {scales_h, scales_w},

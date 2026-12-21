@@ -266,7 +266,7 @@ class P2PIpcTest(MultiProcContinuousTest):
         # Enable IPC handles for expandable segments (disabled by default in
         # fbcode). Use a scoped env so state does not leak across tests.
         with _scoped_env("TORCH_CUDA_EXPANDABLE_SEGMENTS_IPC", "1"):
-            torch.cuda.memory._set_allocator_settings("expandable_segments:True")
+            torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
             torch.cuda.empty_cache()
             # 32 MiB: larger than the 2 MiB default segment size, forcing an
             # expandable segment, and large enough for the consumer's
@@ -327,7 +327,7 @@ class P2PIpcTest(MultiProcContinuousTest):
 
     @classmethod
     def tearDownClass(cls):
-        torch.cuda.memory._set_allocator_settings("expandable_segments:False")
+        torch._C._accelerator_setAllocatorSettings("expandable_segments:False")
         super().tearDownClass()
 
 

@@ -9,8 +9,7 @@ from os import getenv
 from pathlib import Path
 from tempfile import gettempdir
 from threading import Lock
-from typing import Any, assert_never, Generic, Self, TYPE_CHECKING, TypeVar
-from typing_extensions import override
+from typing import Any, assert_never, Generic, override, Self, TYPE_CHECKING, TypeVar
 
 from torch.utils._filelock import FileLock
 

@@ -5,14 +5,9 @@
 #include <ATen/native/mps/operations/NormBackwardHeuristics.h>
 #include <c10/util/safe_conv.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_weight_norm_interface_backward_native.h>
 #include <ATen/ops/_weight_norm_interface_native.h>
 #include <ATen/ops/norm_except_dim.h>
-#endif
 
 namespace at::native {
 

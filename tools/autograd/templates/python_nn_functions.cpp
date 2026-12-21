@@ -5,7 +5,6 @@
 #include "torch/csrc/DynamicTypes.h"
 #include "torch/csrc/Exceptions.h"
 #include "torch/csrc/autograd/python_nn_functions.h"
-#include "torch/csrc/autograd/generated/python_return_types.h"
 #include "torch/csrc/autograd/python_variable.h"
 #include "torch/csrc/autograd/utils/wrap_outputs.h"
 #include "torch/csrc/autograd/utils/python_arg_parsing.h"
@@ -14,11 +13,7 @@
 #include "torch/csrc/utils/structseq.h"
 #include "torch/csrc/utils/tensor_memoryformats.h"
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 $ops_headers
-#endif
 
 using at::Tensor;
 using at::Scalar;
@@ -84,7 +79,7 @@ static PyMethodDef nn_functions[] = {
   {"_parse_to", castPyCFunctionWithKeywords(THPVariable__parse_to),
     METH_VARARGS | METH_KEYWORDS, nullptr},
   ${py_method_defs}
-  {nullptr}
+  {}
 };
 
 void initNNFunctions(PyObject* module) {
@@ -93,7 +88,11 @@ void initNNFunctions(PyObject* module) {
      "torch._C._nn",
      nullptr,
      -1,
-     nn_functions
+     nn_functions,
+     nullptr, /* m_slots */
+     nullptr, /* m_traverse */
+     nullptr, /* m_clear */
+     nullptr  /* m_free */
   };
   PyObject* nn = PyModule_Create(&def);
   THPNNVariableFunctionsModule = nn;

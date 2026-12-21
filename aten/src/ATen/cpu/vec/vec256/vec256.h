@@ -6,33 +6,15 @@
 #include <ATen/cpu/vec/intrinsics.h>
 
 #include <ATen/cpu/vec/vec_base.h>
-#if !(                                                 \
-    defined(__VSX__) || defined(CPU_CAPABILITY_VSX) || \
-    defined(CPU_CAPABILITY_ZVECTOR))
-#if defined(CPU_CAPABILITY_SVE256)
-#include <ATen/cpu/vec/sve/vec_common_sve.h>
-#else
 // clang-format off
 #include <ATen/cpu/vec/vec256/vec256_float.h>
 #include <ATen/cpu/vec/vec256/vec256_double.h>
 #include <ATen/cpu/vec/vec256/vec256_int.h>
-#include <ATen/cpu/vec/vec256/vec256_qint.h>
-#endif
-#if !defined(CPU_CAPABILITY_SVE256) || !defined(__ARM_FEATURE_BF16)
 #include <ATen/cpu/vec/vec256/vec256_bfloat16.h>
-#endif
 #include <ATen/cpu/vec/vec256/vec256_half.h>
 #include <ATen/cpu/vec/vec256/vec256_complex_float.h>
 #include <ATen/cpu/vec/vec256/vec256_complex_double.h>
 // clang-format on
-#elif defined(__VSX__) || defined(CPU_CAPABILITY_VSX)
-#include <ATen/cpu/vec/vec256/vsx/vec256_common_vsx.h>
-#else
-// clang-format off
-#include <ATen/cpu/vec/vec256/vec256_bfloat16.h>
-#include <ATen/cpu/vec/vec256/vec256_half.h>
-// clang-format on
-#endif
 
 #include <ATen/cpu/vec/vec256/vec256_convert.h>
 #include <ATen/cpu/vec/vec256/vec256_mask.h>
@@ -54,7 +36,7 @@ namespace at::vec {
 // accessed as `at::vec`.
 inline namespace CPU_CAPABILITY {
 
-#if defined(CPU_CAPABILITY_AVX2)
+#if defined(__AVX2__)
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ CAST (AVX2) ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -80,30 +62,25 @@ inline Vectorized<double> cast<double, int64_t>(
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ GATHER ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-#ifndef _MSC_VER
-// MSVC is not working well on complex function overload.
 template <int64_t scale = 1>
-std::enable_if_t<
-    scale == 1 || scale == 2 || scale == 4 || scale == 8,
-    Vectorized<
-        double>> inline gather(const double* base_addr, const Vectorized<int64_t>& vindex) {
+  requires gather_scale<scale>
+inline Vectorized<double> gather(
+    const double* base_addr,
+    const Vectorized<int64_t>& vindex) {
   return _mm256_i64gather_pd(base_addr, vindex, scale);
 }
 
 template <int64_t scale = 1>
-std::enable_if_t<
-    scale == 1 || scale == 2 || scale == 4 || scale == 8,
-    Vectorized<
-        float>> inline gather(const float* base_addr, const Vectorized<int32_t>& vindex) {
+  requires gather_scale<scale>
+inline Vectorized<float> gather(
+    const float* base_addr,
+    const Vectorized<int32_t>& vindex) {
   return _mm256_i32gather_ps(base_addr, vindex, scale);
 }
-#endif
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ MASK GATHER ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-#ifndef _MSC_VER
-// MSVC is not working well on complex function overload.
 template <int64_t scale = 1>
-std::
-    enable_if_t<scale == 1 || scale == 2 || scale == 4 || scale == 8, Vectorized<double>> inline mask_gather(
+  requires gather_scale<scale>
+inline Vectorized<double> mask_gather(
         const Vectorized<double>& src,
         const double* base_addr,
         const Vectorized<int64_t>& vindex,
@@ -112,15 +89,14 @@ std::
 }
 
 template <int64_t scale = 1>
-std::
-    enable_if_t<scale == 1 || scale == 2 || scale == 4 || scale == 8, Vectorized<float>> inline mask_gather(
+  requires gather_scale<scale>
+inline Vectorized<float> mask_gather(
         const Vectorized<float>& src,
         const float* base_addr,
         const Vectorized<int32_t>& vindex,
         const Vectorized<float>& mask) {
   return _mm256_mask_i32gather_ps(src, base_addr, vindex, mask, scale);
 }
-#endif
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ CONVERT ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 template <>
@@ -407,7 +383,7 @@ inline Vectorized<bool> operator&&(
   return ret;
 }
 
-#endif // (defined(CPU_CAPABILITY_AVX2)
+#endif // (defined(__AVX2__)
 
 } // namespace CPU_CAPABILITY
 } // namespace at::vec

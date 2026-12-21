@@ -5,7 +5,6 @@ import logging
 import os
 import warnings
 from typing import Any, cast, TYPE_CHECKING
-from typing_extensions import deprecated
 
 import torch
 import torch.distributed as dist
@@ -23,36 +22,9 @@ from .utils import _api_bc_check, _DistWrapper, _profile
 if TYPE_CHECKING:
     from torch.distributed.checkpoint.metadata import Metadata
 
-__all__ = ["load_state_dict", "load"]
+__all__ = ["load"]
 
 logger = logging.getLogger()
-
-
-@deprecated(
-    "`load_state_dict` is deprecated and will be removed in future versions. "
-    "Please use `load` instead.",
-    category=FutureWarning,
-)
-def load_state_dict(
-    state_dict: dict[str, Any],
-    storage_reader: StorageReader,
-    process_group: dist.ProcessGroup | None = None,
-    coordinator_rank: int = 0,
-    no_dist: bool = False,
-    planner: LoadPlanner | None = None,
-) -> None:
-    """This method is deprecated. Please switch to 'load'."""
-    storage_reader.reset()
-    with _profile():
-        # TODO: test returning `load` here instead.
-        return _load_state_dict(
-            state_dict,
-            storage_reader,
-            process_group,
-            coordinator_rank,
-            no_dist,
-            planner,
-        )
 
 
 @_dcp_method_logger(log_exceptions=True)
@@ -75,8 +47,8 @@ def load(
     costs).
 
     Each rank will try to read the least amount of data necessary
-    to fulfill the requested `state_dict`. When loading :class:`ShardedTensor`
-    or :class:`DTensor` instances, each rank only reads data for their local shards.
+    to fulfill the requested `state_dict`. When loading :class:`DTensor`
+    instances, each rank only reads data for their local shards.
 
     For each ``Stateful`` object (having both a ``state_dict`` and a ``load_state_dict``),
     load will first call ``state_dict`` before attempting deserialization, followed by
@@ -98,8 +70,7 @@ def load(
     .. note:
         If no process group is initialized, this function will assume the intent
         is to load a checkpoint into the local process. This can be useful in the
-        case of local inference, and when using regular Tensors (as opposed to DTensor
-         or ShardedTensor)
+        case of local inference, and when using regular Tensors (as opposed to DTensor)
 
     .. note:
         Rank 0 is assumed to be the coordinator rank.
@@ -136,7 +107,7 @@ def load(
         ...     "/checkpoint/1"
         ... )
 
-        >>> torch.distributed.checkpoint.load_state_dict(
+        >>> torch.distributed.checkpoint.load(
         >>>     state_dict=model_state_dict,
         >>>     storage_reader=fs_storage_reader,
         >>> )
@@ -344,8 +315,7 @@ def _load_state_dict_from_keys(
     .. note:
         If no process group is initialized, this function will assume the intent
         is to load a checkpoint into the local process. This can be useful in the
-        case of local inference, and when using regular Tensors (as opposed to DTensor
-         or ShardedTensor)
+        case of local inference, and when using regular Tensors (as opposed to DTensor)
 
     .. note:
         Rank 0 is assumed to be the coordinator rank.

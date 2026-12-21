@@ -1,27 +1,20 @@
-#include <torch/csrc/python_headers.h>
 #include <torch/csrc/utils/tensor_new.h>
 
 #include <pybind11/pybind11.h>
 #include <torch/csrc/DynamicTypes.h>
 #include <torch/csrc/Exceptions.h>
 #include <torch/csrc/Size.h>
-#include <torch/csrc/autograd/generated/variable_factories.h>
-#include <torch/csrc/autograd/variable.h>
 #include <torch/csrc/utils/device_lazy_init.h>
 #include <torch/csrc/utils/numpy_stub.h>
-#include <torch/csrc/utils/pybind.h>
 #include <torch/csrc/utils/python_arg_parser.h>
 #include <torch/csrc/utils/python_numbers.h>
 #include <torch/csrc/utils/python_scalars.h>
 #include <torch/csrc/utils/python_strings.h>
 #include <torch/csrc/utils/tensor_numpy.h>
 
-#include <ATen/ATen.h>
 #include <ATen/DLConvertor.h>
 #include <ATen/InitialTensorOptions.h>
 #include <ATen/NativeFunctions.h>
-#include <ATen/SparseCsrTensorUtils.h>
-#include <ATen/TracerMode.h>
 #include <ATen/dlpack.h>
 #include <c10/core/Backend.h>
 #include <c10/core/DispatchKeySet.h>
@@ -399,7 +392,6 @@ Tensor internal_new_from_data(
       // Tracing should probably also use the "lift" operator to add the tensor
       // to a trace, but it's technically BC-breaking to do that, since we
       // currently trace .to() calls.
-      at::tracer::impl::NoTracerDispatchMode tracer_guard;
 
       if (isStorage(data)) {
         auto [storage, storage_scalar_type, is_typed_storage] =
@@ -468,7 +460,6 @@ Tensor internal_new_from_data(
 
   // torch.jit.trace will continue to trace out `.to()` instead of `.lift()`,
   // since changing it is BC-breaking.
-  at::tracer::impl::NoTracerDispatchMode tracer_guard;
   {
     // lift has no autograd implementation, so we need to make sure we don't try
     // to dispatch to it.
@@ -548,11 +539,7 @@ void check_base_legacy_new(
         c10::DispatchKey::CPU,
         c10::DispatchKey::CUDA,
         c10::DispatchKey::HIP,
-        c10::DispatchKey::XLA,
-        c10::DispatchKey::Lazy,
-        c10::DispatchKey::IPU,
         c10::DispatchKey::XPU,
-        c10::DispatchKey::HPU,
         c10::DispatchKey::MPS,
         c10::DispatchKey::Meta,
         c10::DispatchKey::PrivateUse1,
@@ -564,7 +551,6 @@ void check_base_legacy_new(
         " but got: ",
         dispatch_key);
   } else if (expected_layout == c10::kSparse) {
-    // NOTE: no sparse XLA or Lazy
     constexpr c10::DispatchKeySet expected_key_set({
         c10::DispatchKey::SparseCPU,
         c10::DispatchKey::SparseCUDA,

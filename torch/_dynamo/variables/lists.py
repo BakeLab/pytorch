@@ -17,8 +17,7 @@ variable tracking system.
 import collections
 import operator
 import sys
-from typing import Any, Optional, TYPE_CHECKING
-from typing_extensions import TypeIs
+from typing import Any, Optional, TYPE_CHECKING, TypeIs
 
 import torch
 import torch.fx
@@ -111,24 +110,6 @@ def pylist_check(obj: VariableTracker) -> bool:
 
 def pylist_checkexact(obj: VariableTracker) -> bool:
     return obj.python_type() is list
-
-
-def _cpython_has_simple_slice_bug() -> bool:
-    # CPython gh-120384 fixed an array-out-of-bounds crash by moving the
-    # PySequence_Fast check ahead of the step==1 branch in
-    # list_ass_subscript, which as a side effect unified the non-iterable
-    # error message for simple and extended slices. Before this landed,
-    # simple slices (step is None or 1) raised "can only assign an
-    # iterable" instead of "must assign iterable to extended slice".
-    # Verified empirically against real CPython builds: the fix shipped in
-    # 3.11.15 and 3.12.5 (3.12.0 is the first 3.12 release, so 3.12.0-3.12.4
-    # predate it); 3.13+ never had the bug.
-    v = sys.version_info
-    if v[:2] == (3, 11):
-        return v < (3, 11, 15)
-    if v[:2] == (3, 12):
-        return v < (3, 12, 5)
-    return False
 
 
 class BaseListVariable(VariableTracker):
@@ -1174,9 +1155,7 @@ class ListVariable(BaseListVariable):  # noqa: RVT001
     _cpython_type = list
     # CPython 3.14 stopped including the repr of the searched value (gh-121288)
     _index_not_found_msg = (
-        "list.index(x): x not in list"
-        if sys.version_info >= (3, 14)
-        else "{!r} is not in list"
+        'list.index(x): x not in list'
     )
 
     def tp_richcompare_impl(
@@ -1364,9 +1343,6 @@ class ListVariable(BaseListVariable):  # noqa: RVT001
                 # slice forms.
                 if not vt_is_iterable(value):
                     msg = "must assign iterable to extended slice"
-                    step = key_as_const.step
-                    if step in (None, 1) and _cpython_has_simple_slice_bug():
-                        msg = "can only assign an iterable"
                     raise_type_error(tx, msg)
 
                 value_unpack = unpack_iterable(tx, value)
@@ -1454,15 +1430,9 @@ class DequeVariable(BaseListVariable):  # noqa: RVT001
     # tp_hash = PyObject_HashNotImplemented (unhashable)
     _cpython_type = collections.deque
     _index_not_found_msg = (
-        "deque.index(x): x not in deque"
-        if sys.version_info >= (3, 14)
-        else "{!r} is not in deque"
+        'deque.index(x): x not in deque'
     )
-    _remove_not_found_msg = (
-        "deque.remove(x): x not in deque"
-        if sys.version_info >= (3, 14)
-        else "{!r} is not in deque"
-    )
+    _remove_not_found_msg = "deque.remove(x): x not in deque"
 
     _nonvar_fields = {
         "state",
@@ -2101,11 +2071,7 @@ class TupleVariable(BaseListVariable):  # noqa: RVT001
 class ByteArrayVariable(VariableTracker):
     # PyByteArray_Type: https://github.com/python/cpython/blob/v3.13.0/Objects/bytearrayobject.c
     _cpython_type = bytearray
-    _index_not_found_msg = (
-        "bytearray.index(x): x not in bytearray"
-        if sys.version_info >= (3, 14)
-        else "{!r} is not in bytearray"
-    )
+    _index_not_found_msg = "bytearray.index(x): x not in bytearray"
 
     _nonvar_fields = {
         "data",
@@ -3393,11 +3359,9 @@ class SliceVariable(VariableTracker):  # noqa: RVT001
 
     def is_hashable(self) -> bool:
         # Slices became hashable in Python 3.12 (CPython slicehash).
-        return sys.version_info >= (3, 12)
+        return True
 
     def tp_hash_impl(self, tx: "InstructionTranslatorBase") -> tuple[int, bool]:
-        if sys.version_info < (3, 12):
-            raise_type_error(tx, "unhashable type: 'slice'")
         # CPython slicehash: https://github.com/python/cpython/blob/e76aa128fe/Objects/sliceobject.c#L667
         s = self.as_python_constant()
         try:

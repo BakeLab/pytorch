@@ -53,7 +53,6 @@ from torch.testing._internal.common_device_type import (
 from torch.testing._internal.common_utils import (
     HardwareClassification,
     instantiate_parametrized_tests,
-    IS_WINDOWS,
     parametrize,
     skipIfRocm,
     skipIfXpu,
@@ -2214,7 +2213,4 @@ instantiate_device_type_tests(
 
 if __name__ == "__main__":
     from torch._inductor.test_case import run_tests
-
-    # TODO: Enable test on XPU windows once supported.
-    if not (HAS_XPU_AND_TRITON and IS_WINDOWS):
-        run_tests()
+    run_tests()

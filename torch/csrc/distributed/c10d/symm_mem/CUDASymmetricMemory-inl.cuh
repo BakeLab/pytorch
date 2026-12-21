@@ -2,7 +2,7 @@
 
 #include <atomic>
 
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900) && CUDART_VERSION >= 12010
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)
 #define NVCC_SUPPORTS_MULTICAST 1
 #endif
 
@@ -12,9 +12,7 @@
 #endif
 #if !defined(USE_ROCM)
 #include <cuda_bf16.h>
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 600)
 #include <cuda/atomic>
-#endif
 #endif
 #include <ATen/native/cuda/MemoryAccess.cuh>
 
@@ -32,7 +30,7 @@ using at::native::memory::get_alignment;
 template <std::memory_order Sem>
 __device__ __forceinline__ uint32_t
 cas(uint32_t* addr, uint32_t compare, uint32_t val) {
-#if !defined(USE_ROCM) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 600)
+#if !defined(USE_ROCM) && defined(__CUDA_ARCH__)
   ::cuda::atomic_ref<uint32_t, ::cuda::thread_scope_system> ref(*addr);
   ref.compare_exchange_strong(compare, val, ::cuda::std::memory_order(Sem));
   return compare;
@@ -451,10 +449,7 @@ __device__ __inline__ void multimem_st(T* mc_ptr, Vec<Alignment>& vec) {
 template <typename T>
 __device__ __inline__ T add_bf16x2(T a, T b) {
   static_assert(sizeof(T) == 4);
-#if (defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 800))
-  CUDA_KERNEL_ASSERT(false);
-  return T{};
-#elif defined(USE_ROCM)
+#if defined(USE_ROCM)
   union bf2f {
     float f;
     __hip_bfloat16 bf[2];

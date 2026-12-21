@@ -13,7 +13,7 @@
 
 #include <limits>
 
-#if defined(CPU_CAPABILITY_AVX2)
+#if defined(__AVX2__)
 #define SLEEF_STATIC_LIBS
 #include <sleef.h>
 #endif
@@ -22,14 +22,10 @@ namespace at::vec {
 // See Note [CPU_CAPABILITY namespace]
 inline namespace CPU_CAPABILITY {
 
-#if defined(CPU_CAPABILITY_AVX2)
+#if defined(__AVX2__)
 
 #ifndef SLEEF_CONST
-#if (defined(__GNUC__) || defined(__CLANG__)) && !defined(__INTEL_COMPILER)
 #define SLEEF_CONST const
-#else
-#define SLEEF_CONST
-#endif
 #define SLEEF_CONST_OLD SLEEF_CONST
 #else
 #define SLEEF_CONST_OLD
@@ -409,7 +405,6 @@ class Vectorized16 {
   // 'const' type qualifier on return type has no effect, but sleef defines this
   // this way For example `Sleef_exp2f8_u10` signature is `const __m256
   // (__m256)`
-  C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wignored-qualifiers")
   Vectorized<T> map(SLEEF_CONST __m256 (*SLEEF_CONST_OLD vop)(__m256)) const {
     __m256 lo, hi;
     cvt_to_fp32<T>(values, lo, hi);
@@ -417,7 +412,6 @@ class Vectorized16 {
     const auto o2 = vop(hi);
     return cvt_from_fp32<T>(o1, o2);
   }
-  C10_DIAGNOSTIC_POP()
   Vectorized<T> isnan() const {
     __m256 lo, hi;
     cvt_to_fp32<T>(values, lo, hi);
@@ -784,6 +778,23 @@ static inline Vectorized<T> binary_op_as_fp32(
   return cvt_from_fp32<T>(o1, o2);
 }
 
+template <typename T, typename Op>
+static inline Vectorized<T> ternary_op_as_fp32(
+    const Vectorized<T>& a,
+    const Vectorized<T>& b,
+    const Vectorized<T>& c,
+    Op op) {
+  __m256 a_lo, a_hi;
+  __m256 b_lo, b_hi;
+  __m256 c_lo, c_hi;
+  cvt_to_fp32<T>(__m256i(a), a_lo, a_hi);
+  cvt_to_fp32<T>(__m256i(b), b_lo, b_hi);
+  cvt_to_fp32<T>(__m256i(c), c_lo, c_hi);
+  auto o1 = op(a_lo, b_lo, c_lo);
+  auto o2 = op(a_hi, b_hi, c_hi);
+  return cvt_from_fp32<T>(o1, o2);
+}
+
 #define CONVERT_VECTORIZED_INIT(type, name)                     \
   inline std::tuple<Vectorized<float>, Vectorized<float>>       \
       convert_##name##_float(const Vectorized<type>& a) {       \
@@ -814,7 +825,7 @@ static inline Vectorized<T> binary_op_as_fp32(
     out2 = out2_values;                                                     \
   }
 
-#else // CPU_CAPABILITY_AVX2
+#else // __AVX2__
 
 #define CONVERT_NON_VECTORIZED_INIT(type, name)                     \
   inline std::tuple<Vectorized<float>, Vectorized<float>>           \
@@ -856,6 +867,6 @@ static inline Vectorized<T> binary_op_as_fp32(
     load_fp32_from_##name(data, out2);                                      \
   }
 
-#endif // CPU_CAPABILITY_AVX2
+#endif // __AVX2__
 } // namespace CPU_CAPABILITY
 } // namespace at::vec

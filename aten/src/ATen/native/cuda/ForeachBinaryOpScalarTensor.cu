@@ -5,20 +5,16 @@
 #include <ATen/native/cuda/ForeachFunctors.cuh>
 #include <ATen/native/cuda/ForeachMinMaxFunctors.cuh>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_foreach_add_native.h>
 #include <ATen/ops/_foreach_div_native.h>
 #include <ATen/ops/_foreach_mul_native.h>
 
 #include <ATen/ops/empty_like_native.h>
-#endif
 
 namespace at::native {
 
 template <typename T, template <class> class Op>
-std::vector<Tensor> foreach_binary_op(
+static std::vector<Tensor> foreach_binary_op(
     TensorList tensors,
     const Tensor& scalar,
     const Scalar& alpha = 1) {
@@ -59,7 +55,7 @@ std::vector<Tensor> foreach_binary_op(
 }
 
 template <typename T, template <class> class Op>
-void foreach_binary_op_(
+static void foreach_binary_op_(
     TensorList tensors,
     const Tensor& scalar,
     const Scalar& alpha = 1) {
@@ -155,7 +151,7 @@ void foreach_binary_op_(
   }
 
 template <template <class> class Op>
-std::vector<Tensor> all_types_complex_bool_half_bfloat16(
+static std::vector<Tensor> all_types_complex_bool_half_bfloat16(
     TensorList tensors,
     const Tensor& scalar,
     const Scalar& alpha = 1) {
@@ -171,7 +167,7 @@ std::vector<Tensor> all_types_complex_bool_half_bfloat16(
 }
 
 template <template <class> class Op>
-void all_types_complex_bool_half_bfloat16_(
+static void all_types_complex_bool_half_bfloat16_(
     TensorList tensors,
     const Tensor& scalar,
     const Scalar& alpha = 1) {

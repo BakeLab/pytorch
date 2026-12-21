@@ -9,6 +9,7 @@
 #include <cufft.h>
 #include <cufftXt.h>
 
+#include <algorithm>
 #include <limits>
 #include <list>
 #include <sstream>
@@ -52,13 +53,14 @@ struct CuFFTParams
     TORCH_INTERNAL_ASSERT(out_strides.size() == signal_sizes.size());
     TORCH_INTERNAL_ASSERT(1 <= signal_ndim_ && signal_ndim_ <= max_rank);
 
-    std::copy(signal_sizes.cbegin(), signal_sizes.cend(), sizes_);
-    std::copy(in_strides.cbegin(), in_strides.cend(), input_strides_);
-    std::copy(out_strides.cbegin(), out_strides.cend(), output_strides_);
+    std::ranges::copy(signal_sizes, sizes_);
+    std::ranges::copy(in_strides, input_strides_);
+    std::ranges::copy(out_strides, output_strides_);
   }
 };
 
-static_assert(std::is_trivial_v<CuFFTParams> );
+static_assert(std::is_trivially_default_constructible_v<CuFFTParams> &&
+        std::is_trivially_copyable_v<CuFFTParams> );
 
 // Returns true if the transform type has complex input
 inline bool cufft_complex_input(CuFFTTransformType type) {
@@ -260,12 +262,6 @@ public:
     // complex-to-real transforms are not supported. Since our output is always
     // contiguous, only need to check real-to-complex case.
     if (dtype == ScalarType::Half) {
-      // cuFFT on half requires compute capability of at least SM_53
-      auto dev_prop = at::cuda::getCurrentDeviceProperties();
-      TORCH_CHECK(dev_prop->major >= 5 && !(dev_prop->major == 5 && dev_prop->minor < 3),
-               "cuFFT doesn't support signals of half type with compute "
-               "capability less than SM_53, but the device containing input half "
-               "tensor only has SM_", dev_prop->major, dev_prop->minor);
       for (const auto i : c10::irange(signal_ndim)) {
         TORCH_CHECK(is_pow_of_two(sizes[i + 1]),
             "cuFFT only supports dimensions whose sizes are powers of two when"

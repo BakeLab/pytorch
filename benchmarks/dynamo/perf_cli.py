@@ -48,10 +48,6 @@ WORKFLOWS = {
         "name": "inductor-perf-b200",
         "id": 173716622,
     },
-    "rocm-mi300": {
-        "name": "inductor-perf-nightly-rocm-mi300",
-        "id": 197925166,
-    },
     "rocm-mi350": {
         "name": "inductor-perf-nightly-rocm-mi350",
         "id": 197925165,
@@ -63,10 +59,6 @@ WORKFLOWS = {
     "x86-zen": {
         "name": "inductor-perf-nightly-x86-zen",
         "id": 167573808,
-    },
-    "aarch64": {
-        "name": "inductor-perf-nightly-aarch64",
-        "id": 109196799,
     },
     "macos": {
         "name": "inductor-perf-nightly-macos",
@@ -1583,7 +1575,7 @@ Examples:
   python benchmarks/dynamo/perf_cli.py launch --dynamic
 
   # Launch on ROCm MI300
-  python benchmarks/dynamo/perf_cli.py launch --device rocm-mi300
+  python benchmarks/dynamo/perf_cli.py launch --device rocm-mi350
 
   # Check your branch against latest main nightly
   python benchmarks/dynamo/perf_cli.py summary my-feature-branch

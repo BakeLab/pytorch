@@ -24,27 +24,19 @@ from torch.testing._internal.common_nn import (
     marginrankingloss_reference, multimarginloss_reference, multilabelmarginloss_reference,
     nllloss_reference, nlllossNd_reference, smoothl1loss_reference, softmarginloss_reference, get_reduction)
 from torch.testing._internal.common_utils import (
-    freeze_rng_state, skipIfMPS, GRADCHECK_NONDET_TOL, TEST_WITH_ROCM, IS_WINDOWS,
-    skipIfTorchDynamo, skipIfXpu, isRocmArchAnyOf, MI200_ARCH)
+    freeze_rng_state, skipIfMPS, GRADCHECK_NONDET_TOL, TEST_WITH_ROCM,
+    skipIfTorchDynamo, skipIfXpu)
 from types import ModuleType
 import operator
 
 # List of all namespaces containing modules to test.
 MODULE_NAMESPACES: list[ModuleType] = [
     torch.nn.modules,
-    torch.ao.nn.qat.modules,
-    torch.ao.nn.quantizable.modules,
-    torch.ao.nn.quantized.modules,
-    torch.ao.nn.quantized.modules,
 ]
 
 # Modules that shouldn't be tested for one reason or another.
 MODULES_TO_SKIP: set[type] = {
     torch.nn.Module,  # abstract base class
-    torch.nn.Container,  # deprecated
-    torch.nn.NLLLoss2d,  # deprecated
-    torch.ao.nn.quantized.MaxPool2d,  # aliases to nn.MaxPool2d
-    torch.ao.nn.quantized.MaxPool2d,  # aliases to nn.MaxPool2d
 }
 
 # List of all module classes to test.
@@ -4162,9 +4154,6 @@ def module_error_inputs_torch_nn_LogSoftmax(module_info, device, dtype, requires
     ]
 
 
-_macos15_or_newer = torch.backends.mps.is_available() and torch.backends.mps.is_macos_or_newer(15, 0)
-
-
 # Database of ModuleInfo entries in alphabetical order.
 module_db: list[ModuleInfo] = [
     ModuleInfo(torch.nn.AdaptiveAvgPool1d,
@@ -4558,16 +4547,7 @@ module_db: list[ModuleInfo] = [
                module_inputs_func=module_inputs_torch_nn_LPPool2d,
                skips=(
                    DecorateInfo(unittest.skip("Skipped!"), 'TestModule', 'test_grad'),
-                   DecorateInfo(unittest.skip("Skipped!"), 'TestModule', 'test_gradgrad'),
-                   # Fails on backward check on MPS
-                   # See https://github.com/pytorch/pytorch/issues/107214
-                   DecorateInfo(
-                       unittest.expectedFailure,
-                       'TestModule',
-                       'test_memory_format',
-                       active_if=operator.itemgetter('training') and not _macos15_or_newer,
-                       device_type='mps',
-                   ),)
+                   DecorateInfo(unittest.skip("Skipped!"), 'TestModule', 'test_gradgrad'),)
                ),
     ModuleInfo(torch.nn.LPPool3d,
                module_inputs_func=module_inputs_torch_nn_LPPool3d,
@@ -4735,20 +4715,8 @@ module_db: list[ModuleInfo] = [
                                 "test_non_contiguous_tensors", dtypes=[torch.float16]),
                    DecorateInfo(toleranceOverride({torch.bfloat16: tol(atol=1e-2, rtol=5e-2)}), "TestModule",
                                 "test_non_contiguous_tensors", dtypes=[torch.bfloat16]),
-                   # The MI200 entries below keep the arch query behind
-                   # TEST_WITH_ROCM: isRocmArchAnyOf raises on a ROCm build
-                   # with no visible GPU, and the first entry's lambda also
-                   # runs while instantiating the non-cuda device classes.
                    DecorateInfo(toleranceOverride({torch.float16: tol(atol=4e-2, rtol=3e-1)}), "TestModule",
-                                "test_cpu_gpu_parity", dtypes=[torch.float16],
-                                active_if=lambda _: not (TEST_WITH_ROCM and isRocmArchAnyOf(MI200_ARCH))),
-                   # MI200 fp16 backward GEMMs use the bf16-intermediate alt
-                   # implementation (fp16_on_mi200 in numerical_accuracy.md);
-                   # cancellation over bf16-granularity intermediates gives a
-                   # measured single-element cpu/gpu diff of 0.125 (rel 0.5).
-                   DecorateInfo(toleranceOverride({torch.float16: tol(atol=1e-1, rtol=5e-1)}), "TestModule",
-                                "test_cpu_gpu_parity", dtypes=[torch.float16], device_type='cuda',
-                                active_if=lambda _: TEST_WITH_ROCM and isRocmArchAnyOf(MI200_ARCH)),
+                                "test_cpu_gpu_parity", dtypes=[torch.float16]),
                    # Insufficient accuracy, likely related to an issue with cross_entropy
                    DecorateInfo(unittest.expectedFailure, "TestModule", "test_cpu_gpu_parity",
                                 dtypes=[torch.bfloat16], device_type='cuda'),
@@ -4888,9 +4856,6 @@ module_db: list[ModuleInfo] = [
                train_and_eval_differ=True,
                module_inputs_func=module_inputs_torch_nn_TransformerEncoderLayer,
                decorators=[
-                   DecorateInfo(toleranceOverride({torch.float32: tol(atol=1e-4, rtol=1e-4)}),
-                                'TestModule', 'test_non_contiguous_tensors',
-                                device_type='cpu', active_if=IS_WINDOWS),
                    DecorateInfo(toleranceOverride({torch.float16: tol(atol=1e-4, rtol=2e-3)}),
                                 'TestModule', 'test_forward',
                                 device_type='mps'),
@@ -4952,16 +4917,6 @@ module_db: list[ModuleInfo] = [
                ),
     ModuleInfo(torch.nn.ReLU,
                module_inputs_func=module_inputs_torch_nn_ReLU,
-               skips=None if _macos15_or_newer else (
-                   # Fails on backward check on MPS
-                   # See https://github.com/pytorch/pytorch/issues/107214
-                   DecorateInfo(
-                       unittest.expectedFailure,
-                       'TestModule',
-                       'test_memory_format',
-                       active_if=operator.itemgetter('training'),
-                       device_type='mps',
-                   ),)
                ),
     ModuleInfo(torch.nn.LeakyReLU,
                module_inputs_func=module_inputs_torch_nn_LeakyReLU,

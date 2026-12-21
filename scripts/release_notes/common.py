@@ -92,7 +92,6 @@ categories = (
         "Uncategorized",
         "lazy",
         "hub",
-        "mobile",
         "jit",
         "visualization",
         "onnx",
@@ -111,7 +110,6 @@ categories = (
         "releng",
         "fx",
         "code_coverage",
-        "vulkan",
         "skip",
         "composability",
         # 2.0 release

@@ -24,7 +24,7 @@ permissions:
 jobs:
   get-label-type:
     name: get-label-type
-    uses: pytorch/pytorch/.github/workflows/_runner-determinator.yml@release/2.16
+    uses: ./.github/workflows/_runner-determinator.yml
     if: ${{ (github.event_name != 'schedule' || github.repository == 'pytorch/pytorch') && github.repository_owner == 'pytorch' }}
     with:
       triggering_actor: ${{ github.triggering_actor }}
@@ -43,7 +43,6 @@ jobs:
       ci-docker-hash: ${{ needs.get-label-type.outputs.ci-docker-hash }}
       cuda-arch-list: '8.6'
       runner_prefix: "${{ needs.get-label-type.outputs.label-type }}"
-      lf_runners: "${{ needs.get-label-type.outputs.lf-runners }}"
       test-matrix: |
         { include: [
           # No `inductor` config: trunk.yml runs it for CUDA 13.2 on L4, which is
@@ -72,38 +71,6 @@ jobs:
       cuda-version: "13.2"
     secrets: inherit
 
-  inductor-halide-build:
-    name: inductor-halide-build
-    uses: ./.github/workflows/_linux-build.yml
-    needs: get-label-type
-    with:
-      build-environment: linux-jammy-py3.12-gcc11-halide
-      docker-image-name: ci-image:pytorch-linux-jammy-py3.12-halide
-      ci-docker-hash: ${{ needs.get-label-type.outputs.ci-docker-hash }}
-      runner_prefix: "${{ needs.get-label-type.outputs.label-type }}"
-      lf_runners: "${{ needs.get-label-type.outputs.lf-runners }}"
-      test-matrix: |
-        { include: [
-          { config: "inductor-halide", shard: 1, num_shards: 1, runner: "${{ needs.get-label-type.outputs.label-type }}l-x86iavx512-48-384" },
-        ]}
-      python-version: "3.12"
-      compiler: gcc11
-    secrets: inherit
-
-  inductor-halide-test:
-    name: inductor-halide-test
-    uses: ./.github/workflows/_linux-test.yml
-    needs:
-      - inductor-halide-build
-      - get-label-type
-    with:
-      build-environment: ${{ needs.inductor-halide-build.outputs.build-environment }}
-      docker-image: ${{ needs.inductor-halide-build.outputs.docker-image }}
-      test-matrix: ${{ needs.inductor-halide-build.outputs.test-matrix }}
-      python-version: "3.12"
-      compiler: gcc11
-    secrets: inherit
-
   inductor-triton-cpu-build:
     name: inductor-triton-cpu-build
     uses: ./.github/workflows/_linux-build.yml
@@ -113,7 +80,6 @@ jobs:
       docker-image-name: ci-image:pytorch-linux-jammy-py3.12-triton-cpu
       ci-docker-hash: ${{ needs.get-label-type.outputs.ci-docker-hash }}
       runner_prefix: "${{ needs.get-label-type.outputs.label-type }}"
-      lf_runners: "${{ needs.get-label-type.outputs.lf-runners }}"
       test-matrix: |
         { include: [
           { config: "inductor-triton-cpu", shard: 1, num_shards: 1, runner: "${{ needs.get-label-type.outputs.label-type }}l-x86iamx-32-128" },
@@ -145,7 +111,6 @@ jobs:
       docker-image-name: ci-image:pytorch-linux-jammy-py3-gcc11-inductor-benchmarks
       ci-docker-hash: ${{ needs.get-label-type.outputs.ci-docker-hash }}
       runner_prefix: "${{ needs.get-label-type.outputs.label-type }}"
-      lf_runners: "${{ needs.get-label-type.outputs.lf-runners }}"
       test-matrix: |
         { include: [
           { config: "inductor_amx", shard: 1, num_shards: 7, runner: "${{ needs.get-label-type.outputs.label-type }}l-x86iamx-8-64" },
@@ -187,10 +152,9 @@ jobs:
     needs: get-label-type
     strategy:
       matrix:
-        python-version: ['3.11', '3.12', '3.13']
+        python-version: ['3.14', '3.15']
     with:
       runner_prefix: "${{ needs.get-label-type.outputs.label-type }}"
-      lf_runners: "${{ needs.get-label-type.outputs.lf-runners }}"
       build-environment: linux-jammy-py${{ matrix.python-version }}-clang21
       docker-image-name: ci-image:pytorch-linux-jammy-py${{ matrix.python-version }}-clang21
       ci-docker-hash: ${{ needs.get-label-type.outputs.ci-docker-hash }}
@@ -209,7 +173,7 @@ jobs:
     needs: [get-label-type, inductor-cpu-core-build]
     strategy:
       matrix:
-        python-version: ['3.11', '3.12', '3.13']
+        python-version: ['3.14', '3.15']
     with:
       build-environment: linux-jammy-py${{ matrix.python-version }}-clang21
       docker-image: 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/ci-image:pytorch-linux-jammy-py${{ matrix.python-version }}-clang21-${{ needs.get-label-type.outputs.ci-docker-hash }}

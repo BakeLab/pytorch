@@ -10,13 +10,9 @@
 #include <ATen/cuda/CUDAGraphsUtils.cuh>
 #include <ATen/native/cuda/block_reduce.cuh>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/CUDAFunctions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/empty_native.h>
 #include <ATen/ops/cumsum_cuda_dispatch.h>
-#endif
+#include <ATen/ops/uniform_native.h>
 
 #include <curand.h>
 #include <curand_kernel.h>

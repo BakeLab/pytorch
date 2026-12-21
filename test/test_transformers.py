@@ -726,13 +726,20 @@ class TestTransformersAccelerator(NNTestCase):
             torch.backends.mha.set_fastpath_enabled(previous_fastpath)
 
     @parametrize("nhead", [1, 4, 8])
-    def test_transformerencoderlayer_src_mask(self, device, nhead):
+    @parametrize("subclass", [False, True])
+    def test_transformerencoderlayer_src_mask(self, device, nhead, subclass):
         batch_size = 2
         seqlen = 4
         d_model = 8
         dim_feedforward = 32
 
-        model = torch.nn.TransformerEncoderLayer(
+        class _EncoderLayerSubclass(torch.nn.TransformerEncoderLayer):
+            pass
+
+        # TransformerEncoder.__init__ branches on isinstance(layer,
+        # TransformerEncoderLayer), so a subclass takes a different path.
+        layer_cls = _EncoderLayerSubclass if subclass else torch.nn.TransformerEncoderLayer
+        model = layer_cls(
             d_model=d_model,
             nhead=nhead,
             dim_feedforward=dim_feedforward,
@@ -3584,7 +3591,7 @@ class TestSDPAAccelerator(NNTestCase):
         Summary:
             Math: always supported
             FlashAttention: Supported on sm80 or newer hardware
-            MemEfficientAttention: Supported on sm50 or newer hardware
+            MemEfficientAttention: Supported on sm75 or newer hardware
     """
     _do_cuda_memory_leak_check = True
     _do_cuda_non_default_stream = True
@@ -5576,7 +5583,7 @@ class TestSDPAAccelerator(NNTestCase):
         key = torch.tensor([[[[1]]]], dtype=torch.float16, device=device)
         value = torch.tensor([[[[1]]]], dtype=torch.float16, device=device)
 
-        with torch.backends.cuda.sdp_kernel(enable_math=False, enable_flash=True, enable_mem_efficient=False):
+        with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
             scaled_dot_product_attention(query, key, value)
 
     @decorateIf(
@@ -6236,7 +6243,7 @@ class TestSDPAAccelerator(NNTestCase):
                 fudge_factors['grad_key'] = 70.0
             if seq_len_k >= 2048:
                 fudge_factors['grad_key'] = 160.0
-                fudge_factors['grad_query'] = 670.0  # gfx90a
+                fudge_factors['grad_query'] = 670.0
             if dtype == torch.float32:
                 fudge_factors['grad_key'] = 90.0
                 if isRocmArchAnyOf(MI350_ARCH):
@@ -6405,9 +6412,9 @@ class TestSDPAAccelerator(NNTestCase):
         # gate is is_ck_sdpa_available(), not an arch list -- and none of them
         # branch on gfx950. What they prove does vary by arch: the generator
         # emits the qr_async_trload instances this change re-guards only in the
-        # gfx950 bucket (gfx950 gets 192 of them, gfx9 none), so the emitted gfx9
-        # dispatch chain is byte-identical before and after. On gfx942 these are
-        # no-regression coverage; on gfx950 they also cover the re-routed arms.
+        # gfx950 bucket, so on any other target the emitted dispatch chain is
+        # byte-identical before and after and these are no-regression coverage;
+        # on gfx950 they also cover the re-routed arms.
         torch.backends.cuda.preferred_rocm_fa_library("ck")
         if (
             torch.backends.cuda.preferred_rocm_fa_library()
@@ -8080,9 +8087,9 @@ class TestAttnBias(NNTestCase):
             scaled_dot_product_attention(query, key, value, attn_mask=attn_bias, is_causal=True, dropout_p=0.0)
 
 if NOTEST_CPU:
-    device_types = ("cuda", "mps", "mtia")
+    device_types = ("cuda", "mps")
 else:
-    device_types = ("cpu", "cuda", "mps", "mtia")
+    device_types = ("cpu", "cuda", "mps")
 
 if TEST_XPU:
     device_types += ("xpu", )

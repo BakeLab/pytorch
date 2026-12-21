@@ -4,6 +4,12 @@
 #include <torch/headeronly/util/BFloat16.h>
 #include <torch/headeronly/util/Half.h>
 
+// The overloads below live in namespace std and call std::acos and friends on a
+// float. Inside namespace std the only candidate visible is the template being
+// defined, whose enable_if rejects float, so the float overloads have to be
+// declared first.
+#include <cmath>
+
 C10_CLANG_DIAGNOSTIC_PUSH()
 #if C10_CLANG_HAS_WARNING("-Wimplicit-float-conversion")
 C10_CLANG_DIAGNOSTIC_IGNORE("-Wimplicit-float-conversion")
@@ -26,6 +32,12 @@ using torch::headeronly::is_reduced_floating_point;
 using torch::headeronly::is_reduced_floating_point_v;
 } // namespace c10
 
+// These are overloads, not specializations, so [namespace.std]/1 does not
+// allow them. They stay because moving them to c10 changes what generic code
+// gets: std::exp(bf16) would then convert to float and hand back a float
+// rather than a BFloat16, and the qualified calls that would have to become
+// unqualified sit in templates, where the element type is a parameter.
+// NOLINTBEGIN(bugprone-std-namespace-modification)
 namespace std {
 
 #if !defined(FBCODE_CAFFE2) && !defined(C10_NODEPRECATED)
@@ -35,221 +47,211 @@ using torch::headeronly::is_reduced_floating_point_v;
 
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T acos(T a) {
   return std::acos(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T asin(T a) {
   return std::asin(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T atan(T a) {
   return std::atan(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T atanh(T a) {
   return std::atanh(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T erf(T a) {
   return std::erf(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T erfc(T a) {
   return std::erfc(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T exp(T a) {
   return std::exp(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T expm1(T a) {
   return std::expm1(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline bool isfinite(T a) {
   return std::isfinite(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T log(T a) {
   return std::log(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T log10(T a) {
   return std::log10(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T log1p(T a) {
   return std::log1p(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T log2(T a) {
   return std::log2(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T ceil(T a) {
   return std::ceil(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T cos(T a) {
   return std::cos(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T floor(T a) {
   return std::floor(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T nearbyint(T a) {
   return std::nearbyint(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T sin(T a) {
   return std::sin(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T tan(T a) {
   return std::tan(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T sinh(T a) {
   return std::sinh(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T cosh(T a) {
   return std::cosh(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T tanh(T a) {
   return std::tanh(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T trunc(T a) {
   return std::trunc(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T lgamma(T a) {
   return std::lgamma(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T sqrt(T a) {
   return std::sqrt(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T rsqrt(T a) {
   return 1.0f / std::sqrt(float(a));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T abs(T a) {
   return std::abs(float(a));
 }
-#if defined(_MSC_VER) && defined(__CUDACC__)
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
-inline T pow(T a, double b) {
-  return std::pow(float(a), float(b));
-}
-#else
-template <
-    typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T pow(T a, double b) {
   return std::pow(float(a), b);
 }
-#endif
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T pow(T a, T b) {
   return std::pow(float(a), float(b));
 }
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 inline T fmod(T a, T b) {
   return std::fmod(float(a), float(b));
 }
@@ -282,8 +284,8 @@ inline T fmod(T a, T b) {
  */
 template <
     typename T,
-    typename std::
-        enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> = 0>
+    std::enable_if_t<torch::headeronly::is_reduced_floating_point_v<T>, int> =
+        0>
 C10_HOST_DEVICE inline T nextafter(T from, T to) {
   // Reference:
   // https://git.musl-libc.org/cgit/musl/tree/src/math/nextafter.c
@@ -332,6 +334,7 @@ C10_HOST_DEVICE inline T nextafter(T from, T to) {
   return ufrom.f;
 }
 
+// NOLINTEND(bugprone-std-namespace-modification)
 } // namespace std
 
 C10_CLANG_DIAGNOSTIC_POP()

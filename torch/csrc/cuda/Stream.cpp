@@ -1,10 +1,7 @@
 #include <pybind11/pybind11.h>
-#include <torch/csrc/THP.h>
 #include <torch/csrc/cuda/Stream.h>
-#include <torch/csrc/utils/pybind.h>
 #include <torch/csrc/utils/python_numbers.h>
 
-#include <structmember.h>
 
 PyObject* THCPStreamClass = nullptr;
 
@@ -170,7 +167,7 @@ static PyMethodDef THCPStream_methods[] = {
     {"__eq__", THCPStream_eq, METH_O, nullptr},
     {nullptr}};
 
-PyTypeObject THCPStreamType = {
+static PyTypeObject THCPStreamType = {
     PyVarObject_HEAD_INIT(nullptr, 0)
     "torch._C._CudaStreamBase", /* tp_name */
     sizeof(THCPStream), /* tp_basicsize */

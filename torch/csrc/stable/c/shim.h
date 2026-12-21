@@ -16,8 +16,6 @@
 extern "C" {
 #endif
 
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0
-
 // Legacy build-only variant of torch_call_dispatcher_v2, which is the
 // recommended API to use if targeting 2.16+. Both APIs track extension version
 // metadata in order for libtorch to select backward-compatible schema adapters.
@@ -169,12 +167,9 @@ AOTI_TORCH_EXPORT void torch_c10_cuda_free_error_msg(char* error_msg);
 AOTI_TORCH_EXPORT AOTITorchError
 torch_set_requires_grad(AtenTensorHandle tensor, bool requires_grad);
 
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_10_0
-
 /**
  * The beginning of all shims added in 2.11.0 onwards.
  */
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_11_0
 
 // Shims for a few dtypes not already in
 // torch/csrc/inductor/aoti_torch/c/shim.h
@@ -201,12 +196,9 @@ AOTI_TORCH_EXPORT AOTITorchError torch_from_blob(
     void (*deleter)(void* data, void* ctx),
     void* deleter_ctx);
 
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_11_0
-
 /**
  * The beginning of all shims added in 2.12.0 onwards.
  */
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_12_0
 
 // Tag getter functions for ABI-stable tag passing.  By hiding these behind
 // functions, the precise enum ordinal is NOT part of the ABI contract.
@@ -223,7 +215,6 @@ AOTI_TORCH_EXPORT int32_t torch_tag_needs_exact_strides();
 AOTI_TORCH_EXPORT int32_t torch_tag_needs_fixed_stride_order();
 AOTI_TORCH_EXPORT int32_t torch_tag_nondeterministic_bitwise();
 AOTI_TORCH_EXPORT int32_t torch_tag_nondeterministic_seeded();
-AOTI_TORCH_EXPORT int32_t torch_tag_out_variant();
 AOTI_TORCH_EXPORT int32_t torch_tag_pointwise();
 AOTI_TORCH_EXPORT int32_t torch_tag_pt2_compliant_tag();
 AOTI_TORCH_EXPORT int32_t torch_tag_reduction();
@@ -237,12 +228,10 @@ AOTI_TORCH_EXPORT AOTITorchError torch_library_def_with_tags(
     const char* schema,
     const int32_t* tags,
     int32_t num_tags);
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_12_0
 
 /**
  * The beginning of all shims added in 2.13.0 onwards.
  */
-#if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_13_0
 
 // Stable corollary to torch::Library method m.set_python_module(...).
 AOTI_TORCH_EXPORT AOTITorchError torch_library_set_python_module(
@@ -300,8 +289,6 @@ AOTI_TORCH_EXPORT AOTITorchError torch_generator_get_device(
     AtenGeneratorHandle generator,
     int32_t* ret_device_type,
     int32_t* ret_device_index);
-
-#endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_13_0
 
 /**
  * The beginning of all shims added in 2.14.0 onwards.

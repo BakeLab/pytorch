@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <torch/csrc/distributed/c10d/reducer.hpp>
 
 #include <torch/csrc/distributed/c10d/Utils.hpp>
@@ -19,6 +20,8 @@
 #include <torch/csrc/distributed/c10d/logger.hpp>
 #include <utility>
 
+#include <ranges>
+
 namespace c10d {
 namespace {
 
@@ -30,7 +33,7 @@ constexpr int kUnsetDivFactor = -1;
     if (!logger_.expired()) {                         \
       logger_.lock()->set_error_and_log(__VA_ARGS__); \
     }                                                 \
-    TORCH_CHECK(false, ##__VA_ARGS__);                \
+    TORCH_CHECK(false __VA_OPT__(,) __VA_ARGS__);                \
   }
 
 } // namespace
@@ -186,9 +189,6 @@ Reducer::Reducer(
       // evidence that the parameter has participated in an iteration.
       auto grad_accumulator = torch::autograd::impl::grad_accumulator(variable);
 
-#ifndef _WIN32
-      using torch::distributed::autograd::ThreadLocalDistAutogradContext;
-#endif
       // Hook to execute after the gradient accumulator has executed.
       hooks_.emplace_back(
           grad_accumulator->add_post_hook(std::make_unique<
@@ -197,10 +197,6 @@ Reducer::Reducer(
               [this, variable_index](
                   const torch::autograd::variable_list& outputs,
                   const torch::autograd::variable_list& /* unused */) {
-#ifndef _WIN32
-                this->rpc_context_.set(
-                    ThreadLocalDistAutogradContext::getContextPtr());
-#endif
                 this->autograd_hook(variable_index);
                 return outputs;
               },
@@ -306,11 +302,8 @@ void Reducer::initialize_local_used_map() {
 
   // This tensor needs to be on the same device as the replica params because
   // backend such as NCCL may not support CPU tensors, and hence it might not
-  // work if we always put it on CPU. The dist backend for MTIA doesn't support
-  // int32 allreduce for now, so it has to be placed on CPU.
-  options = options.device(
-      (params_[0].is_mtia()) ? c10::Device(c10::DeviceType::CPU)
-                             : params_[0].device());
+  // work if we always put it on CPU.
+  options = options.device(params_[0].device());
   local_used_map_dev_ = at::empty({static_cast<long>(variable_count)}, options);
 }
 
@@ -511,8 +504,8 @@ std::vector<c10d::GradBucket> Reducer::get_grad_buckets(
   std::lock_guard<std::mutex> lock(mutex_);
   std::vector<c10d::GradBucket> gradBuckets;
   gradBuckets.reserve(buckets_.size());
-  for (const auto i : c10::irange(buckets_.size())) {
-    auto& bucket = buckets_[i];
+  for (auto&& [i, buckets_elem] : std::views::enumerate(buckets_)) {
+    auto& bucket = buckets_elem;
     auto variables_for_bucket = get_variables_for_bucket(i, bucket);
     at::Tensor tensor;
     if (bucket.gradients.defined()) {
@@ -673,8 +666,8 @@ void Reducer::delay_all_reduce() {
   }
 
   // launch all reduces for all buckets
-  for (const auto bucket_index : c10::irange(buckets_.size())) {
-    auto& bucket = buckets_[bucket_index];
+  for (auto&& [bucket_index, buckets_elem] : std::views::enumerate(buckets_)) {
+    auto& bucket = buckets_elem;
     if (batched_grad_copy_) {
       flush_deferred_copies(bucket, bucket_index);
     }
@@ -821,18 +814,6 @@ void Reducer::all_reduce_local_used_map() {
     TORCH_INTERNAL_ASSERT(local_used_map_tmp.is_pinned());
     TORCH_INTERNAL_ASSERT(
         local_used_map_tmp.data_ptr() != local_used_map_.data_ptr());
-    local_used_map_tmp.copy_(local_used_map_);
-    local_used_map_dev_.copy_(local_used_map_tmp, true);
-  } else if (local_used_map_dev_.is_mtia()) {
-    // MTIA probably will have special logic in the future, following code might
-    // be changed drastically. Therefore, a new if case is created for MTIA, for
-    // now, the implementation is similar to the CUDA/privateuseone one, except
-    // for the pin memory step.
-    auto local_used_map_tmp = at::native::empty_like(
-        local_used_map_,
-        c10::optTypeMetaToScalarType(local_used_map_.options().dtype_opt()),
-        local_used_map_.options().layout_opt(),
-        local_used_map_.options().device_opt());
     local_used_map_tmp.copy_(local_used_map_);
     local_used_map_dev_.copy_(local_used_map_tmp, true);
   } else {
@@ -1072,9 +1053,8 @@ std::vector<at::Tensor> Reducer::get_variables_for_bucket(
 
 bool Reducer::is_unused_bucket(Bucket& bucket) {
   for (const auto& variable_index : bucket.variable_indices) {
-    if (std::find(
-            unused_parameters_.begin(),
-            unused_parameters_.end(),
+    if (std::ranges::find(
+            unused_parameters_,
             variable_index) == unused_parameters_.end()) {
       return false;
     }
@@ -1126,19 +1106,6 @@ void Reducer::install_futures(
 
 void Reducer::initialize_buckets(
     std::vector<std::vector<size_t>> bucket_indices) {
-  // If initialize_buckets is called inside DDP constructor, then
-  // it does not matter rpc context ptr is nullptr or not, as grad
-  // will not be mutated.
-  // If initialize_buckets is called during training loop, e.g, inside
-  // rebuild_buckets(), since grad could be mutated and be pointed to
-  // bucket_view, then it needs to check rpc context ptr is nullptr or not,
-  // If rpc context ptr is nullptr, mutate variable.grad(); otherwise,
-  // mutate grad in rpc context.
-#ifndef _WIN32
-  using torch::distributed::autograd::ThreadLocalDistAutogradContext;
-  this->rpc_context_.set(ThreadLocalDistAutogradContext::getContextPtr());
-#endif
-
   // This shouldn't be called if we're expecting autograd hooks to fire.
   REDUCER_CHECK(
       !expect_autograd_hooks_,
@@ -1651,15 +1618,9 @@ void Reducer::finalize_bucket_dense(Bucket& bucket) {
   // When batched_grad_copy_ is enabled, the per-parameter copies from the
   // reduced bucket back into each .grad are deferred and flushed as a single
   // _foreach_copy_ below. Only safe when grads are the parameters' own .grad
-  // tensors, i.e. not under distributed autograd (which manages grads through
-  // an rpc context and writes them back per callback).
-#ifdef _WIN32
-  const bool in_rpc_context = false;
-#else
-  const bool in_rpc_context = rpc_context_.context_ptr.load() != nullptr;
-#endif
+  // tensors.
   const bool batch_copy_out = batched_grad_copy_ && !gradient_as_bucket_view_ &&
-      !optim_in_backward_ && !in_rpc_context;
+      !optim_in_backward_;
   std::vector<at::Tensor> batched_grad_dsts;
   std::vector<at::Tensor> batched_grad_srcs;
   if (batch_copy_out) {
@@ -1902,17 +1863,7 @@ void Reducer::finalize_backward() {
 void Reducer::runGradCallbackForVariable(
     at::Tensor& variable,
     const GradCallback& cb) {
-#ifdef _WIN32
   cb(variable.mutable_grad());
-#else
-  auto context_ptr = rpc_context_.context_ptr.load();
-  if (context_ptr == nullptr) {
-    cb(variable.mutable_grad());
-  } else {
-    // Under distributed autograd
-    context_ptr->runGradCallbackForVariable(variable, cb);
-  }
-#endif
 }
 
 void Reducer::flush_deferred_copies(Bucket& bucket, size_t bucket_index) {
@@ -1961,20 +1912,6 @@ void Reducer::flush_deferred_copies(Bucket& bucket, size_t bucket_index) {
     bucket.gradients.div_(div_factor_);
   }
 }
-
-#ifndef _WIN32
-void Reducer::RpcContext::set(ContextPtr&& new_context_ptr) {
-  // We should set 'new_context_ptr' even if it's nullptr. That means the
-  // reducer is under a local backward run.
-  const auto new_context_raw_ptr = new_context_ptr.get();
-  if (context_ptr.exchange(new_context_raw_ptr) != new_context_raw_ptr) {
-    // Set the shared ptr to the context only if it's set first time.
-    // All call sites should use the same context ptr.
-    // Use an atomic to avoid data race from multiple threads.
-    context_ptr_holder = std::move(new_context_ptr);
-  }
-}
-#endif
 
 void Reducer::sync_bucket_indices(
     std::vector<std::vector<size_t>>& bucket_indices) {
@@ -2106,8 +2043,8 @@ bool Reducer::rebuild_buckets() {
     // first_bucket_bytes_cap} as the bucket order as we would immediately
     // advance to the 2nd element after the first bucket, whereas we only want
     // the last bucket to have a smaller size.
-    std::reverse(rebuilt_params_.begin(), rebuilt_params_.end());
-    std::reverse(rebuilt_param_indices_.begin(), rebuilt_param_indices_.end());
+    std::ranges::reverse(rebuilt_params_);
+    std::ranges::reverse(rebuilt_param_indices_);
   }
   auto [rebuilt_bucket_indices, per_bucket_size_limits] =
       compute_bucket_assignment_by_size(
@@ -2120,8 +2057,8 @@ bool Reducer::rebuild_buckets() {
   if (ddp_set_last_bucket_as_small) {
     // Reverse again because buckets were rebuilt in the opposite of gradient
     // ready order.
-    std::reverse(rebuilt_bucket_indices.begin(), rebuilt_bucket_indices.end());
-    std::reverse(per_bucket_size_limits.begin(), per_bucket_size_limits.end());
+    std::ranges::reverse(rebuilt_bucket_indices);
+    std::ranges::reverse(per_bucket_size_limits);
   }
 
   if (ddp_debug_level_ != c10d::DebugLevel::Off) {
@@ -2479,17 +2416,16 @@ compute_bucket_assignment_by_size(
   // produced). This sorting step ensures that the buckets are ready in
   // consecutive order.
   if (tensor_indices.empty()) {
-    std::sort(
-        result.begin(),
-        result.end(),
+    std::ranges::sort(
+        result,
         [](const std::tuple<std::vector<size_t>, size_t>& a,
            const std::tuple<std::vector<size_t>, size_t>& b) {
           const auto& indices_a = std::get<0>(a);
           const auto& indices_b = std::get<0>(b);
           const auto amin =
-              std::min_element(indices_a.begin(), indices_a.end());
+              std::ranges::min_element(indices_a);
           const auto bmin =
-              std::min_element(indices_b.begin(), indices_b.end());
+              std::ranges::min_element(indices_b);
           return *amin < *bmin;
         });
   }
@@ -2586,8 +2522,8 @@ void verify_params_across_processes(
   control.copy_(metadata, /*non_blocking=*/false);
   auto control_accessor = control.accessor<int64_t, 1>();
   i = 0;
-  for (const auto p : c10::irange(params.size())) {
-    const auto& t = params[p];
+  for (auto&& [p, params_elem] : std::views::enumerate(params)) {
+    const auto& t = params_elem;
     for (const auto& sz : t.sizes()) {
       auto msg = c10::str(
           "[",

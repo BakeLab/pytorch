@@ -82,7 +82,7 @@ from torch._subclasses.fake_tensor import (
     FakeTensorMode,
     is_fake_tensor,
 )
-from torch._utils_internal import compile_time_strobelight_meta, log_export_usage
+from torch._utils_internal import log_export_usage
 from torch.export._leakage_detection_utils import find_legit_leaks_from_referrers
 from torch.export._unlift import _check_input_constraints_pre_hook
 from torch.export.dynamic_shapes import (
@@ -203,18 +203,13 @@ DEFAULT_EXPORT_DYNAMO_CONFIG.reorderable_logging_functions = {
 @contextmanager
 def _ignore_backend_decomps():
     orig_precision = torch.backends._get_fp32_precision_state(
-        *torch.backends.mkldnn._FP32_PRECISION_STATE_KEYS,
         *torch.backends.cudnn._FP32_PRECISION_STATE_KEYS,
     )
-    orig_mkldnn_flag = torch.backends.mkldnn.set_flags(False)
-    orig_nnpack_flag = torch.backends.nnpack.set_flags(False)
     orig_cudnn_flag = torch.backends.cudnn.set_flags(False)
 
     try:
         yield
     finally:
-        torch.backends.mkldnn.set_flags(*orig_mkldnn_flag)
-        torch.backends.nnpack.set_flags(*orig_nnpack_flag)
         torch.backends.cudnn.set_flags(*orig_cudnn_flag)
         torch.backends._set_fp32_precision_state(orig_precision)
 
@@ -1765,16 +1760,6 @@ def patch_forward(obj: torch.nn.Module, new_method):
         obj.forward = original_method
 
 
-@contextmanager
-def _temp_disable_texpr_fuser():
-    original_state = torch._C._jit_texpr_fuser_enabled()
-    torch._C._jit_set_texpr_fuser_enabled(False)
-    try:
-        yield
-    finally:
-        torch._C._jit_set_texpr_fuser_enabled(original_state)
-
-
 def _strict_export(
     mod: torch.nn.Module,
     args: tuple[Any, ...],
@@ -2149,7 +2134,6 @@ def _export_to_aten_ir_make_fx(
                     # that either runtimes provide their own profiling
                     # OR user wrap the compiled region on a profiling in
                     # later stage.
-                    torch.ops.profiler._record_function_enter.default,
                     torch.ops.profiler._record_function_enter_new.default,
                     torch.ops.profiler._record_function_exit._RecordFunction,
                     # In theory, we could fix this dead detach and getattr nodes
@@ -2637,7 +2621,6 @@ def _export_for_training(
 
 @_log_export_wrapper
 @_disable_prexisiting_fake_mode
-@compile_time_strobelight_meta(phase_name="export")
 def _export(
     mod: torch.nn.Module,
     args: tuple[Any, ...],

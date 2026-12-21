@@ -5,22 +5,21 @@
 
 #include <Python.h>
 
-inline PyCFunction castPyCFunctionWithKeywords(PyCFunctionWithKeywords func) {
-  C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wcast-function-type")
-  C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wcast-function-type-strict")
-  return reinterpret_cast<PyCFunction>(func);
-  C10_DIAGNOSTIC_POP()
-  C10_DIAGNOSTIC_POP()
-}
-
-#if !IS_PYTHON_3_13_PLUS
-using PyCFunctionFast = _PyCFunctionFast;
+// Casting a keyword or fastcall function to PyCFunction is how CPython's own
+// method tables are populated -- PyMethodDef stores one function type and the
+// flags say which signature it really has. The cast is deliberate, so silence
+// the warning here rather than at each of the hundreds of call sites.
+C10_CLANG_DIAGNOSTIC_PUSH()
+#if C10_CLANG_HAS_WARNING("-Wcast-function-type-mismatch")
+C10_CLANG_DIAGNOSTIC_IGNORE("-Wcast-function-type-mismatch")
 #endif
 
-inline PyCFunction castPyCFunctionFast(PyCFunctionFast func) {
-  C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wcast-function-type")
-  C10_DIAGNOSTIC_PUSH_AND_IGNORED_IF_DEFINED("-Wcast-function-type-strict")
+inline PyCFunction castPyCFunctionWithKeywords(PyCFunctionWithKeywords func) {
   return reinterpret_cast<PyCFunction>(func);
-  C10_DIAGNOSTIC_POP()
-  C10_DIAGNOSTIC_POP()
 }
+
+inline PyCFunction castPyCFunctionFast(PyCFunctionFast func) {
+  return reinterpret_cast<PyCFunction>(func);
+}
+
+C10_CLANG_DIAGNOSTIC_POP()

@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable, Sequence
 from enum import Enum
 from functools import wraps
 from typing import TypeVar
-from typing_extensions import ParamSpec
+from typing import ParamSpec
 
 import torch
 import torch._prims_common as utils
@@ -2688,28 +2688,6 @@ def meta_poisson(self, generator=None):
     return torch.empty_like(self)
 
 
-@register_meta(aten._fused_moving_avg_obs_fq_helper.default)
-def meta__fused_moving_avg_obs_fq_helper(
-    self,
-    observer_on,
-    fake_quant_on,
-    running_min,
-    running_max,
-    scale,
-    zero_point,
-    averaging_const,
-    quant_min,
-    quant_max,
-    ch_axis,
-    per_row_fake_quant=False,
-    symmetric_quant=False,
-):
-    torch._check(
-        ch_axis < self.dim(),
-        lambda: "Error in fused_moving_avg_obs_fake_quant_cpu: ch_axis must be < self.dim()",
-    )
-    mask = torch.empty_like(self, dtype=torch.bool)
-    return (torch.empty_like(self), mask)
 
 
 @register_meta(aten.mm)
@@ -3074,308 +3052,6 @@ def meta__conv(
     )
 
 
-if torch._C._has_mkldnn:
-    _meta_lib_dont_use_me_use_register_meta_for_mkldnn = torch.library.Library(
-        "mkldnn", "IMPL", "Meta"
-    )
-
-    @register_meta(torch.ops.mkldnn._convolution_pointwise.default)
-    def meta_mkldnn_convolution_default(
-        input_tensor,
-        weight,
-        bias,
-        padding,
-        stride,
-        dilation,
-        groups,
-        attr,
-        scalars,
-        algorithm,
-    ):
-        shape_out = calc_conv_nd_return_shape(
-            input_tensor, weight, stride, padding, dilation, False, groups, []
-        )
-        out = input_tensor.new_empty(shape_out)
-        out_memory_format = torch.channels_last
-        if input_tensor.dim() == 5:
-            out_memory_format = torch.channels_last_3d
-        out = out.to(memory_format=out_memory_format)  # type: ignore[call-overload]
-        return out
-
-    @register_meta(torch.ops.mkldnn._linear_pointwise.default)
-    def meta_linear_pointwise_default(
-        input_tensor, weight, bias, attr, scalars, algorithm
-    ):
-        return input_tensor.new_empty((*input_tensor.shape[:-1], weight.shape[0]))
-
-    if torch._C.has_mkl:
-        _meta_lib_dont_use_me_use_register_meta_for_mkl = torch.library.Library(
-            "mkl", "IMPL", "Meta"
-        )
-
-        @register_meta(torch.ops.mkl._mkl_linear)
-        def meta_mkl_linear(input_tensor, packed_weight, orig_weight, bias, batch_size):
-            return input_tensor.new_empty(
-                (*input_tensor.shape[:-1], orig_weight.shape[0])
-            )
-
-    _meta_lib_dont_use_me_use_register_meta_for_onednn = torch.library.Library(
-        "onednn", "IMPL", "Meta"
-    )
-
-    @register_meta(torch.ops.onednn.qconv2d_pointwise.default)
-    @register_meta(torch.ops.onednn.qconv_pointwise.default)
-    @register_meta(torch.ops.onednn.qconv_pointwise.tensor)
-    def meta_qconv_pointwise(
-        x,
-        x_scale,
-        x_zp,
-        w,  # prepacked_weight
-        w_scale,
-        w_zp,
-        bias,
-        stride,
-        padding,
-        dilation,
-        groups,
-        output_scale,
-        output_zero_point,
-        output_dtype,
-        attr,
-        scalars,
-        algorithm,
-    ):
-        shape_out = calc_conv_nd_return_shape(
-            x,
-            w,
-            stride,
-            padding,
-            dilation,
-            False,
-            groups,
-            None,
-        )
-        if output_dtype is None:
-            output_dtype = x.dtype
-        if output_dtype not in [
-            torch.float32,
-            torch.bfloat16,
-            torch.uint8,
-            torch.int8,
-            torch.float8_e4m3fn,
-        ]:
-            raise AssertionError(
-                f"output_dtype must be one of float32, bfloat16, uint8, int8, float8_e4m3fn, got {output_dtype}"
-            )
-        out = x.new_empty(shape_out, dtype=output_dtype)
-        if len(shape_out) not in [3, 4, 5]:
-            raise AssertionError(
-                f"Expect output to be 3d/4d/5d for conv1d/2d/3d, got {len(shape_out)}d"
-            )
-        format = {
-            3: torch.contiguous_format,
-            4: torch.channels_last,
-            5: torch.channels_last_3d,
-        }[len(shape_out)]
-        out = out.to(memory_format=format)
-        return out
-
-    @register_meta(torch.ops.onednn.qconv2d_pointwise.binary)
-    @register_meta(torch.ops.onednn.qconv2d_pointwise.binary_tensor)
-    def meta_qconv2d_pointwise_binary(
-        x,
-        x_scale,
-        x_zp,
-        w,
-        w_scale,
-        w_zp,
-        accum,
-        bias,
-        stride,
-        padding,
-        dilation,
-        groups,
-        output_scale,
-        output_zero_point,
-        output_dtype,
-        accum_scale,
-        accum_zero_point,
-        binary_op_name,
-        alpha,
-        unary_op_name,
-        unary_op_args,
-        unary_op_algorithm,
-    ):
-        if binary_op_name != "sum":
-            raise AssertionError(
-                f"binary_op_name must be 'sum', got '{binary_op_name}'"
-            )
-        return accum
-
-    @register_meta(torch.ops.onednn.qlinear_pointwise.default)
-    @register_meta(torch.ops.onednn.qlinear_pointwise.tensor)
-    def meta_qlinear_pointwise(
-        x,
-        x_scale,
-        x_zp,
-        w,
-        w_scale,
-        w_zp,
-        bias,
-        output_scale,
-        output_zero_point,
-        output_dtype,
-        post_op_name,
-        post_op_args,
-        post_op_algorithm,
-    ):
-        output_shape = list(x.shape)
-        # The weight has been transposed during the qlinear weight prepack process.
-        output_shape[-1] = w.shape[1]
-        if output_dtype not in [
-            torch.float32,
-            torch.bfloat16,
-            torch.int8,
-            torch.uint8,
-            torch.float8_e4m3fn,
-        ]:
-            raise AssertionError(
-                f"output_dtype must be one of float32, bfloat16, int8, uint8, float8_e4m3fn, got {output_dtype}"
-            )
-        out = x.new_empty(output_shape, dtype=output_dtype)
-        return out
-
-    @register_meta(torch.ops.onednn.qlinear_pointwise.binary)
-    @register_meta(torch.ops.onednn.qlinear_pointwise.binary_tensor)
-    def meta_qlinear_pointwise_binary(
-        x,
-        x_scale,
-        x_zp,
-        w,
-        w_scale,
-        w_zp,
-        x_2,
-        bias,
-        output_scale,
-        output_zero_point,
-        output_dtype,
-        x2_scale,
-        x2_zp,
-        binary_op_name,
-        alpha,
-        unary_op_name,
-        unary_op_args,
-        unary_op_algorithm,
-    ):
-        if binary_op_name == "sum":
-            return x_2
-        output_shape = list(x.shape)
-        # The weight has been transposed during the qlinear weight prepack process.
-        output_shape[-1] = w.shape[1]
-        if output_dtype not in [
-            torch.float32,
-            torch.bfloat16,
-            torch.uint8,
-            torch.int8,
-            torch.float8_e4m3fn,
-        ]:
-            raise AssertionError(
-                f"output_dtype must be one of float32, bfloat16, uint8, int8, float8_e4m3fn, got {output_dtype}"
-            )
-        out = x.new_empty(output_shape, dtype=output_dtype)
-        return out
-
-    @register_meta(torch.ops.onednn.linear_dynamic_fp16.default)
-    @register_meta(torch.ops.onednn.linear_relu_dynamic_fp16.default)
-    def meta_linear_dynamic_fp16(
-        x,
-        w,
-        bias,
-    ):
-        output_shape = list(x.shape)
-        # The weight has been transposed during the qlinear weight prepack process.
-        output_shape[-1] = w.shape[1]
-        out = x.new_empty(output_shape)
-        return out
-
-    @register_meta(torch.ops.onednn.qlinear_prepack.default)
-    def meta_qlinear_prepack(weight, x_shape):
-        # Mirror the real C++ kernel pack_weight_to_onednn_tensor in
-        # aten/src/ATen/native/quantized/cpu/qlinear_prepack.cpp
-        torch._check(
-            weight.dim() == 2,
-            lambda: f"qlinear_prepack expects a 2D weight, got {weight.dim()}D",
-        )
-        torch._check(
-            weight.dtype in (torch.int8, torch.float8_e4m3fn),
-            lambda: (
-                "qlinear_prepack expects int8 or float8_e4m3fn weight, "
-                f"got {weight.dtype}"
-            ),
-        )
-        N, K = weight.shape
-        torch._check(
-            x_shape is None or x_shape[-1] == K,
-            lambda: (
-                f"qlinear_prepack: x_shape[-1] ({x_shape[-1]}) must match "
-                f"weight in_features ({K})"
-            ),
-        )
-        return weight.new_empty((K, N))
-
-    _meta_lib_dont_use_me_use_register_meta_for_quantized = torch.library.Library(
-        "quantized", "IMPL", "Meta"
-    )
-
-    @register_meta(torch.ops.quantized.max_pool2d)
-    def meta_quantized_max_pool2d(
-        input,
-        kernel_size,
-        stride=(),
-        padding=(0,),
-        dilation=(1,),
-        ceil_mode=False,
-    ):
-        (
-            nInputPlane,
-            outputHeight,
-            outputWidth,
-        ) = max_pool2d_checks_and_compute_shape(
-            input, kernel_size, stride, padding, dilation, ceil_mode
-        )
-        nbatch = input.size(-4) if input.dim() == 4 else 1
-        memory_format = torch.channels_last
-        if input.dim() == 3:
-            size = [nInputPlane, outputHeight, outputWidth]
-        else:
-            size = [nbatch, nInputPlane, outputHeight, outputWidth]
-        return torch.empty(
-            size,
-            dtype=input.dtype,
-            device=input.device,
-            memory_format=memory_format,
-        )
-
-    @register_meta(torch.ops.quantized.int4mm_packed_weight_cpu)
-    def meta_int4mm_packed_weight_cpu(x, w, q_group_size, q_scale_and_zeros):
-        torch._check(x.dim() == 2, lambda: f"x must be a 2D tensor, got {x.dim()}D")
-        torch._check(w.dim() == 2, lambda: f"w must be a 2D tensor, got {w.dim()}D")
-        torch._check(
-            x.dtype in [torch.float32, torch.float16, torch.bfloat16],
-            lambda: f"expected x to be f32/f16/bf16, got {x.dtype}",
-        )
-        torch._check(
-            w.dtype == torch.uint8, lambda: f"expected w to be uint8, got {w.dtype}"
-        )
-        torch._check(
-            q_group_size.dtype == torch.int64,
-            lambda: f"q_group_size must be int64, got {q_group_size.dtype}",
-        )
-        torch._check(
-            q_scale_and_zeros.dtype == x.dtype,
-            lambda: f"q_scale_and_zeros must have the same dtype as x, got {q_scale_and_zeros.dtype}",
-        )
-        return x.new_empty(x.size(0), w.size(0), dtype=x.dtype)
 
 
 # from check_dim_size() in aten/src/ATen/TensorUtils.cpp.
@@ -3385,13 +3061,6 @@ def check_dim_size(tensor, dim, dim_size, size):
         lambda: f"Expected a tensor of dimension {dim} and tensor.size[{dim_size}] == {size}, "
         + f"but got : dimension {tensor.dim()} and tensor.size[{dim_size}] = {tensor.shape[dim_size]}",
     )
-
-
-@register_meta(aten.quantize_per_tensor)
-def meta_quantize_per_tensor(
-    input: torch.Tensor, scale: float, zero_point: int, dtype: torch.dtype
-) -> torch.Tensor:
-    return torch.empty_like(input)
 
 
 @register_meta(aten.avg_pool2d.default)
@@ -4437,141 +4106,6 @@ def _weight_int4pack_mm_with_scales_and_zeros(x, w, q_group_size, qScale, qZeros
     return x.new_empty(x.size(0), w.size(0), dtype=x.dtype)
 
 
-def kai_roundup(a: int, b: int) -> int:
-    return ((a + b - 1) // b) * b
-
-
-def get_kai_packed_weight_size(n_bits, N, K, groupsize):
-    if n_bits == 4:
-        # Works for both fp32 and bf16 Kernels
-        if groupsize == K:  # channelwise
-            # dotprod params only [1x8x32_neon_dotprod]
-            kai_nr = 8
-            kai_kr = 16
-            kai_sr = 2
-            kai_num_bytes_sum_rhs = 4  # sizeof(int32_t)
-            kai_num_bytes_multiplier_rhs = 4  # sizeof(float)
-            kai_num_bytes_bias = 4  # sizeof(float)
-
-            def kai_k_roundedup(k, kr, sr):
-                # Since we pack a float and int32 value at the end of the row,
-                # we must make sure that k is a multiple of 4 for alignment
-                kr_sr_roundedup4 = kai_roundup(kr * sr, 4)
-                return kai_roundup(k, kr_sr_roundedup4)
-
-            def kai_get_rhs_packed_stride_rhs_pack_nxk_qsi4cxp_qsu4cxs1s0(
-                k, nr, kr, sr
-            ):
-                k_internal = kai_k_roundedup(k, kr, sr)
-
-                if (k_internal % 2) != 0:
-                    raise AssertionError(f"k_internal must be even, got {k_internal}")
-
-                return nr * (
-                    (k_internal // 2)
-                    + kai_num_bytes_multiplier_rhs
-                    + kai_num_bytes_sum_rhs
-                    + kai_num_bytes_bias
-                )
-
-            def kai_get_rhs_packed_size_rhs_pack_nxk_qsi4cxp_qsu4cxs1s0(
-                n, k, nr, kr, sr
-            ):
-                num_rows = kai_roundup(n, nr) // nr
-
-                return (
-                    num_rows
-                    * kai_get_rhs_packed_stride_rhs_pack_nxk_qsi4cxp_qsu4cxs1s0(
-                        k, nr, kr, sr
-                    )
-                )
-
-            return kai_get_rhs_packed_size_rhs_pack_nxk_qsi4cxp_qsu4cxs1s0(
-                N, K, kai_nr, kai_kr, kai_sr
-            )
-        elif groupsize % 32 == 0 and K % groupsize == 0:  # groupwise
-            kai_nr = 8
-            kai_kr = 16
-            kai_sr = 2
-            kai_num_bytes_sum_rhs = 4
-            kai_num_bytes_bias = 4
-            kai_nr_multiple_of = 4
-            kai_bl_multiple_of = 32
-
-            def kai_get_rhs_packed_size_rhs_pack_nxk_qsi4c32p_qsu4c32s1s0(
-                n, k, nr, kr, sr, bl
-            ):
-                if (bl % kr) != 0:
-                    raise AssertionError(f"bl ({bl}) must be divisible by kr ({kr})")
-                if (nr % kai_nr_multiple_of) != 0:
-                    raise AssertionError(
-                        f"nr ({nr}) must be divisible by kai_nr_multiple_of ({kai_nr_multiple_of})"
-                    )
-                if (bl % kai_bl_multiple_of) != 0:
-                    raise AssertionError(
-                        f"bl ({bl}) must be divisible by kai_bl_multiple_of ({kai_bl_multiple_of})"
-                    )
-
-                num_rows = kai_roundup(n, nr) // nr
-
-                return (
-                    num_rows
-                    * kai_get_rhs_packed_stride_rhs_pack_nxk_qsi4c32p_qsu4c32s1s0(
-                        k, nr, kr, sr, bl
-                    )
-                )
-
-            def kai_get_rhs_packed_stride_rhs_pack_nxk_qsi4c32p_qsu4c32s1s0(
-                k, nr, kr, sr, bl
-            ):
-                if (bl % kr) != 0:
-                    raise AssertionError(f"bl ({bl}) must be divisible by kr ({kr})")
-                if (nr % kai_nr_multiple_of) != 0:
-                    raise AssertionError(
-                        f"nr ({nr}) must be divisible by kai_nr_multiple_of ({kai_nr_multiple_of})"
-                    )
-                if (bl % kai_bl_multiple_of) != 0:
-                    raise AssertionError(
-                        f"bl ({bl}) must be divisible by kai_bl_multiple_of ({kai_bl_multiple_of})"
-                    )
-
-                # kr and sr are unused in the calculation
-                num_bytes_multiplier_rhs = kai_get_bf16_datatype_size_in_bytes()
-                num_blocks_per_row = kai_num_blocks_per_row(k, bl)
-                num_bytes_per_block = kai_num_bytes_per_block(
-                    bl, num_bytes_multiplier_rhs
-                )
-
-                return nr * (
-                    (num_bytes_per_block * num_blocks_per_row)
-                    + kai_num_bytes_sum_rhs
-                    + kai_num_bytes_bias
-                )
-
-            # This function returns size of these datatypes stored as enum. We modify it to just return bf16 datatype
-            # https://gitlab.arm.com/kleidi/kleidiai/-/blob/main/kai/kai_common.h?ref_type=heads#L55
-            def kai_get_bf16_datatype_size_in_bytes():
-                return 2  # 2 bytes
-
-            def kai_num_blocks_per_row(k, bl):
-                if (bl % kai_bl_multiple_of) != 0:
-                    raise AssertionError(
-                        f"bl ({bl}) must be divisible by kai_bl_multiple_of ({kai_bl_multiple_of})"
-                    )
-                return kai_roundup(k, bl) // bl
-
-            def kai_num_bytes_per_block(bl, num_bytes_multiplier_rhs):
-                if (bl % kai_bl_multiple_of) != 0:
-                    raise AssertionError(
-                        f"bl ({bl}) must be divisible by kai_bl_multiple_of ({kai_bl_multiple_of})"
-                    )
-                return (bl // 2) + num_bytes_multiplier_rhs
-
-            return kai_get_rhs_packed_size_rhs_pack_nxk_qsi4c32p_qsu4c32s1s0(
-                N, K, kai_nr, kai_kr, kai_sr, groupsize
-            )
-
-
 @register_meta([aten._dyn_quant_pack_4bit_weight])
 def meta__dyn_quant_pack_4bit_weight(
     weights, scales_zeros, bias: Tensor | None, block_size, in_features, out_features
@@ -4580,24 +4114,6 @@ def meta__dyn_quant_pack_4bit_weight(
         weights.dtype is torch.uint8,
         lambda: f"expected w to be uint8, got {weights.dtype}",
     )
-    # Mirror can_use_kleidiai
-    if (
-        torch.backends.kleidiai.is_available()
-        and torch.cpu.get_capabilities().get("dot")
-        and (
-            (block_size == in_features and scales_zeros.dtype == torch.float)
-            or (
-                block_size < in_features
-                and block_size % 32 == 0
-                and in_features % block_size == 0
-                and scales_zeros.dtype == torch.bfloat16
-            )
-        )
-    ):
-        packed_weight_size = get_kai_packed_weight_size(
-            4, out_features, in_features, block_size
-        )
-        return weights.new_empty(int(packed_weight_size), dtype=torch.uint8)
     packed_weight_size = weights.numel() + scales_zeros.numel()
     if bias is not None:
         packed_weight_size += bias.numel()
@@ -6493,7 +6009,6 @@ def meta_scatter_add_(self, dim, index, src):
     [
         aten.scatter.src,
         aten.scatter.value,
-        aten.scatter.reduce,
         aten.scatter.value_reduce,
     ]
 )
@@ -6508,7 +6023,6 @@ def meta_scatter(self, dim, index, src_or_value, reduce=None):
     [
         aten.scatter_.src,
         aten.scatter_.value,
-        aten.scatter_.reduce,
         aten.scatter_.value_reduce,
     ]
 )
@@ -6687,8 +6201,7 @@ def meta__scaled_dot_product_fused_attention_overrideable(
     return_debug_mask: bool = False,
     scale: float | None = None,
 ):
-    # Explicitly handle 3D (H, S, D) and 4D (B, H, S, D) inputs,
-    # matching the C++ runtime in aten_mtia_ops.cpp.
+    # Explicitly handle 3D (H, S, D) and 4D (B, H, S, D) inputs.
     B, H_Q, S_Q = 0, 0, 0
     if query.dim() == 4:
         B, H_Q, S_Q, _ = query.size()
@@ -8161,44 +7674,6 @@ def miopen_rnn(
     )
 
 
-@register_meta(aten.mkldnn_rnn_layer.default)
-def mkldnn_rnn_layer(
-    input,
-    w0,
-    w1,
-    w2,
-    w3,
-    hx_,
-    cx_,
-    reverse,
-    batch_sizes,
-    mode,
-    hidden_size,
-    num_layers,
-    has_biases,
-    bidirectional,
-    batch_first,
-    train,
-):
-    seq_length = input.shape[1] if batch_first else input.shape[0]
-    mini_batch = input.shape[0] if batch_first else input.shape[1]
-    output_chanels = hidden_size
-    out_shape = (
-        [mini_batch, seq_length, output_chanels]
-        if batch_first
-        else [seq_length, mini_batch, output_chanels]
-    )
-    output = input.new_empty(out_shape)
-    if hx_ is None:
-        hy = torch.empty(0, device=input.device)
-    else:
-        hy = hx_.new_empty(hx_.shape)
-    if cx_ is None:
-        cy = torch.empty(0, device=input.device)
-    else:
-        cy = cx_.new_empty(cx_.shape)
-    workspace = torch.empty(0, device=input.device, dtype=torch.uint8)
-    return output, hy, cy, workspace
 
 
 def zero_numel_check_dims(self, dim, fn_name):
@@ -8452,49 +7927,6 @@ def meta_pixel_shuffle(self, upscale_factor):
     )
 
 
-@register_meta(aten.mkldnn_rnn_layer_backward.default)
-def mkldnn_rnn_layer_backward(
-    input,
-    weight0,
-    weight1,
-    weight2,
-    weight3,
-    hx_,
-    cx_tmp,
-    output,
-    hy_,
-    cy_,
-    grad_output_r_opt,
-    grad_hy_r_opt,
-    grad_cy_r_opt,
-    reverse,
-    mode,
-    hidden_size,
-    num_layers,
-    has_biases,
-    train,
-    bidirectional,
-    batch_sizes,
-    batch_first,
-    workspace,
-):
-    diff_x = input.new_empty(input.shape, dtype=torch.float)
-    diff_hx = hx_.new_empty(hx_.shape, dtype=torch.float)
-    diff_cx = cx_tmp.new_empty(cx_tmp.shape, dtype=torch.float)
-    diff_w1 = weight0.new_empty(weight0.shape, dtype=torch.float)
-    diff_w2 = weight1.new_empty(weight1.shape, dtype=torch.float)
-    # C++ computes bias = _shuffle_bias(weight2, weight3, mode) before
-    # creating diff_b. num_bias_gates: LSTM=4, GRU=4, RNN_RELU/TANH=1.
-    # GRU _shuffle_bias produces [4*hidden] from two [3*hidden] inputs.
-    # LSTM: bias_ih + bias_hh preserves [4*hidden].
-    # RNN: bias_ih + bias_hh preserves [hidden].
-    _GRU_MODE = 3
-    if mode == _GRU_MODE:
-        bias_size = 4 * hidden_size
-    else:
-        bias_size = weight2.shape[0]
-    diff_b = weight2.new_empty([bias_size], dtype=torch.float)
-    return diff_x, diff_w1, diff_w2, diff_b, diff_b, diff_hx, diff_cx
 
 
 @register_meta([aten.bucketize.Tensor, aten.bucketize.Tensor_out])
@@ -9794,18 +9226,7 @@ def activate_meta():
         ):
             pass
         else:
-            if "mkldnn::" in op_overload.name():
-                _meta_lib_dont_use_me_use_register_meta_for_mkldnn.impl(op_overload, fn)
-            elif "mkl::" in op_overload.name():
-                _meta_lib_dont_use_me_use_register_meta_for_mkl.impl(op_overload, fn)
-            elif "onednn::" in op_overload.name():
-                _meta_lib_dont_use_me_use_register_meta_for_onednn.impl(op_overload, fn)
-            elif "quantized::" in op_overload.name():
-                _meta_lib_dont_use_me_use_register_meta_for_quantized.impl(
-                    op_overload, fn
-                )
-            else:
-                _meta_lib_dont_use_me_use_register_meta.impl(op_overload, fn)
+            _meta_lib_dont_use_me_use_register_meta.impl(op_overload, fn)
 
 
 def cpp_meta_supports_symint(op: OpOverload) -> bool:

@@ -38,14 +38,9 @@ from torch.testing._internal.common_utils import (
     decorateIf,
     HardwareClassification,
     IS_ARM64,
-    IS_CI,
     IS_LINUX,
     IS_MACOS,
-    IS_WINDOWS,
     IS_X86,
-    isRocmArchAnyOf,
-    MI200_ARCH,
-    parametrize,
     skipCUDAMemoryLeakCheckIf,
     skipIfCrossRef,
     skipIfTorchDynamo,
@@ -64,6 +59,7 @@ from torch.testing._internal.inductor_utils import (
 from torch.utils._dtype_abbrs import dtype_abbrs
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_leaves, tree_map
+from torch.testing._internal.common_utils import parametrize
 
 
 try:
@@ -79,15 +75,6 @@ except (unittest.SkipTest, ImportError) as e:
     if __name__ == "__main__":
         sys.exit(0)
     raise
-
-if IS_WINDOWS and IS_CI:
-    # TODO(xuhancn) : improve the compiler build performance on windows.
-    sys.stderr.write(
-        "This UT is too slow on windows, and will cause out of time in CI. So skip it now.\n"
-    )
-    if __name__ == "__main__":
-        sys.exit(0)
-    raise unittest.SkipTest("skip slow test")
 
 bf16 = torch.bfloat16  # not tested
 f64 = torch.float64
@@ -1106,7 +1093,6 @@ inductor_skip_exact_stride = {
     "linalg.solve",
     "linalg.solve_ex",
     "linalg.qr",
-    "lu",
     "matmul",
     "__rmatmul__",
     "nn.functional.adaptive_avg_pool1d",
@@ -1564,25 +1550,6 @@ class TestInductorOpInfo(TestCase):
         overridden_kwargs.update(
             inductor_override_kwargs.get(device_type, {}).get((op_name, dtype), {})
         )
-        if (
-            TEST_WITH_ROCM
-            and device_type != "cpu"
-            and op_name == "addmm"
-            and dtype is f16
-            and isRocmArchAnyOf(MI200_ARCH)
-        ):
-            # MI200 eager backward routes FP16 GEMMs through the rocBLAS
-            # alt-impl to preserve denormals while inductor's compiled GEMM does
-            # not, so the two diverge at FP16 scale. See:
-            # https://docs.pytorch.org/docs/stable/notes/numerical_accuracy.html#reduced-precision-fp16-and-bf16-gemms-and-convolutions-on-amd-instinct-mi200-devices
-            # Checked at runtime, not in inductor_override_kwargs, because the
-            # arch query would force import-time HIP init that this module
-            # otherwise avoids. reference_in_float=True (the eager FP32
-            # reference) is inherited from the ("addmm", f16) cuda entry above.
-            # Observed rel diff is ~9 * eps; use ~2e-2 for headroom across
-            # samples and rocBLAS solver versions. Set atol explicitly since
-            # PyTorch requires rtol/atol overrides to be paired.
-            overridden_kwargs.update({"rtol": 2e-2, "atol": 1e-3})
         func = op.get_op()
 
         def fn(*args, **kwargs):

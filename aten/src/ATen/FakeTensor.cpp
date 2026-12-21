@@ -16,8 +16,8 @@ namespace {
 std::atomic<at::impl::ModelessFakeFallback*> modeless_fake_fallback{nullptr};
 
 bool isIndexedDeviceType(c10::DeviceType type) {
-  return type == kCUDA || type == kHIP || type == kHPU || type == kXPU ||
-      type == kMPS || type == kMTIA || type == kPrivateUse1;
+  return type == kCUDA || type == kHIP || type == kXPU || type == kMPS ||
+      type == kPrivateUse1;
 }
 
 c10::Device normalizeFakeDevice(c10::Device device) {

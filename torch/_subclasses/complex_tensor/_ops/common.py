@@ -1,6 +1,5 @@
 from collections.abc import Callable
-from typing import Any, Never, overload, TypeAlias
-from typing_extensions import ParamSpec, TypeIs, TypeVar
+from typing import Any, Never, overload, ParamSpec, TypeAlias, TypeIs, TypeVar
 
 import torch
 from torch import Tensor

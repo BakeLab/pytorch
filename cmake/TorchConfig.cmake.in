@@ -30,10 +30,7 @@ macro(append_wholearchive_lib_if_found)
     if(${_arg}_LIBRARY)
       if(APPLE)
         list(APPEND TORCH_LIBRARIES "-Wl,-force_load,${${_arg}_LIBRARY}")
-      elseif(MSVC)
-        list(APPEND TORCH_LIBRARIES "-WHOLEARCHIVE:${${_arg}_LIBRARY}")
       else()
-        # Linux
         list(APPEND TORCH_LIBRARIES "-Wl,--whole-archive ${${_arg}_LIBRARY} -Wl,--no-whole-archive")
       endif()
     else()
@@ -61,11 +58,11 @@ set(TORCH_INCLUDE_DIRS
 if(@BUILD_SHARED_LIBS@)
   find_dependency(Caffe2 PATHS ${CMAKE_CURRENT_LIST_DIR}/../Caffe2)
   set(TORCH_LIBRARIES torch ${Caffe2_MAIN_LIBS})
-  append_torchlib_if_found(c10)
 else()
-  add_library(torch STATIC IMPORTED) # set imported_location at the bottom
+  add_library(torch INTERFACE IMPORTED)
   #library need whole archive
-  append_wholearchive_lib_if_found(torch torch_cpu)
+  # torch is an INTERFACE target; torch_cpu carries the objects.
+  append_wholearchive_lib_if_found(torch_cpu)
   if(@USE_CUDA@)
     append_wholearchive_lib_if_found(torch_cuda c10_cuda)
   endif()
@@ -78,36 +75,18 @@ else()
   # TODO: this list might be incomplete.
   append_torchlib_if_found(c10)
 
-  if(@USE_PYTORCH_QNNPACK@)
-    append_torchlib_if_found(pytorch_qnnpack)
-  endif()
-
-  if(@USE_XNNPACK@)
-    append_torchlib_if_found(XNNPACK)
-    append_torchlib_if_found(microkernels-prod)
-  endif()
-
-  if(@USE_KLEIDIAI@)
-    append_torchlib_if_found(kleidiai)
-  endif()
-
-  append_torchlib_if_found(caffe2_protos protobuf-lite protobuf protoc)
-  append_torchlib_if_found(onnx onnx_proto)
 
   append_torchlib_if_found(fmt)
-  append_torchlib_if_found(cpuinfo clog)
-
-  append_torchlib_if_found(pthreadpool)
-
-  if(@USE_FBGEMM@)
-    append_torchlib_if_found(fbgemm)
-  endif()
-
-  if(@USE_MKLDNN@)
-    append_torchlib_if_found(dnnl mkldnn)
-  endif()
-
+  append_torchlib_if_found(cpuinfo)
+  append_torchlib_if_found(fbgemm)
   append_torchlib_if_found(sleef asmjit)
+  if(@USE_BUNDLED_LIBUV@)
+    find_dependency(
+      libuv CONFIG
+      PATHS "${TORCH_INSTALL_PREFIX}/lib/cmake/libuv"
+      NO_DEFAULT_PATH)
+    list(APPEND TORCH_LIBRARIES libuv::uv_a)
+  endif()
 endif()
 
 if(@USE_KINETO@)
@@ -115,12 +94,7 @@ if(@USE_KINETO@)
 endif()
 
 if(@USE_CUDA@)
-  if(MSVC)
-    find_library(CAFFE2_NVRTC_LIBRARY caffe2_nvrtc PATHS "${TORCH_INSTALL_PREFIX}/lib")
-    list(APPEND TORCH_CUDA_LIBRARIES ${CAFFE2_NVRTC_LIBRARY})
-  else()
-    set(TORCH_CUDA_LIBRARIES ${CUDA_NVRTC_LIB})
-  endif()
+  set(TORCH_CUDA_LIBRARIES ${CUDA_NVRTC_LIB})
   if(TARGET torch::nvtoolsext)
     list(APPEND TORCH_CUDA_LIBRARIES torch::nvtoolsext)
   endif()
@@ -132,21 +106,9 @@ if(@USE_CUDA@)
   list(APPEND TORCH_LIBRARIES ${TORCH_CUDA_LIBRARIES})
 endif()
 
-if(@USE_XPU@ AND @BUILD_SHARED_LIBS@)
-    append_torchlib_if_found(c10_xpu torch_xpu)
-endif()
-
-find_library(TORCH_LIBRARY torch PATHS "${TORCH_INSTALL_PREFIX}/lib")
-# the statements below changes target properties on
-# - the imported target from Caffe2Targets.cmake in shared library mode (see the find_dependency above)
-#    - this is untested whether it is the correct (or desired) methodology in CMake
-# - the imported target created in this file in static library mode
 if(NOT @BUILD_SHARED_LIBS@)
-  # do not set this property on the shared library target, as it will cause confusion in some builds
-  # as the configuration specific property is set in the Caffe2Targets.cmake file
   set_target_properties(torch PROPERTIES
-      IMPORTED_LOCATION "${TORCH_LIBRARY}"
-  )
+      INTERFACE_LINK_LIBRARIES "${TORCH_LIBRARIES}")
 endif()
 set_target_properties(torch PROPERTIES
     INTERFACE_INCLUDE_DIRECTORIES "${TORCH_INCLUDE_DIRS}"
@@ -160,15 +122,11 @@ if(CMAKE_CXX_COMPILER_LOADED)
     target_compile_features(torch INTERFACE cxx_std_@CMAKE_CXX_STANDARD@)
   else()
     message(STATUS "TorchConfig: The CXX compiler does not report cxx_std_@CMAKE_CXX_STANDARD@ support; forcing C++@CMAKE_CXX_STANDARD@. If the compiler does not support C++@CMAKE_CXX_STANDARD@, compilation will fail.")
-    if(MSVC)
-      set_property(TARGET torch APPEND PROPERTY INTERFACE_COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CXX>:/std:c++@CMAKE_CXX_STANDARD@>")
-    else()
-      set_property(TARGET torch APPEND PROPERTY INTERFACE_COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CXX>:-std=c++@CMAKE_CXX_STANDARD@>")
-    endif()
+    set_property(TARGET torch APPEND PROPERTY INTERFACE_COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CXX>:-std=c++@CMAKE_CXX_STANDARD@>")
   endif()
 endif()
 if(TORCH_CXX_FLAGS)
   set_property(TARGET torch APPEND PROPERTY INTERFACE_COMPILE_OPTIONS "${TORCH_CXX_FLAGS}")
 endif()
 
-find_package_handle_standard_args(Torch DEFAULT_MSG TORCH_LIBRARY TORCH_INCLUDE_DIRS)
+find_package_handle_standard_args(Torch DEFAULT_MSG TORCH_LIBRARIES TORCH_INCLUDE_DIRS)

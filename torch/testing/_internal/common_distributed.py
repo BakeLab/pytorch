@@ -1,7 +1,6 @@
 # mypy: ignore-errors
 
 import faulthandler
-import functools
 import inspect
 import itertools
 import logging
@@ -9,7 +8,6 @@ import multiprocessing
 import operator
 import os
 import queue
-import subprocess
 import sys
 import tempfile
 import threading
@@ -108,7 +106,7 @@ TEST_SKIPS = {
 class DistTestCases:
     # Backends that do not support a specific collective
     skip_collective = {}
-    skip_collective["allgather_coalesced"] = {"nccl", "mpi", "ucc", "xccl"}
+    skip_collective["allgather_coalesced"] = {"nccl", "ucc", "xccl"}
     skip_collective["reduce"] = set()
     skip_collective["sendrecv anysource"] = {"nccl", "ucc", "xccl"}
     skip_collective["cpu barrier"] = {"nccl", "ucc", "xccl"}
@@ -160,7 +158,7 @@ def skip_if_no_gpu(func):
 def skip_if_small_worldsize(func):
     @wraps(func)
     def wrapper(*args, **kwargs):
-        if (os.environ["BACKEND"] != "mpi") and int(os.environ["WORLD_SIZE"]) < 8:
+        if int(os.environ["WORLD_SIZE"]) < 8:
             sys.exit(TEST_SKIPS["small_worldsize"].exit_code)
 
         return func(*args, **kwargs)
@@ -173,7 +171,7 @@ def skip_if_small_worldsize(func):
 def skip_if_odd_worldsize(func):
     @wraps(func)
     def wrapper(*args, **kwargs):
-        if (os.environ["BACKEND"] != "mpi") and int(os.environ["WORLD_SIZE"]) % 2 == 1:
+        if int(os.environ["WORLD_SIZE"]) % 2 == 1:
             sys.exit(TEST_SKIPS["odd_worldsize"].exit_code)
 
         return func(*args, **kwargs)
@@ -450,20 +448,6 @@ def requires_xccl():
     )
 
 
-def requires_ucc():
-    return skip_but_pass_in_sandcastle_if(
-        not c10d.is_ucc_available(),
-        "c10d was not compiled with the UCC backend",
-    )
-
-
-def requires_mpi():
-    return skip_but_pass_in_sandcastle_if(
-        not c10d.is_mpi_available(),
-        "c10d was not compiled with the MPI backend",
-    )
-
-
 def requires_accelerator_dist_backend(backends=None):
     """
     Decorator to skip tests if no accelerator communication backend (NCCL, XCCL, HCCL) is available.
@@ -509,7 +493,7 @@ def requires_multicast_support():
 def evaluate_platform_supports_symm_mem():
     if TEST_CUDA:
         if TEST_WITH_ROCM:
-            arch_list = ["gfx942", "gfx950", "gfx1250"]
+            arch_list = ["gfx950"]
             for arch in arch_list:
                 if arch in torch.cuda.get_device_properties(0).gcnArchName:
                     return True
@@ -1295,36 +1279,6 @@ def run_subtests(
             test_fn(*test_args, **test_kwargs, **subtest_kwargs)
             torch._dynamo.reset()
         c10d.barrier()
-
-
-@functools.cache
-def has_efa() -> bool:
-    """
-    If shell command `fi_info -p efa -t FI_EP_RDM` returns exit code 0 then we assume that the machine has
-    Libfabric EFA interfaces and EFA software components installed,
-    see https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa-start.html.
-    """
-
-    try:
-        return (
-            subprocess.run(
-                ["fi_info", "-p", "efa", "-t", "FI_EP_RDM"], check=False
-            ).returncode
-            == 0
-        )
-    except FileNotFoundError:
-        pass
-    return False
-
-
-def tp_transports():
-    """
-    If the machine has Libfabric EFA interfaces and EFA software components installed it may cause
-    'RuntimeError: In operator() at tensorpipe/common/ibv.h:172 "": Operation not supported' if tensorpipe
-    uses InfiniBand transport, so we exclude it from tensorpipe transports,
-    see https://github.com/pytorch/pytorch/issues/73885 and https://github.com/pytorch/pytorch/issues/65022
-    """
-    return ["shm", "uv"] if has_efa() else None
 
 
 def spawn_threads_and_init_comms(

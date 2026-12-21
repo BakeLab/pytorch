@@ -348,8 +348,6 @@ Save after instantiation and before resetting or destroying the graph.
      memory_reserved
      max_memory_reserved
      set_per_process_memory_fraction
-     memory_cached
-     max_memory_cached
      reset_max_memory_cached
      reset_peak_memory_stats
      reset_peak_host_memory_stats

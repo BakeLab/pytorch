@@ -53,7 +53,6 @@ constexpr DynamicTypeBits kDynamicClassTypeBit = DYNAMIC_TYPE_BIT(10);
   _(Var, DYNAMIC_TYPE_BIT(17), 0)                                            \
   _(AnyClass, (kDynamicClassTypeBit | kDynamicAnyTypeBit), 1)                \
   _(QScheme, DYNAMIC_TYPE_BIT(18), 1)                                        \
-  _(Quantizer, DYNAMIC_TYPE_BIT(19), 1)                                      \
   _(AnyEnum, DYNAMIC_TYPE_BIT(20), 1)                                        \
   _(RRef, DYNAMIC_TYPE_BIT(21), 0)                                           \
   _(Future, DYNAMIC_TYPE_BIT(22), 0)                                         \
@@ -178,9 +177,7 @@ class DynamicType : public SharedType {
   TORCH_API TypeKind dynamicKind() const;
 
   // Should be used only on the server side to restore static type information.
-#ifndef C10_MOBILE
   TORCH_API
-#endif
   TypePtr fallback() const;
 
  private:
@@ -235,7 +232,8 @@ C10_NOINLINE DynamicTypePtr makeBaseType(DynamicType::Tag tag);
     }                                                      \
     static constexpr bool isBaseType = IS_BASE_TYPE;       \
     template <typename T = const DynamicTypePtr&>          \
-    static std::enable_if_t<isBaseType, T> getBaseType() { \
+      requires isBaseType                                  \
+    static T getBaseType() {                               \
       static auto type = detail::makeBaseType(tagValue()); \
       return type;                                         \
     }                                                      \

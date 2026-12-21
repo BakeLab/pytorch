@@ -53,7 +53,6 @@ def _sycl_lib_options() -> list[str]:
     """
     Util function for CUTLASS backend to find the correct XPU libraries.
     """
-    # _set_gpu_runtime_env()  # cpp_extension consults the env
     from torch.utils import cpp_extension
 
     lpaths = cpp_extension.library_paths(device_type="xpu")
@@ -88,7 +87,7 @@ def _sycl_compiler_options() -> list[str]:
         "-DCUTLASS_VERSIONS_GENERATED",
         "-O3",
         "-DNDEBUG",
-        "-std=c++20",
+        "-std=c++23",
         "-fPIC",
         "-fsycl",
         "-fsycl-targets=spir64_gen",

@@ -17,26 +17,11 @@ if(PRINT_CMAKE_DEBUG_INFO)
   include(../cmake/DebugHelper.cmake)
 endif()
 
-# ATen parallelism settings
-#  OMP - OpenMP for intra-op, native thread pool for inter-op parallelism
-#  NATIVE - using native thread pool for intra- and inter-op parallelism
-if(USE_OPENMP)
-  set(ATEN_THREADING "OMP" CACHE STRING "ATen parallel backend")
-else()
-  set(ATEN_THREADING "NATIVE" CACHE STRING "ATen parallel backend")
+# ATen parallelism: OpenMP for intra-op, native thread pool for inter-op.
+if(NOT USE_OPENMP)
+  message(FATAL_ERROR "ATen requires OpenMP for intra-op parallelism")
 endif()
-
-set(AT_PARALLEL_OPENMP 0)
-set(AT_PARALLEL_NATIVE 0)
-
-message(STATUS "Using ATen parallel backend: ${ATEN_THREADING}")
-if("${ATEN_THREADING}" STREQUAL "OMP")
-  set(AT_PARALLEL_OPENMP 1)
-elseif("${ATEN_THREADING}" STREQUAL "NATIVE")
-  set(AT_PARALLEL_NATIVE 1)
-else()
-  message(FATAL_ERROR "Unknown ATen parallel backend: ${ATEN_THREADING}")
-endif()
+set(AT_PARALLEL_OPENMP 1)
 
 # ---[ Declare source file lists
 
@@ -73,7 +58,6 @@ if(INTERN_BUILD_ATEN_OPS)
   list(APPEND Caffe2_GPU_INCLUDE ${ATen_CUDA_INCLUDE})
   list(APPEND Caffe2_HIP_INCLUDE ${ATen_HIP_INCLUDE})
   list(APPEND Caffe2_XPU_INCLUDE ${ATen_XPU_INCLUDE})
-  list(APPEND Caffe2_VULKAN_INCLUDE ${ATen_VULKAN_INCLUDE})
   list(APPEND Caffe2_DEPENDENCY_LIBS ${ATen_CPU_DEPENDENCY_LIBS})
   list(APPEND Caffe2_CUDA_DEPENDENCY_LIBS ${ATen_CUDA_DEPENDENCY_LIBS})
   list(APPEND Caffe2_HIP_DEPENDENCY_LIBS ${ATen_HIP_DEPENDENCY_LIBS})
@@ -85,22 +69,7 @@ endif()
 # Note: the folders that are being commented out have not been properly
 # addressed yet.
 
-if(NOT MSVC AND USE_XNNPACK)
-  if(NOT TARGET fxdiv)
-    set(FXDIV_BUILD_TESTS OFF CACHE BOOL "")
-    set(FXDIV_BUILD_BENCHMARKS OFF CACHE BOOL "")
-    add_subdirectory(
-      "${FXDIV_SOURCE_DIR}"
-      "${CMAKE_BINARY_DIR}/FXdiv")
-  endif()
-endif()
-
-add_subdirectory(core)
 add_subdirectory(serialize)
-add_subdirectory(utils)
-if(NOT USE_FBGEMM)
-  add_subdirectory(perfkernels)
-endif()
 
 # Advanced: if we have allow list specified, we will do intersections for all
 # main lib srcs.
@@ -213,6 +182,14 @@ endif()
 
 set(TORCH_SRC_DIR "${PROJECT_SOURCE_DIR}/torch")
 set(TORCH_ROOT "${PROJECT_SOURCE_DIR}")
+set(TORCH_GENERATED_SRC_DIR "${TORCH_SRC_DIR}")
+set(TORCH_GEN_DIR "${TORCH_ROOT}")
+set(TORCH_AUTOGRAD_DIR "${TORCH_ROOT}/tools/autograd")
+if(USE_ROCM)
+  set(TORCH_GENERATED_SRC_DIR "${PYTORCH_HIPIFY_TORCH_DIR}")
+  set(TORCH_GEN_DIR "${PYTORCH_HIPIFY_DIR}")
+  set(TORCH_AUTOGRAD_DIR "${PYTORCH_HIPIFY_DIR}/tools/autograd")
+endif()
 
 if(NOT TORCH_INSTALL_BIN_DIR)
   set(TORCH_INSTALL_BIN_DIR bin)
@@ -237,77 +214,71 @@ configure_file("${TORCH_SRC_DIR}/_utils_internal.py"
 
 # Generate header with version info
 configure_file("${TORCH_SRC_DIR}/headeronly/version.h.in"
-  "${TORCH_SRC_DIR}/headeronly/version.h"
+  "${TORCH_GENERATED_SRC_DIR}/headeronly/version.h"
   @ONLY)
 
 set(GENERATED_CXX_TORCH
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/Functions.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/ViewFuncs.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/Functions.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/ViewFuncs.cpp"
   )
 
 append_filelist("libtorch_generated_sources('{}', only_type_vars=True)" GENERATED_CXX_TORCH)
-list(APPEND GENERATED_CXX_TORCH
-  "${TORCH_SRC_DIR}/csrc/inductor/aoti_torch/generated/c_shim_cpu.cpp"
-  "${TORCH_SRC_DIR}/csrc/inductor/aoti_torch/generated/c_shim_aten.cpp"
-)
-if(BUILD_LAZY_TS_BACKEND)
-  list(APPEND GENERATED_CXX_TORCH
-    "${TORCH_SRC_DIR}/csrc/lazy/generated/LazyNativeFunctions.cpp"
-    "${TORCH_SRC_DIR}/csrc/lazy/generated/RegisterAutogradLazy.cpp"
-    "${TORCH_SRC_DIR}/csrc/lazy/generated/RegisterLazy.cpp"
-  )
+if(USE_ROCM)
+  pytorch_hipify_generated_source_list(
+    GENERATED_CXX_TORCH ${GENERATED_CXX_TORCH})
 endif()
+list(APPEND GENERATED_CXX_TORCH
+  "${TORCH_GENERATED_SRC_DIR}/csrc/inductor/aoti_torch/generated/c_shim_cpu.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/inductor/aoti_torch/generated/c_shim_aten.cpp"
+)
 if(USE_MPS)
   list(APPEND GENERATED_CXX_TORCH
-    "${TORCH_SRC_DIR}/csrc/inductor/aoti_torch/generated/c_shim_mps.cpp"
+    "${TORCH_GENERATED_SRC_DIR}/csrc/inductor/aoti_torch/generated/c_shim_mps.cpp"
   )
 endif()
 
 set(GENERATED_H_TORCH
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/Functions.h"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/variable_factories.h"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/ViewFuncs.h"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/Functions.h"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/variable_factories.h"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/ViewFuncs.h"
   )
 
 list(APPEND GENERATED_H_TORCH
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/VariableType.h"
-  "${TORCH_SRC_DIR}/csrc/lazy/generated/LazyIr.h"
-  "${TORCH_SRC_DIR}/csrc/lazy/generated/LazyNonNativeIr.h"
-  "${TORCH_SRC_DIR}/csrc/lazy/generated/LazyNativeFunctions.h"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/VariableType.h"
 )
 
 set(GENERATED_CXX_PYTHON
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_functions_0.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_functions_1.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_functions_2.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_functions_3.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_functions_4.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_variable_methods.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_torch_functions_0.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_torch_functions_1.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_torch_functions_2.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_nn_functions.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_fft_functions.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_linalg_functions.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_nested_functions.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_sparse_functions.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_special_functions.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_return_types.cpp"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_enum_tag.cpp"
-  "${TORCH_SRC_DIR}/csrc/functionalization/generated/ViewMetaClassesPythonBinding.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_functions_0.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_functions_1.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_functions_2.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_functions_3.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_functions_4.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_variable_methods.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_torch_functions_0.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_torch_functions_1.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_torch_functions_2.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_nn_functions.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_fft_functions.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_linalg_functions.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_nested_functions.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_sparse_functions.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_special_functions.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_return_types.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_enum_tag.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/functionalization/generated/ViewMetaClassesPythonBinding.cpp"
   )
 
 set(GENERATED_H_PYTHON
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_functions.h"
-  "${TORCH_SRC_DIR}/csrc/autograd/generated/python_return_types.h"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_functions.h"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/autograd/generated/python_return_types.h"
   )
 
 set(GENERATED_TESTING_PYTHON
-  "${TORCH_SRC_DIR}/testing/_internal/generated/annotated_fn_args.py"
+  "${TORCH_GENERATED_SRC_DIR}/testing/_internal/generated/annotated_fn_args.py"
   )
 
 set(GENERATED_CXX_TORCH_CUDA
-  "${TORCH_SRC_DIR}/csrc/inductor/aoti_torch/generated/c_shim_cuda.cpp"
+  "${TORCH_GENERATED_SRC_DIR}/csrc/inductor/aoti_torch/generated/c_shim_cuda.cpp"
   )
 
 set(GENERATED_CXX_TORCH_XPU
@@ -320,16 +291,17 @@ set(TORCH_GENERATED_CODE
   ${GENERATED_CXX_PYTHON}
   ${GENERATED_H_PYTHON}
   ${GENERATED_TESTING_PYTHON}
-  ${GENERATED_CXX_TORCH_CUDA}
   )
+if(USE_ROCM)
+  list(REMOVE_ITEM TORCH_GENERATED_CODE
+    "${TORCH_GENERATED_SRC_DIR}/csrc/inductor/aoti_torch/generated/c_shim_cpu.cpp"
+    "${TORCH_GENERATED_SRC_DIR}/csrc/inductor/aoti_torch/generated/c_shim_aten.cpp")
+else()
+  list(APPEND TORCH_GENERATED_CODE ${GENERATED_CXX_TORCH_CUDA})
+endif()
 
 if(USE_XPU)
   list(APPEND TORCH_GENERATED_CODE ${GENERATED_CXX_TORCH_XPU})
-endif()
-
-set(GEN_PER_OPERATOR_FLAG)
-if(USE_PER_OPERATOR_HEADERS)
-  list(APPEND GEN_PER_OPERATOR_FLAG "--per_operator_headers")
 endif()
 
 file(GLOB_RECURSE autograd_python CONFIGURE_DEPENDS "${TOOLS_PATH}/autograd/*.py")
@@ -342,19 +314,13 @@ add_custom_command(
   Python::Interpreter tools/setup_helpers/generate_code.py
     --native-functions-path "aten/src/ATen/native/native_functions.yaml"
     --tags-path "aten/src/ATen/native/tags.yaml"
-    $<$<BOOL:${SELECTED_OP_LIST}>:--selected-op-list-path="${SELECTED_OP_LIST}">
-    --gen_lazy_ts_backend
-    ${GEN_PER_OPERATOR_FLAG}
+    --gen-dir "${TORCH_GEN_DIR}"
+    --autograd-dir "${TORCH_AUTOGRAD_DIR}"
   DEPENDS
     "${TORCH_ROOT}/aten/src/ATen/native/native_functions.yaml"
     "${TORCH_ROOT}/aten/src/ATen/native/tags.yaml"
-    "${TORCH_ROOT}/aten/src/ATen/native/ts_native_functions.yaml"
-    "${TORCH_ROOT}/torch/csrc/lazy/core/shape_inference.h"
-    "${TORCH_ROOT}/torch/csrc/lazy/ts_backend/ts_native_functions.cpp"
     "${TORCH_ROOT}/aten/src/ATen/templates/DispatchKeyNativeFunctions.h"
     "${TORCH_ROOT}/aten/src/ATen/templates/DispatchKeyNativeFunctions.cpp"
-    "${TORCH_ROOT}/aten/src/ATen/templates/LazyIr.h"
-    "${TORCH_ROOT}/aten/src/ATen/templates/LazyNonNativeIr.h"
     "${TORCH_ROOT}/aten/src/ATen/templates/RegisterDispatchKey.cpp"
     "${TORCH_ROOT}/aten/src/ATen/templates/ViewMetaClasses.h"
     "${TORCH_ROOT}/aten/src/ATen/templates/ViewMetaClasses.cpp"
@@ -429,17 +395,16 @@ set(TORCH_SRCS ${GENERATED_CXX_TORCH})
 list(APPEND TORCH_SRCS ${GENERATED_H_TORCH})
 list(APPEND LIBTORCH_CMAKE_SRCS "")
 
-list(APPEND LITE_EAGER_SYMOBLICATION_SRCS "")
-append_filelist("libtorch_lite_eager_symbolication" LITE_EAGER_SYMOBLICATION_SRCS)
-
 append_filelist("libtorch_cmake_sources" LIBTORCH_CMAKE_SRCS)
-list(APPEND LIBTORCH_CMAKE_SRCS ${LITE_EAGER_SYMOBLICATION_SRCS})
-if(BUILD_LAZY_TS_BACKEND)
-  append_filelist("lazy_tensor_ts_sources" LIBTORCH_CMAKE_SRCS)
-endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   # TODO: Delete this when https://github.com/pytorch/pytorch/issues/35026 is fixed
-  set_source_files_properties(../torch/csrc/autograd/record_function_ops.cpp PROPERTIES COMPILE_OPTIONS -Wno-deprecated-declarations)
+  set(_record_function_ops
+      "${TORCH_SRC_DIR}/csrc/autograd/record_function_ops.cpp")
+  if(USE_ROCM)
+    pytorch_hipify_source_list(_record_function_ops ${_record_function_ops})
+  endif()
+  set_source_files_properties(${_record_function_ops}
+    PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
 endif()
 list(APPEND TORCH_SRCS ${LIBTORCH_CMAKE_SRCS})
 
@@ -450,44 +415,11 @@ if(PRINT_CMAKE_DEBUG_INFO)
   endforeach()
 endif()
 
-# Required workaround for LLVM 9 includes.
-if(NOT MSVC)
-  set_source_files_properties(${TORCH_SRC_DIR}/csrc/jit/tensorexpr/llvm_jit.cpp PROPERTIES COMPILE_OPTIONS -Wno-noexcept-type)
-endif()
-# Disable certain warnings for GCC-9.X
-if(CMAKE_COMPILER_IS_GNUCXX)
-  # See https://github.com/pytorch/pytorch/issues/38856
-  set_property(SOURCE ${TORCH_SRC_DIR}/csrc/jit/tensorexpr/llvm_jit.cpp APPEND PROPERTY COMPILE_OPTIONS "-Wno-redundant-move")
-  set_property(SOURCE ${TORCH_SRC_DIR}/csrc/jit/tensorexpr/llvm_codegen.cpp APPEND PROPERTY COMPILE_OPTIONS "-Wno-init-list-lifetime")
-endif()
-
 # Enable conditional FP16 arithmetic intrinsics
 if(CPU_AARCH64 AND LINUX)
 set_source_files_properties(${TORCH_ROOT}/aten/src/ATen/native/BlasKernel.cpp PROPERTIES COMPILE_OPTIONS -march=armv8.2-a+fp16)
 endif()
 
-
-set(MOBILE_SRCS
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/function.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/import.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/import_data.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/interpreter.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/compatibility/model_compatibility.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/module.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/flatbuffer_loader.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/observer.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/parse_bytecode.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/parse_operators.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/quantization.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/train/export_data.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/train/optim/sgd.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/train/random.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/train/sequential.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/mobile/upgrader_mobile.cpp
-   ${TORCH_SRC_DIR}/csrc/jit/serialization/flatbuffer_serializer.cpp
-   )
-list(APPEND TORCH_SRCS ${MOBILE_SRCS})
-list(APPEND TORCH_SRCS ${LITE_EAGER_SYMOBLICATION_SRCS})
 
 # This one needs to be unconditionally added as Functions.cpp is also unconditionally added
 list(APPEND TORCH_SRCS
@@ -496,36 +428,16 @@ list(APPEND TORCH_SRCS
 )
 
 list(APPEND TORCH_SRCS
-  ${TORCH_SRC_DIR}/csrc/autograd/TraceTypeManual.cpp
   ${TORCH_SRC_DIR}/csrc/autograd/VariableTypeManual.cpp
 )
 
-if(${USE_ITT})
-  list(APPEND TORCH_SRCS
-    ${TORCH_SRC_DIR}/csrc/itt_wrapper.cpp
-    ${TORCH_SRC_DIR}/csrc/profiler/stubs/itt.cpp
-  )
-endif()
-
 list(APPEND TORCH_SRCS
-  ${TORCH_SRC_DIR}/csrc/api/src/jit.cpp
-  ${TORCH_SRC_DIR}/csrc/jit/mobile/compatibility/backport.cpp
-  ${TORCH_SRC_DIR}/csrc/jit/mobile/compatibility/backport_manager.cpp
-  ${TORCH_SRC_DIR}/csrc/jit/serialization/onnx.cpp
   ${TORCH_SRC_DIR}/csrc/jit/serialization/export.cpp
-  ${TORCH_SRC_DIR}/csrc/jit/serialization/export_bytecode.cpp
-  ${TORCH_SRC_DIR}/csrc/jit/serialization/export_module.cpp
-  ${TORCH_SRC_DIR}/csrc/jit/serialization/flatbuffer_serializer.cpp
-  ${TORCH_SRC_DIR}/csrc/jit/codegen/fuser/cpu/fused_kernel.cpp
-  ${TORCH_SRC_DIR}/csrc/jit/api/module_save.cpp
   ${TORCH_SRC_DIR}/csrc/utils/byte_order.cpp
 )
 
 if(USE_DISTRIBUTED)
-  append_filelist("libtorch_distributed_base_sources" TORCH_SRCS)
-  if(NOT WIN32)
-    append_filelist("libtorch_distributed_extra_sources" TORCH_SRCS)
-  endif()
+  append_filelist("libtorch_distributed_sources" TORCH_SRCS)
 endif()
 
 if(USE_CUDA OR USE_ROCM)
@@ -537,39 +449,30 @@ if(USE_CUDA)
   list(APPEND Caffe2_GPU_CU_SRCS ${Caffe2_GPU_HIP_JIT_FUSERS_SRCS})
   add_library(caffe2_nvrtc SHARED ${ATen_NVRTC_STUB_SRCS})
   target_compile_definitions(caffe2_nvrtc PRIVATE TORCH_CUDA_BUILD_MAIN_LIB)
-  if(MSVC)
-    # Delay load nvcuda.dll so we can import torch compiled with cuda on a CPU-only machine
-    set(DELAY_LOAD_FLAGS "-DELAYLOAD:nvcuda.dll;delayimp.lib")
-  else()
-    set(DELAY_LOAD_FLAGS "")
-  endif()
-
-  target_link_libraries(caffe2_nvrtc PRIVATE caffe2::nvrtc ${DELAY_LOAD_FLAGS})
+  target_link_libraries(caffe2_nvrtc PRIVATE caffe2::nvrtc)
   install(TARGETS caffe2_nvrtc DESTINATION "${TORCH_INSTALL_LIB_DIR}")
   if(USE_NCCL)
     list(APPEND Caffe2_GPU_SRCS
       ${TORCH_SRC_DIR}/csrc/cuda/nccl.cpp)
   endif()
   if(USE_DISTRIBUTED)
-    append_filelist("libtorch_cuda_distributed_base_sources" Caffe2_GPU_SRCS)
-    if(NOT WIN32)
-      append_filelist("libtorch_cuda_distributed_extra_sources" Caffe2_GPU_SRCS)
-      set_source_files_properties(
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/cuda/utils.cpp
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/intra_node_comm.cpp
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/CudaDMAConnectivity.cpp
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/CUDASymmetricMemory.cu
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/CUDASymmetricMemoryOps.cu
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/CUDASymmetricMemoryUtils.cpp
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/GroupStreamGuard.cpp
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/NCCLSymmetricMemory.cu
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/nccl_extension.cu
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/ops/nccl_reduce_scatter_offset.cu
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/ops/nccl_all_to_all_nd.cu
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/cuda_mem_pool.cpp
-        PROPERTIES COMPILE_DEFINITIONS "PYTORCH_C10_DRIVER_API_SUPPORTED=1"
-      )
-    endif()
+    append_filelist("libtorch_cuda_distributed_sources" Caffe2_GPU_SRCS)
+    set_source_files_properties(
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/ProcessGroupNCCL.cpp
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/cuda/utils.cpp
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/intra_node_comm.cpp
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/CudaDMAConnectivity.cpp
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/CUDASymmetricMemory.cu
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/CUDASymmetricMemoryOps.cu
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/CUDASymmetricMemoryUtils.cpp
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/GroupStreamGuard.cpp
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/NCCLSymmetricMemory.cu
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/nccl_extension.cu
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/ops/nccl_reduce_scatter_offset.cu
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/ops/nccl_all_to_all_nd.cu
+      ${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/cuda_mem_pool.cpp
+      PROPERTIES COMPILE_DEFINITIONS "PYTORCH_C10_DRIVER_API_SUPPORTED=1"
+    )
 
     set(ASYNC_MM_FILE "${TORCH_SRC_DIR}/csrc/distributed/c10d/cuda/AsyncMM.cu")
     # Disable the warning to make cutlass warp-specialized cooperative kernel build for gcc-9
@@ -584,25 +487,6 @@ if(USE_CUDA)
     ${TORCH_ROOT}/aten/src/ATen/cuda/detail/LazyNVRTC.cpp
     PROPERTIES COMPILE_DEFINITIONS "NVRTC_SHORTHASH=${CUDA_NVRTC_SHORTHASH}"
   )
-  set_source_files_properties(${TORCH_SRC_DIR}/csrc/jit/passes/frozen_conv_add_relu_fusion.cpp PROPERTIES COMPILE_DEFINITIONS "USE_CUDA=1")
-  set_source_files_properties(${TORCH_SRC_DIR}/csrc/jit/codegen/cuda/interface.cpp PROPERTIES COMPILE_DEFINITIONS "USE_CUDA=1")
-endif()
-
-if(BUILD_ONEDNN_GRAPH)
-  list(APPEND Caffe2_CPU_SRCS
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/LlgaTensorImpl.cpp
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/graph_fuser.cpp
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/graph_rewriter.cpp
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/graph_helper.cpp
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/register_interface.cpp
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/decompose_silu.cpp
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/interface.cpp
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/kernel.cpp
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/defer_size_check.cpp
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/layout_propagation.cpp
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/prepare_binary.cpp
-    ${TORCH_SRC_DIR}/csrc/jit/codegen/onednn/guard_shape.cpp
-  )
 endif()
 
 if(USE_ROCM)
@@ -612,44 +496,7 @@ if(USE_ROCM)
       ${TORCH_SRC_DIR}/csrc/cuda/nccl.cpp)
   endif()
   if(USE_DISTRIBUTED)
-    append_filelist("libtorch_cuda_distributed_base_sources" Caffe2_HIP_SRCS)
-    if(NOT WIN32)
-      append_filelist("libtorch_cuda_distributed_extra_sources" Caffe2_HIP_SRCS)
-      # On ROCm the native async-TP GEMM is the CK-tile kernel in
-      # hip/AsyncMM.hip instead of the CUTLASS one in cuda/AsyncMM.cu. The .hip
-      # file always provides the async_input_mm symbol the op registration
-      # needs; the kernel itself (USE_ROCM_ASYNC_MM) needs gfx942/gfx950 in
-      # PYTORCH_ROCM_ARCH and the CK headers, which ATen adds to the include
-      # path only when CK SDPA or CK GEMM is enabled.
-      list(REMOVE_ITEM Caffe2_HIP_SRCS
-        ${TORCH_SRC_DIR}/csrc/distributed/c10d/cuda/AsyncMM.cu)
-      set(ASYNC_MM_HIP_FILE "${TORCH_SRC_DIR}/csrc/distributed/c10d/hip/AsyncMM.hip")
-      list(APPEND Caffe2_HIP_SRCS ${ASYNC_MM_HIP_FILE})
-      set(_have_async_mm_arch FALSE)
-      if((USE_FLASH_ATTENTION AND USE_ROCM_CK_SDPA) OR USE_ROCM_CK_GEMM)
-        foreach(ARCH gfx942 gfx950)
-          if("${ARCH}" IN_LIST PYTORCH_ROCM_ARCH)
-            set(_have_async_mm_arch TRUE)
-            break()
-          endif()
-        endforeach()
-      endif()
-      if(_have_async_mm_arch)
-        # ck_tile does not compile for every arch, so build the kernel for
-        # gfx942/gfx950 only.
-        set(_async_mm_no_arch_opts)
-        foreach(ARCH IN LISTS PYTORCH_ROCM_ARCH)
-          if(NOT ARCH MATCHES "^gfx9(42|50)$")
-            list(APPEND _async_mm_no_arch_opts "--no-offload-arch=${ARCH}")
-          endif()
-        endforeach()
-        set_source_files_properties(${ASYNC_MM_HIP_FILE} PROPERTIES
-          # USE_NEW_UNIFIED_FRAMEWORK=0: see CK_SDPA_EXTRA_HIPCC_OPTIONS in
-          # aten/src/ATen/CMakeLists.txt.
-          COMPILE_DEFINITIONS "USE_ROCM_ASYNC_MM;USE_NEW_UNIFIED_FRAMEWORK=0"
-          COMPILE_OPTIONS "${_async_mm_no_arch_opts}")
-      endif()
-    endif()
+    append_filelist("libtorch_cuda_distributed_sources" Caffe2_HIP_SRCS)
   endif()
   # caffe2_nvrtc's stubs to driver APIs are useful for HIP.
   # See NOTE [ ATen NVRTC Stub and HIP ]
@@ -663,65 +510,7 @@ endif()
 
 list(APPEND TORCH_SRCS
   ${TORCH_SRC_DIR}/csrc/api/src/cuda.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/data/datasets/mnist.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/data/samplers/distributed.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/data/samplers/random.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/data/samplers/sequential.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/data/samplers/stream.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/enum.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/imethod.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/serialize.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/jit.cpp
   ${TORCH_SRC_DIR}/csrc/api/src/mps.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/init.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/module.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/_functions.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/activation.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/adaptive.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/batchnorm.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/normalization.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/instancenorm.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/conv.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/dropout.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/distance.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/embedding.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/fold.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/linear.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/loss.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/padding.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/pixelshuffle.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/pooling.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/rnn.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/upsampling.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/transformer.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/modules/container/functional.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/activation.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/adaptive.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/batchnorm.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/embedding.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/instancenorm.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/normalization.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/conv.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/dropout.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/linear.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/padding.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/pooling.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/rnn.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/vision.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/nn/options/transformer.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/optim/adagrad.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/optim/adam.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/optim/adamw.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/optim/lbfgs.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/optim/optimizer.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/optim/rmsprop.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/optim/serialize.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/optim/sgd.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/optim/schedulers/lr_scheduler.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/optim/schedulers/step_lr.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/optim/schedulers/reduce_on_plateau_scheduler.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/serialize/input-archive.cpp
-  ${TORCH_SRC_DIR}/csrc/api/src/serialize/output-archive.cpp
   ${TORCH_SRC_DIR}/csrc/api/src/print.cpp
   ${TORCH_SRC_DIR}/csrc/api/src/xpu.cpp
 )
@@ -738,6 +527,12 @@ if(USE_MPS)
       file(TOUCH ${CMAKE_BINARY_DIR}/caffe2/aten/src/ATen/metallib_dummy.cpp)
       list(APPEND Caffe2_CPU_SRCS ${CMAKE_BINARY_DIR}/caffe2/aten/src/ATen/metallib_dummy.cpp)
   endif()
+endif()
+
+if(USE_ROCM)
+  pytorch_hipify_source_list(Caffe2_CPU_SRCS ${Caffe2_CPU_SRCS})
+  pytorch_hipify_source_list(Caffe2_HIP_SRCS ${Caffe2_HIP_SRCS})
+  pytorch_hipify_source_list(Caffe2_HIP_TEST_SRCS ${Caffe2_HIP_TEST_SRCS})
 endif()
 
 # NOTE [ Linking AVX and non-AVX files ]
@@ -783,7 +578,6 @@ set(Caffe2_CPU_SRCS ${Caffe2_CPU_SRCS_NON_AVX} ${Caffe2_CPU_SRCS_AVX2} ${Caffe2_
 # ==========================================================
 
 if(BUILD_LIBTORCHLESS)
-  find_library(TORCH_LIB torch PATHS $ENV{LIBTORCH_LIB_PATH} NO_DEFAULT_PATH)
   find_library(TORCH_CPU_LIB torch_cpu PATHS $ENV{LIBTORCH_LIB_PATH} NO_DEFAULT_PATH)
 
   if(USE_CUDA)
@@ -796,6 +590,10 @@ if(BUILD_LIBTORCHLESS)
 
   if(USE_XPU)
     find_library(TORCH_XPU_LIB torch_xpu PATHS $ENV{LIBTORCH_LIB_PATH} NO_DEFAULT_PATH)
+  endif()
+  if(USE_XPU AND USE_C10D_XCCL AND NOT TARGET torch::xccl)
+    add_library(torch_xccl INTERFACE)
+    add_library(torch::xccl ALIAS torch_xccl)
   endif()
   add_subdirectory(../torch torch)
   # ---[ Torch python bindings build
@@ -817,6 +615,8 @@ if(HAVE_SOVERSION)
       VERSION ${TORCH_VERSION} SOVERSION ${TORCH_SOVERSION})
 endif()
 torch_compile_options(torch_cpu)  # see cmake/public/utils.cmake
+target_link_options(torch_cpu PRIVATE
+  "$<$<PLATFORM_ID:Linux>:LINKER:--exclude-libs,libfbgemm.a>")
 
 if("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
   target_compile_options_if_supported(torch_cpu "-Wmissing-prototypes")
@@ -827,7 +627,7 @@ if("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
   endif()
   get_target_property(TORCH_CPU_SOURCES torch_cpu SOURCES)
   foreach(generated_file IN LISTS GENERATED_CXX_TORCH)
-    set_property(SOURCE ${generated_file} APPEND PROPERTY COMPILE_OPTIONS "-Wno-missing-prototypes" "-Wno-error=missing-prototypes" "-mllvm" "-openmp-opt-disable")
+    set_source_files_properties(${generated_file} PROPERTIES COMPILE_OPTIONS "-Wno-missing-prototypes;-Wno-error=missing-prototypes;-mllvm=-openmp-opt-disable")
   endforeach()
   foreach(source_file IN LISTS TORCH_CPU_SOURCES)
     get_filename_component(source_file "${source_file}" REALPATH)
@@ -846,10 +646,6 @@ if(USE_MPS)
   add_dependencies(torch_cpu metallibs)
   if(CAN_COMPILE_METAL)
     target_link_options(torch_cpu PRIVATE -Wl,-sectcreate,__TEXT,metal_basic,${CMAKE_CURRENT_BINARY_DIR}/aten/src/ATen/kernels_basic.metallib)
-    if(CAN_COMPILE_METAL_40)
-      target_link_options(torch_cpu PRIVATE -Wl,-sectcreate,__TEXT,metal_40,${CMAKE_CURRENT_BINARY_DIR}/aten/src/ATen/kernels_40.metallib)
-      target_compile_definitions(torch_cpu PRIVATE CAN_BUILD_METAL_4)
-    endif()
     if(CAN_COMPILE_METAL_41)
       target_link_options(torch_cpu PRIVATE -Wl,-sectcreate,__TEXT,metal_41,${CMAKE_CURRENT_BINARY_DIR}/aten/src/ATen/kernels_41.metallib)
       target_compile_definitions(torch_cpu PRIVATE CAN_BUILD_METAL_41)
@@ -915,34 +711,8 @@ if(CMAKE_COMPILER_IS_GNUCXX AND BUILD_LIBTORCH_CPU_WITH_DEBUG)
   target_compile_options(torch_cpu PRIVATE "-g")
 endif()
 
-if(USE_LLVM AND LLVM_FOUND)
-  llvm_map_components_to_libnames(LLVM_LINK_LIBS
-    support core analysis executionengine instcombine
-    scalaropts transformutils ${LLVM_TARGETS_TO_BUILD} orcjit)
-  target_link_libraries(torch_cpu PRIVATE ${LLVM_LINK_LIBS})
-endif(USE_LLVM AND LLVM_FOUND)
-
-# This is required for older versions of CMake, which don't allow
-# specifying add_library() without a list of source files
-set(DUMMY_EMPTY_FILE ${CMAKE_BINARY_DIR}/empty.cpp)
-
-if(MSVC)
-  set(DUMMY_FILE_CONTENT "__declspec(dllexport) int ignore_this_library_placeholder(){return 0;}")
-else()
-  set(DUMMY_FILE_CONTENT "")
-endif()
-
-# file(GENERATE) is copy-if-different, so re-configuring does not bump the
-# mtime and force a torch_cpu/torch relink.
-file(GENERATE OUTPUT ${DUMMY_EMPTY_FILE} CONTENT "${DUMMY_FILE_CONTENT}")
-
-# Wrapper library for people who link against torch and expect both CPU and CUDA support
-# Contains "torch_cpu" and "torch_cuda"
-add_library(torch ${DUMMY_EMPTY_FILE})
-if(HAVE_SOVERSION)
-  set_target_properties(torch PROPERTIES
-      VERSION ${TORCH_VERSION} SOVERSION ${TORCH_SOVERSION})
-endif()
+# Keep torch as a dependency aggregator without producing an empty library.
+add_library(torch INTERFACE)
 
 if(USE_ROCM)
   # Only .cu/.hip sources need LANGUAGE HIP; .cpp files compile as CXX.
@@ -958,8 +728,10 @@ endif()
 if(USE_ROCM)
   list(APPEND Caffe2_HIP_SRCS ${GENERATED_CXX_TORCH_CUDA})
   add_library(torch_hip ${Caffe2_HIP_SRCS})
-  # Use CXX linker (clang-cl) which handles MSVC-style link flags natively.
-  # HIP device code is compiled with -fno-gpu-rdc so no device link step needed.
+  target_compile_options(torch_hip PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${PROJECT_SOURCE_DIR}/cmake/hip_host_compiler_compat.h>")
+  # HIP device code is compiled with -fno-gpu-rdc, so there is no device link
+  # step and the C++ linker can drive this target.
   set_target_properties(torch_hip PROPERTIES LINKER_LANGUAGE CXX)
   if(USE_FLASH_ATTENTION OR USE_MEM_EFF_ATTENTION)
     target_link_libraries(torch_hip PRIVATE __caffe2_aotriton)
@@ -1033,6 +805,16 @@ elseif(USE_CUDA)
   # Compile with NVSHMEM
   # Default value of `USE_NVSHMEM` is set in CMakeLists.txt under root, to ON.
   if(USE_NVSHMEM)
+    if(NOT NVSHMEM_PY_DIR)
+      execute_process(
+        COMMAND "${Python_EXECUTABLE}" -c
+          "import importlib.util; s=importlib.util.find_spec('nvidia.nvshmem'); print(next(iter(s.submodule_search_locations)) if s and s.submodule_search_locations else '', end='')"
+        OUTPUT_VARIABLE NVSHMEM_PY_DIR
+        RESULT_VARIABLE _nvshmem_python_result)
+      if(NOT _nvshmem_python_result EQUAL 0)
+        set(NVSHMEM_PY_DIR "")
+      endif()
+    endif()
     message(STATUS "NVSHMEM_HOME set to:  '$ENV{NVSHMEM_HOME}'")
     message(STATUS "NVSHMEM wheel installed at:  '${NVSHMEM_PY_DIR}'")
     # Search order:
@@ -1063,7 +845,7 @@ elseif(USE_CUDA)
     message(STATUS "NVSHMEM_INCLUDE_DIR:  '${NVSHMEM_INCLUDE_DIR}'")
   endif()
 
-  # If NVSHMEM_LIBRARY is found, we build torch_cuda with NVSHMEM support.
+  # If NVSHMEM libraries are found, build torch_cuda with NVSHMEM support.
   if(NVSHMEM_HOST_LIB AND NVSHMEM_DEVICE_LIB AND NVSHMEM_INCLUDE_DIR)
     message(STATUS "NVSHMEM found, building with NVSHMEM support")
     include_directories(${NVSHMEM_INCLUDE_DIR})
@@ -1088,18 +870,20 @@ elseif(USE_CUDA)
         ${NVSHMEM_HOST_LIB}
         ${NVSHMEM_DEVICE_LIB}
     )
+    set_property(TARGET torch_nvshmem APPEND PROPERTY
+        INSTALL_RPATH "${_rpath_portable_origin}/../../nvidia/nvshmem/lib")
     target_compile_definitions(torch_cuda PUBLIC USE_NVSHMEM)
     target_compile_definitions(torch_nvshmem PUBLIC USE_NVSHMEM)
     target_link_libraries(torch_cuda PRIVATE torch_nvshmem)
     install(TARGETS torch_nvshmem EXPORT Caffe2Targets DESTINATION "${TORCH_INSTALL_LIB_DIR}")
+  elseif(USE_NVSHMEM)
+    message(FATAL_ERROR
+      "CUDA distributed builds require the NVSHMEM host library, device library, "
+      "and headers")
   else()
     message(STATUS "NVSHMEM not found, not building with NVSHMEM support.")
   endif()
 
-  if(USE_UCC)
-    target_link_libraries(torch_cuda PRIVATE __caffe2_ucc)
-    target_compile_definitions(torch_cuda PRIVATE USE_UCC)
-  endif()
   if(USE_FLASH_ATTENTION)
     target_compile_definitions(torch_cuda PRIVATE
         USE_FLASH_ATTENTION
@@ -1123,17 +907,6 @@ elseif(USE_CUDA)
   if(BUILD_LAZY_CUDA_LINALG)
     add_library(torch_cuda_linalg ${ATen_CUDA_LINALG_SRCS})
     target_compile_definitions(torch_cuda_linalg PRIVATE USE_CUDA BUILD_LAZY_CUDA_LINALG)
-    # Library order is important during static linking
-    # `torch::magma` should be mentioned before other CUDA
-    # to transitively include all symbols present in torch_cuda/torch_cpu
-    if(USE_MAGMA)
-      target_link_libraries(torch_cuda_linalg PRIVATE torch::magma)
-      # CUDAHooks reports version of MAGMA PyTorch was compiled against, i.e. needs to be able to include magma headers
-      get_target_property(HOOKS_INCLUDE_DIRECTORIES torch_cuda INCLUDE_DIRECTORIES)
-      if(NOT "${MAGMA_INCLUDE_DIR}" IN_LIST HOOKS_INCLUDE_DIRECTORIES)
-        set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/../aten/src/ATen/cuda/detail/CUDAHooks.cpp PROPERTIES INCLUDE_DIRECTORIES  "${MAGMA_INCLUDE_DIR}")
-      endif()
-    endif()
     target_link_libraries(torch_cuda_linalg PRIVATE
         torch_cpu
         torch_cuda
@@ -1148,12 +921,7 @@ elseif(USE_CUDA)
           CUDA::cusolver
       )
     endif()
-    # NS: TODO, is this really necessary?
-    if(USE_MAGMA AND CAFFE2_STATIC_LINK_CUDA)
-      target_link_libraries(torch_cuda_linalg PRIVATE
-          CUDA::culibos ${CMAKE_DL_LIBS})
-    endif()
-    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/../aten/src/ATen/native/cuda/LinearAlgebraStubs.cpp PROPERTIES COMPILE_DEFINITIONS "BUILD_LAZY_CUDA_LINALG")
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/../aten/src/ATen/native/cuda/LinearAlgebraStubs.cpp PROPERTIES COMPILE_FLAGS "-DBUILD_LAZY_CUDA_LINALG")
     install(TARGETS torch_cuda_linalg DESTINATION "${TORCH_INSTALL_LIB_DIR}")
   endif()
 
@@ -1172,9 +940,7 @@ elseif(USE_CUDA)
       PROPERTIES COMPILE_OPTIONS -Wno-deprecated-declarations)
   endif()
   # Set driver api defined for PeerToPeerAccess
-  if(NOT WIN32)
-    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/../aten/src/ATen/cuda/PeerToPeerAccess.cpp PROPERTIES COMPILE_DEFINITIONS "PYTORCH_C10_DRIVER_API_SUPPORTED=1")
-  endif()
+  set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/../aten/src/ATen/cuda/PeerToPeerAccess.cpp PROPERTIES COMPILE_FLAGS "-DPYTORCH_C10_DRIVER_API_SUPPORTED=1")
 
 endif()
 
@@ -1185,11 +951,14 @@ if(USE_XPU)
   list(APPEND Caffe2_XPU_SRCS ${TORCH_SRC_DIR}/csrc/inductor/aoti_runner/model_container_runner_xpu.cpp)
   add_library(torch_xpu ${Caffe2_XPU_SRCS})
   torch_compile_options(torch_xpu)  # see cmake/public/utils.cmake
+  target_link_options(torch_xpu PRIVATE
+    "$<$<PLATFORM_ID:Linux>:LINKER:--gc-sections>"
+    "$<$<PLATFORM_ID:Linux>:LINKER:--exclude-libs,libdnnl.a>")
   target_compile_definitions(torch_xpu PRIVATE USE_XPU)
 
   # ATen XPU implementation
   set(TORCH_XPU_OPS_DIR ${TORCH_ROOT}/third_party/torch-xpu-ops)
-  set(TORCH_XPU_OPS_REPO_URL https://github.com/intel/torch-xpu-ops.git)
+  set(TORCH_XPU_OPS_REPO_URL https://github.com/BakeLab/torch-xpu-ops.git)
   file(READ "${TORCH_ROOT}/third_party/xpu.txt" TORCH_XPU_OPS_REF)
   string(STRIP "${TORCH_XPU_OPS_REF}" TORCH_XPU_OPS_REF)
   string(LENGTH "${TORCH_XPU_OPS_REF}" _ref_length)
@@ -1206,6 +975,11 @@ if(USE_XPU)
       message(FATAL_ERROR "Fail to clone ${TORCH_XPU_OPS_REPO_URL}")
     endif()
   endif()
+  # Existing build trees must follow the configured fork as well.
+  execute_process(
+    COMMAND git remote set-url origin ${TORCH_XPU_OPS_REPO_URL}
+    WORKING_DIRECTORY ${TORCH_XPU_OPS_DIR}
+    COMMAND_ERROR_IS_FATAL ANY)
   execute_process(
     COMMAND git rev-parse HEAD
     WORKING_DIRECTORY ${TORCH_XPU_OPS_DIR}
@@ -1236,16 +1010,22 @@ if(USE_XPU)
       message(FATAL_ERROR "Fail to resolve torch-xpu-ops ref ${TORCH_XPU_OPS_REF}")
     endif()
   endif()
-  if(NOT TORCH_XPU_OPS_CURRENT_COMMIT STREQUAL TORCH_XPU_OPS_RESOLVED_COMMIT)
-    execute_process(
-      COMMAND git checkout --quiet --detach "${TORCH_XPU_OPS_RESOLVED_COMMIT}"
-      WORKING_DIRECTORY ${TORCH_XPU_OPS_DIR}
-      RESULT_VARIABLE _exitcode)
-    if(NOT _exitcode EQUAL 0)
-      message(FATAL_ERROR "Fail to checkout ${TORCH_XPU_OPS_REPO_URL} to ${TORCH_XPU_OPS_RESOLVED_COMMIT}")
-    endif()
+  # --force: the patch loop below leaves the tree dirty, so a plain checkout
+  # refuses to run on the next configure.
+  execute_process(
+    COMMAND git checkout --quiet --force --detach "${TORCH_XPU_OPS_RESOLVED_COMMIT}"
+    WORKING_DIRECTORY ${TORCH_XPU_OPS_DIR}
+    RESULT_VARIABLE _exitcode)
+  if(NOT _exitcode EQUAL 0)
+    message(FATAL_ERROR "Fail to checkout ${TORCH_XPU_OPS_REPO_URL} to ${TORCH_XPU_OPS_RESOLVED_COMMIT}")
   endif()
   set(TORCH_XPU_OPS_RESOLVED_COMMIT "${TORCH_XPU_OPS_RESOLVED_COMMIT}" PARENT_SCOPE)
+
+  # torch-xpu-ops is fetched at a pinned commit and still calls ATen
+  # quantization APIs that this tree no longer has. Re-apply the fixups after
+  # every checkout, since the checkout above resets the tree.
+  apply_third_party_patches(
+      "${TORCH_ROOT}/third_party/xpu_patches" "${TORCH_XPU_OPS_DIR}" torch-xpu-ops)
 
   set(TORCH_XPU_OPS_INCLUDE_DIRS
       ${TORCH_SRC_DIR}/csrc/api
@@ -1271,7 +1051,7 @@ if(USE_XPU)
   # 1. Sources in torch-xpu-ops depend on generated ATen headers.
   # 2. Using add_custom_command in torch-xpu-ops to define sycl device sources
   #    compilation. add_custom_command requires an explicit dependency.
-  list(APPEND ${Caffe2_XPU_INCLUDE} ${TORCH_XPU_OPS_DIR}/src/ATen/)
+  list(APPEND Caffe2_XPU_INCLUDE ${TORCH_XPU_OPS_DIR}/src)
   set(TORCH_XPU_OPS_PYTORCH_DEPS ATEN_CPU_FILES_GEN_TARGET)
 
   add_subdirectory(${TORCH_ROOT}/third_party/torch-xpu-ops
@@ -1279,11 +1059,13 @@ if(USE_XPU)
   if(NOT TARGET torch_xpu_ops)
     message(WARNING "Failed to include ATen XPU implementation target")
   else()
+    target_compile_definitions(torch_xpu_ops PRIVATE USE_XPU)
     # USE_C10D_XCCL to decide if XCCL backend is enabled in torch-xpu-ops build.
     if(USE_C10D_XCCL)
       target_compile_definitions(torch_xpu PUBLIC USE_C10D_XCCL)
+      target_link_libraries(torch_xpu_ops PRIVATE nlohmann)
     endif()
-    target_link_libraries(torch_xpu PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,torch_xpu_ops>)
+    target_link_libraries(torch_xpu PRIVATE torch_xpu_ops)
 
     # Set cached ${ATen_XPU_INCLUDE_DIRS} to torch
     include_directories(SYSTEM ${ATen_XPU_INCLUDE_DIRS})
@@ -1295,10 +1077,6 @@ if(USE_XPU)
   endif()
 endif()
 
-if(NOT MSVC AND USE_XNNPACK)
-  TARGET_LINK_LIBRARIES(torch_cpu PRIVATE fxdiv)
-endif()
-
 # ==========================================================
 # formerly-libtorch flags
 # ==========================================================
@@ -1308,13 +1086,6 @@ target_include_directories(torch_cpu PRIVATE
   ${TORCH_SRC_DIR}/csrc/api
   ${TORCH_SRC_DIR}/csrc/api/include)
 
-if(USE_CUDA AND MSVC)
-  # -INCLUDE is used to ensure torch_cuda is linked against in a project that relies on them.
-  # Related issue: https://github.com/pytorch/pytorch/issues/31611
-  target_link_libraries(torch_cuda INTERFACE "-INCLUDE:?warp_size@cuda@at@@YAHXZ")
-elseif(USE_ROCM AND MSVC)
-  target_link_libraries(torch_hip INTERFACE "-INCLUDE:?warp_size@cuda@at@@YAHXZ")
-endif()
 
 set(TH_CPU_INCLUDE
   # dense
@@ -1324,7 +1095,7 @@ set(TH_CPU_INCLUDE
   ${CMAKE_CURRENT_BINARY_DIR}/aten/src
 
   ${CMAKE_BINARY_DIR}/aten/src)
-  target_include_directories(torch_cpu PRIVATE ${TH_CPU_INCLUDE})
+target_include_directories(torch_cpu PRIVATE ${TH_CPU_INCLUDE})
 
 set(ATen_CPU_INCLUDE
   ${TORCH_ROOT}/aten/src
@@ -1332,24 +1103,20 @@ set(ATen_CPU_INCLUDE
   ${CMAKE_BINARY_DIR}/aten/src)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-  set_source_files_properties(
-    ${CMAKE_CURRENT_SOURCE_DIR}/../aten/src/ATen/native/QuantizedLinear.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../aten/src/ATen/native/RNN.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../aten/src/ATen/native/quantized/cpu/qlinear_prepack.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../aten/src/ATen/native/quantized/qlinear_unpack.cpp
-    PROPERTIES COMPILE_OPTIONS -Wno-deprecated-declarations)
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/../aten/src/ATen/native/RNN.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
 endif()
 
-if(USE_MKLDNN_ACL)
-  find_package(ACL REQUIRED)
-  target_include_directories(torch_cpu SYSTEM PRIVATE ${ACL_INCLUDE_DIRS})
-endif()
 
 target_include_directories(torch_cpu PRIVATE ${ATen_CPU_INCLUDE})
 
 target_include_directories(torch_cpu PRIVATE
   ${TORCH_SRC_DIR}/csrc
   ${TORCH_SRC_DIR}/headeronly)
+if(USE_ROCM)
+  target_include_directories(torch_cpu BEFORE PRIVATE
+    ${PYTORCH_HIPIFY_TORCH_DIR}/csrc
+    ${PYTORCH_HIPIFY_TORCH_DIR}/headeronly)
+endif()
 
 target_include_directories(torch_cpu PRIVATE
   ${TORCH_ROOT}/third_party/miniz-3.0.2)
@@ -1362,11 +1129,6 @@ if(USE_KINETO)
     ${TORCH_ROOT}/torch/csrc/profiler/kineto/libkineto/src)
 endif()
 
-target_include_directories(torch_cpu PRIVATE
-  ${TORCH_ROOT}/third_party/cpp-httplib)
-
-target_include_directories(torch_cpu PRIVATE
-  ${TORCH_ROOT}/third_party/nlohmann/include)
 
 # The native .pftrace encoder's only extra build dep (perfetto) is pulled in
 # just when the CUPTI stubs were generated above (CUPTI_STUBS_GENERATED): the
@@ -1397,18 +1159,29 @@ install(DIRECTORY
   "${TORCH_SRC_DIR}/headeronly"
   DESTINATION ${TORCH_INSTALL_INCLUDE_DIR}/torch
   FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp"
-  REGEX "/csrc/profiler/kineto$" EXCLUDE)
+    REGEX "/csrc/profiler/kineto$" EXCLUDE)
+if(USE_ROCM)
+  install(DIRECTORY
+    "${PYTORCH_HIPIFY_TORCH_DIR}/csrc"
+    "${PYTORCH_HIPIFY_TORCH_DIR}/headeronly"
+    DESTINATION ${TORCH_INSTALL_INCLUDE_DIR}/torch
+    FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp"
+    REGEX "/csrc/profiler/kineto$" EXCLUDE)
+endif()
 
+set(TORCH_HEADER_SRC_DIR "${TORCH_SRC_DIR}")
+if(USE_ROCM)
+  set(TORCH_HEADER_SRC_DIR "${PYTORCH_HIPIFY_TORCH_DIR}")
+endif()
 install(FILES
-  "${TORCH_SRC_DIR}/script.h"
-  "${TORCH_SRC_DIR}/extension.h"
-  "${TORCH_SRC_DIR}/custom_class.h"
-  "${TORCH_SRC_DIR}/library.h"
-  "${TORCH_SRC_DIR}/custom_class_detail.h"
+  "${TORCH_HEADER_SRC_DIR}/script.h"
+  "${TORCH_HEADER_SRC_DIR}/extension.h"
+  "${TORCH_HEADER_SRC_DIR}/custom_class.h"
+  "${TORCH_HEADER_SRC_DIR}/library.h"
+  "${TORCH_HEADER_SRC_DIR}/custom_class_detail.h"
   DESTINATION ${TORCH_INSTALL_INCLUDE_DIR}/torch)
 if(BUILD_TEST)
   add_subdirectory(${TORCH_ROOT}/test/cpp/jit ${CMAKE_BINARY_DIR}/test_jit)
-  add_subdirectory(${TORCH_ROOT}/test/cpp/lazy ${CMAKE_BINARY_DIR}/test_lazy)
   add_subdirectory(${TORCH_ROOT}/test/cpp/profiler ${CMAKE_BINARY_DIR}/test_profiler)
   add_subdirectory(${TORCH_ROOT}/test/inductor ${CMAKE_BINARY_DIR}/test_inductor)
   add_subdirectory(${TORCH_ROOT}/test/cpp/aoti_abi_check ${CMAKE_BINARY_DIR}/test_aoti_abi_check)
@@ -1419,18 +1192,6 @@ if(BUILD_TEST)
 
   if(USE_DISTRIBUTED)
     add_subdirectory(${TORCH_ROOT}/test/cpp/c10d ${CMAKE_BINARY_DIR}/test_cpp_c10d)
-    if(NOT WIN32)
-      add_subdirectory(${TORCH_ROOT}/test/cpp/dist_autograd ${CMAKE_BINARY_DIR}/dist_autograd)
-      add_subdirectory(${TORCH_ROOT}/test/cpp/rpc ${CMAKE_BINARY_DIR}/test_cpp_rpc)
-    endif()
-  endif()
-  add_subdirectory(${TORCH_ROOT}/test/cpp/api ${CMAKE_BINARY_DIR}/test_api)
-
-  if(USE_LLVM AND LLVM_FOUND)
-    add_subdirectory(
-      ${TORCH_ROOT}/test/mobile/nnc
-      ${CMAKE_BINARY_DIR}/test_mobile_nnc
-    )
   endif()
 endif()
 
@@ -1465,21 +1226,6 @@ if(USE_ROCM)
     USE_ROCM
     __HIP_PLATFORM_AMD__
     )
-  # NB: Massive hack.  torch/csrc/jit/codegen/fuser/codegen.cpp includes
-  # torch/csrc/jit/codegen/fuser/cuda/resource_strings.h which changes the
-  # strings depending on if you're __HIP_PLATFORM_AMD__ or not.
-  # But that file is in torch_cpu!  So, against all odds, this macro
-  # has to be set on torch_cpu too.  I also added it to torch for
-  # better luck
-  target_compile_definitions(torch_cpu PRIVATE
-    USE_ROCM
-    __HIP_PLATFORM_AMD__
-    )
-  target_compile_definitions(torch PRIVATE
-    USE_ROCM
-    __HIP_PLATFORM_AMD__
-    )
-
   if(USE_FLASH_ATTENTION)
     target_compile_definitions(torch_hip PRIVATE
         USE_FLASH_ATTENTION
@@ -1504,7 +1250,7 @@ if(USE_ROCM)
     # rocSHMEM >= 3.5.0 exports the device reduce used by Triton.
     if(rocshmem_FOUND AND rocshmem_VERSION VERSION_GREATER_EQUAL "3.5.0")
       # rocSHMEM upstream ships device code for a subset of AMD gfx targets only.
-      set(ROCSHMEM_SUPPORTED_ARCH gfx90a gfx942 gfx950 gfx1100 gfx1201 gfx1250)
+      set(ROCSHMEM_SUPPORTED_ARCH gfx950 gfx1201)
       set(_torch_rocshmem_build_arches)
       foreach(_arch ${PYTORCH_ROCM_ARCH})
         list(FIND ROCSHMEM_SUPPORTED_ARCH "${_arch}" _rocsmem_supported_idx)
@@ -1522,6 +1268,8 @@ if(USE_ROCM)
           "${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/NVSHMEMSymmetricMemoryKernels.cu"
           "${TORCH_SRC_DIR}/csrc/distributed/c10d/symm_mem/CUDASymmetricMemoryUtils.cpp"
         )
+        pytorch_hipify_source_list(
+          TORCH_ROCSHMEM_SRCS ${TORCH_ROCSHMEM_SRCS})
         set_source_files_properties(${TORCH_ROCSHMEM_SRCS} PROPERTIES LANGUAGE HIP)
 
         add_library(torch_rocshmem SHARED ${TORCH_ROCSHMEM_SRCS})
@@ -1584,18 +1332,12 @@ if(USE_ROCM)
   endif() #USE_NVSHMEM
 endif()
 
-# Pass USE_DISTRIBUTED to torch_cpu, as some codes in jit/pickler.cpp and
-# jit/unpickler.cpp need to be compiled only when USE_DISTRIBUTED is set
+# Pass USE_DISTRIBUTED to torch_cpu, as some code is compiled only when
+# USE_DISTRIBUTED is set.
 if(USE_DISTRIBUTED)
   target_compile_definitions(torch_cpu PUBLIC USE_DISTRIBUTED)
   if(USE_GLOO AND USE_C10D_GLOO)
     target_compile_definitions(torch_cpu PUBLIC USE_C10D_GLOO)
-  endif()
-  if(USE_UCC AND USE_C10D_UCC)
-    target_compile_definitions(torch_cpu PUBLIC USE_C10D_UCC)
-    if(USE_CUDA)
-      target_compile_definitions(torch_cuda PUBLIC USE_C10D_UCC)
-    endif()
   endif()
   if(USE_NCCL AND USE_C10D_NCCL)
     if(USE_ROCM)
@@ -1604,61 +1346,12 @@ if(USE_DISTRIBUTED)
       target_compile_definitions(torch_cuda PUBLIC USE_C10D_NCCL)
     endif()
   endif()
-  if(USE_MPI AND USE_C10D_MPI)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-      set_source_files_properties(
-        "${TORCH_SRC_DIR}/csrc/distributed/c10d/ProcessGroupMPI.cpp"
-        PROPERTIES COMPILE_OPTIONS -Wno-deprecated-declarations)
-    endif()
-    target_compile_definitions(torch_cpu PUBLIC USE_C10D_MPI)
-  endif()
-  # Pass USE_RPC in order to reduce use of
-  # #if defined(USE_DISTRIBUTED) && !defined(_WIN32)
-  # need to be removed when RPC is supported
-  if(NOT WIN32)
-    target_compile_definitions(torch_cpu PUBLIC USE_RPC)
-  endif()
-  # Pass USE_TENSORPIPE to torch_cpu as some parts of rpc/utils.cpp
-  # can only be compiled with USE_TENSORPIPE is set.
-  if(USE_TENSORPIPE)
-    target_compile_definitions(torch_cpu PUBLIC USE_TENSORPIPE)
-  endif()
 endif()
 
-if(${CAFFE2_LINK_LOCAL_PROTOBUF})
-  target_link_libraries(torch_cpu INTERFACE protobuf::libprotobuf)
-else()
-  target_link_libraries(torch_cpu PUBLIC protobuf::libprotobuf)
-endif()
-
-if(CAFFE2_USE_MKL AND USE_CUDA AND NOT MSVC)
-  # Note [Extra MKL symbols for MAGMA in torch_cpu]
-  #
-  # When we build CUDA libraries and link against MAGMA, MAGMA makes use of
-  # some BLAS symbols in its CPU fallbacks when it has no GPU versions
-  # of kernels.  Previously, we ensured the BLAS symbols were filled in by
-  # MKL by linking torch_cuda with BLAS, but when we are statically linking
-  # against MKL (when we do wheel builds), this actually ends up pulling in a
-  # decent chunk of MKL into torch_cuda, inflating our torch_cuda binary
-  # size by 8M.  torch_cpu exposes most of the MKL symbols we need, but
-  # empirically we determined that there are four which it doesn't provide.  If
-  # we link torch_cpu with these --undefined symbols, we can ensure they
-  # do get pulled in, and then we can avoid statically linking in MKL to
-  # torch_cuda at all!
-  #
-  # We aren't really optimizing for binary size on Windows (and this link
-  # line doesn't work on Windows), so don't do it there.
-  foreach(_symb IN ITEMS slaed0 daled0 dormql sormql zheevd cheevd)
-    target_link_options(torch_cpu PRIVATE "LINKER:--undefined=mkl_lapack_${_symb}")
-  endforeach()
-endif()
-
-target_link_libraries(torch_cpu PUBLIC c10)
+target_link_libraries(torch_cpu PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,c10>)
 target_link_libraries(torch_cpu PUBLIC ${Caffe2_PUBLIC_DEPENDENCY_LIBS})
 target_link_libraries(torch_cpu PRIVATE ${Caffe2_DEPENDENCY_LIBS})
 target_link_libraries(torch_cpu PRIVATE ${Caffe2_DEPENDENCY_WHOLE_LINK_LIBS})
-if(USE_MPI)
-  target_link_libraries(torch_cpu PRIVATE MPI::MPI_CXX)
 endif()
 target_include_directories(torch_cpu INTERFACE $<INSTALL_INTERFACE:include>)
 target_include_directories(torch_cpu PRIVATE ${Caffe2_CPU_INCLUDE})
@@ -1674,6 +1367,9 @@ if(USE_ROCM)
 endif()
 
 if(USE_XPU)
+  # DispatchStub includes an XPU slot only when USE_XPU is defined. Keep
+  # its layout and dispatch cases consistent across CPU and XPU targets.
+  target_compile_definitions(torch_cpu PUBLIC USE_XPU)
   target_compile_definitions(torch_xpu PRIVATE TORCH_XPU_BUILD_MAIN_LIB)
 endif()
 
@@ -1681,12 +1377,6 @@ set(EXPERIMENTAL_SINGLE_THREAD_POOL "0" CACHE STRING
   "Experimental option to use a single thread pool for inter- and intra-op parallelism")
 if("${EXPERIMENTAL_SINGLE_THREAD_POOL}")
   target_compile_definitions(torch_cpu PUBLIC AT_EXPERIMENTAL_SINGLE_THREAD_POOL=1)
-endif()
-
-if(MSVC AND BUILD_SHARED_LIBS)
-  # ONNX is linked statically and needs to be exported from this library
-  # to be used externally. Make sure that references match the export.
-  target_compile_definitions(torch_cpu PRIVATE ONNX_BUILD_MAIN_LIB)
 endif()
 
 caffe2_interface_library(torch_cpu torch_cpu_library)
@@ -1699,9 +1389,51 @@ elseif(USE_XPU)
   caffe2_interface_library(torch_xpu torch_xpu_library)
 endif()
 
-caffe2_interface_library(torch torch_library)
+add_library(torch_library INTERFACE)
+target_link_libraries(torch_library INTERFACE torch)
 
 install(TARGETS torch_cpu torch_cpu_library EXPORT Caffe2Targets DESTINATION "${TORCH_INSTALL_LIB_DIR}")
+
+if((LINUX OR APPLE) AND BUILD_SHARED_LIBS)
+  function(add_torch_compatibility_library compat_name owner_target)
+    add_library(${compat_name}_compat SHARED torch_compatibility.cpp)
+    set_target_properties(${compat_name}_compat PROPERTIES
+      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/compat"
+      LINKER_LANGUAGE CXX
+      OUTPUT_NAME ${compat_name})
+    add_dependencies(${compat_name}_compat ${owner_target})
+    if(APPLE)
+      target_link_libraries(${compat_name}_compat PRIVATE
+        "$<LINK_LIBRARY:NEEDED_LIBRARY,$<TARGET_FILE:${owner_target}>>")
+    else()
+      target_link_libraries(${compat_name}_compat PRIVATE
+        "$<LINK_LIBRARY:TORCH_COMPAT_NEEDED,$<TARGET_FILE:${owner_target}>>")
+    endif()
+    set(_compat_build_path
+      "${CMAKE_BINARY_DIR}/lib/${CMAKE_SHARED_LIBRARY_PREFIX}${compat_name}${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    add_custom_command(TARGET ${compat_name}_compat POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/lib"
+      COMMAND ${CMAKE_COMMAND} -E rm -f "${_compat_build_path}"
+      COMMAND ${CMAKE_COMMAND} -E create_symlink
+        "$<TARGET_FILE:${compat_name}_compat>" "${_compat_build_path}")
+    install(TARGETS ${compat_name}_compat DESTINATION "${TORCH_INSTALL_LIB_DIR}")
+  endfunction()
+
+  add_torch_compatibility_library(c10 torch_cpu)
+  add_torch_compatibility_library(torch torch_cpu)
+
+  if(LINUX)
+    if(USE_CUDA)
+      add_torch_compatibility_library(c10_cuda torch_cuda)
+    endif()
+    if(USE_ROCM)
+      add_torch_compatibility_library(c10_hip torch_hip)
+    endif()
+    if(USE_XPU)
+      add_torch_compatibility_library(c10_xpu torch_xpu)
+    endif()
+  endif()
+endif()
 
 if(USE_CUDA)
   install(TARGETS torch_cuda torch_cuda_library EXPORT Caffe2Targets DESTINATION "${TORCH_INSTALL_LIB_DIR}")
@@ -1713,16 +1445,16 @@ endif()
 
 install(TARGETS torch torch_library EXPORT Caffe2Targets DESTINATION "${TORCH_INSTALL_LIB_DIR}")
 
-target_link_libraries(torch PUBLIC torch_cpu_library)
+target_link_libraries(torch INTERFACE torch_cpu_library)
 
 if(USE_CUDA)
-  target_link_libraries(torch PUBLIC torch_cuda_library)
+  target_link_libraries(torch INTERFACE torch_cuda_library)
 elseif(USE_ROCM)
-  target_link_libraries(torch PUBLIC torch_hip_library)
+  target_link_libraries(torch INTERFACE torch_hip_library)
 endif()
 
 if(USE_XPU)
-  target_link_libraries(torch PUBLIC torch_xpu_library)
+  target_link_libraries(torch INTERFACE torch_xpu_library)
 endif()
 
 torch_optimize_layout_if_enabled(torch_cpu)
@@ -1735,15 +1467,6 @@ if(PRINT_CMAKE_DEBUG_INFO)
   print_target_properties(torch_cpu)
 endif()
 
-# Install PDB files for MSVC builds
-if(MSVC AND BUILD_SHARED_LIBS)
-  install(FILES $<TARGET_PDB_FILE:torch_cpu> DESTINATION "${TORCH_INSTALL_LIB_DIR}" OPTIONAL)
-  if(USE_CUDA)
-    install(FILES $<TARGET_PDB_FILE:torch_cuda> DESTINATION "${TORCH_INSTALL_LIB_DIR}" OPTIONAL)
-  elseif(USE_ROCM)
-    install(FILES $<TARGET_PDB_FILE:torch_hip> DESTINATION "${TORCH_INSTALL_LIB_DIR}" OPTIONAL)
-  endif()
-endif()
 
 # ---[ CUDA library.
 if(USE_CUDA)
@@ -1754,17 +1477,16 @@ if(USE_CUDA)
     target_link_libraries(torch_cpu PRIVATE torch::cudart)
   endif()
   target_link_libraries(torch_cuda INTERFACE torch::cudart)
-  target_link_libraries(torch_cuda PUBLIC c10_cuda)
-  if(TARGET torch::nvtx3)
-    target_link_libraries(torch_cuda PRIVATE torch::nvtx3)
-  else()
-    target_link_libraries(torch_cuda PUBLIC torch::nvtoolsext)
-  endif()
+  target_link_libraries(
+      torch_cuda PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,c10_cuda>)
+  target_link_libraries(torch_cuda PRIVATE torch::nvtx3)
 
   target_include_directories(
       torch_cuda INTERFACE $<INSTALL_INTERFACE:include>)
   target_include_directories(
       torch_cuda PRIVATE ${Caffe2_GPU_INCLUDE})
+  target_include_directories(
+      torch_cuda SYSTEM PRIVATE ${ATen_CUDA_SYSTEM_INCLUDE})
   target_link_libraries(
       torch_cuda PRIVATE ${Caffe2_CUDA_DEPENDENCY_LIBS})
 
@@ -1782,7 +1504,8 @@ endif()
 if(USE_XPU)
   target_link_libraries(torch_xpu INTERFACE torch::xpurt)
 
-  target_link_libraries(torch_xpu PUBLIC c10_xpu)
+  target_link_libraries(
+      torch_xpu PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,c10_xpu>)
 
   target_include_directories(
       torch_xpu INTERFACE $<INSTALL_INTERFACE:include>)
@@ -1790,62 +1513,17 @@ if(USE_XPU)
       torch_xpu PRIVATE ${Caffe2_XPU_INCLUDE})
   target_link_libraries(
       torch_xpu PRIVATE ${Caffe2_XPU_DEPENDENCY_LIBS})
+  if(TORCH_XPU_UMF_LIBRARY)
+    target_link_libraries(torch_xpu PRIVATE
+      LINKER:--push-state,--no-as-needed
+      ${TORCH_XPU_UMF_LIBRARY}
+      LINKER:--pop-state)
+  endif()
 
   # Ensure that torch_cpu is ready before being linked by torch_xpu.
   add_dependencies(torch_xpu torch_cpu)
 
-  if(MSVC)
-    target_link_libraries(torch_xpu PUBLIC torch_cpu_library)
-  else()
-    include(CheckLinkerFlag)
-
-    # Check whether the compiler supports '--no-as-needed' and '--as-needed'
-    check_linker_flag(CXX "-Wl,--no-as-needed" HAVE_NO_AS_NEEDED)
-    check_linker_flag(CXX "-Wl,--as-needed" HAVE_AS_NEEDED)
-
-    if(HAVE_NO_AS_NEEDED AND HAVE_AS_NEEDED)
-      target_link_libraries(torch_xpu PRIVATE
-          "-Wl,--no-as-needed,\"$<TARGET_FILE:torch_cpu>\" -Wl,--as-needed")
-    else()
-      target_link_libraries(torch_xpu PRIVATE "$<TARGET_FILE:torch_cpu>")
-    endif()
-  endif()
-endif()
-
-target_link_libraries(torch_cpu PRIVATE flatbuffers)
-
-# Note [Global dependencies]
-# Some libraries (e.g. OpenMPI) like to dlopen plugins after they're initialized,
-# and they assume that all of their symbols will be available in the global namespace.
-# On the other hand we try to be good citizens and avoid polluting the symbol
-# namespaces, so libtorch is loaded with all its dependencies in a local scope.
-# That usually leads to missing symbol errors at run-time, so to avoid a situation like
-# this we have to preload those libs in a global namespace.
-if(BUILD_SHARED_LIBS)
-  add_library(torch_global_deps SHARED ${TORCH_SRC_DIR}/csrc/empty.c)
-  if(HAVE_SOVERSION)
-    set_target_properties(torch_global_deps PROPERTIES
-        VERSION ${TORCH_VERSION} SOVERSION ${TORCH_SOVERSION})
-  endif()
-  set_target_properties(torch_global_deps PROPERTIES LINKER_LANGUAGE C)
-  if(USE_MPI)
-    target_link_libraries(torch_global_deps MPI::MPI_CXX)
-  endif()
-  if(CAFFE2_USE_MKL)
-    target_link_libraries(torch_global_deps caffe2::mkl)
-  endif()
-  # The CUDA libraries are linked here for a different reason: in some
-  # cases we load these libraries with ctypes, and if they weren't opened
-  # with RTLD_GLOBAL, we'll do the "normal" search process again (and
-  # not find them, because they're usually in non-standard locations)
-  if(USE_CUDA)
-    target_link_libraries(torch_global_deps ${Caffe2_PUBLIC_CUDA_DEPENDENCY_LIBS})
-    target_link_libraries(torch_global_deps torch::cudart)
-    if(TARGET torch::nvtoolsext)
-      target_link_libraries(torch_global_deps torch::nvtoolsext)
-    endif()
-  endif()
-  install(TARGETS torch_global_deps DESTINATION "${TORCH_INSTALL_LIB_DIR}")
+  target_link_libraries(torch_xpu PRIVATE torch_cpu)
 endif()
 
 # ---[ Caffe2 HIP sources.
@@ -1876,9 +1554,10 @@ if(USE_ROCM)
   endif()
 
   # Since PyTorch files contain HIP headers, these flags are required for the necessary definitions to be added.
-  target_compile_options(torch_hip PUBLIC ${HIP_CXX_FLAGS})  # experiment
+  target_compile_options(torch_hip PRIVATE ${HIP_CXX_FLAGS})
 
-  target_link_libraries(torch_hip PUBLIC c10_hip)
+  target_link_libraries(
+      torch_hip PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,c10_hip>)
 
   # TODO: Cut this over to ATEN_HIP_FILES_GEN_LIB.  At the moment, we
   # only generate CUDA files
@@ -1897,9 +1576,19 @@ if(USE_ROCM)
     target_link_libraries(torch_hip PRIVATE ck_gemm)
   endif()
 
+  if(UNIX AND NOT APPLE)
+    target_link_options(torch_hip PRIVATE
+      "LINKER:--exclude-libs,libck_sdpa.a"
+      "LINKER:--exclude-libs,libck_gemm.a")
+  endif()
+
   if(USE_MSLK)
     if(USE_ROCM)
       target_link_libraries(torch_hip PRIVATE mslk)
+      if(UNIX AND NOT APPLE)
+        target_link_options(torch_hip PRIVATE
+          "LINKER:--exclude-libs,libmslk.a")
+      endif()
     endif()
   endif()
   # Since PyTorch files contain HIP headers, this is also needed to capture the includes.
@@ -1908,24 +1597,14 @@ if(USE_ROCM)
   target_include_directories(torch_hip INTERFACE $<INSTALL_INTERFACE:include>)
 endif()
 
-if(BUILD_STATIC_RUNTIME_BENCHMARK)
-  add_subdirectory(${TORCH_ROOT}/benchmarks/static_runtime ${PROJECT_BINARY_DIR}/bin)
-  add_executable(static_runtime_bench "${STATIC_RUNTIME_BENCHMARK_SRCS}")
-  add_executable(static_runtime_test "${STATIC_RUNTIME_TEST_SRCS}")
-  target_link_libraries(static_runtime_bench torch_library benchmark)
-  target_link_libraries(static_runtime_test torch_library gtest_main gtest)
-endif()
-
 # The vec tests compare vectorized code and scalar references compiled in the
 # same file, often from the same source (e.g. complex division): contracting
 # them into FMAs differently would round them differently. This also applies
 # to the vectorized code under test, which is inlined, unlike in kernels, which
 # keep the compiler's default.
-if(NOT MSVC)
-  set_property(
-    SOURCE ${TORCH_ROOT}/aten/src/ATen/test/vec_test_all_types.cpp
-    APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
-endif()
+set_property(
+  SOURCE ${TORCH_ROOT}/aten/src/ATen/test/vec_test_all_types.cpp
+  APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 
 # ---[ Test binaries.
 if(BUILD_TEST)
@@ -1936,42 +1615,33 @@ if(BUILD_TEST)
         list(GET CPU_CAPABILITY_NAMES ${i} CPU_CAPABILITY)
         list(GET CPU_CAPABILITY_FLAGS ${i} FLAGS)
         separate_arguments(FLAGS UNIX_COMMAND "${FLAGS}")
-        # Build vec with minimal dependencies on all platforms but Windows
-        if(NOT MSVC)
-          add_executable(${test_name}_${CPU_CAPABILITY} "${test_src}" ../aten/src/ATen/native/quantized/AffineQuantizerBase.cpp)
-          # TODO: Get rid of c10 dependency (which is only needed for the implementation of AT_ERROR)
-          target_link_libraries(${test_name}_${CPU_CAPABILITY} c10 sleef gtest_main nlohmann)
-          if(USE_FBGEMM)
-            target_link_libraries(${test_name}_${CPU_CAPABILITY} fbgemm)
+        # Build vec with minimal dependencies.
+        add_executable(${test_name}_${CPU_CAPABILITY} "${test_src}")
+        # TODO: Get rid of c10 dependency (which is only needed for the error macros)
+        target_link_libraries(${test_name}_${CPU_CAPABILITY} c10 sleef gtest_main nlohmann)
+        if(USE_FBGEMM)
+          target_link_libraries(${test_name}_${CPU_CAPABILITY} fbgemm)
+        endif()
+        if(USE_ASAN)
+          if(TARGET Sanitizer::address)
+            target_link_libraries(${test_name}_${CPU_CAPABILITY} Sanitizer::address)
           endif()
-          if(USE_ASAN)
-            if(TARGET Sanitizer::address)
-              target_link_libraries(${test_name}_${CPU_CAPABILITY} Sanitizer::address)
-            endif()
-            # Skip UBSan on ROCm: see cmake/Dependencies.cmake (UBSan + ASAN
-            # on ROCm Clang produces misaligned ASAN globals that abort).
-            if(TARGET Sanitizer::undefined AND NOT USE_ROCM)
-              target_link_libraries(${test_name}_${CPU_CAPABILITY} Sanitizer::undefined)
-            endif()
-          endif()
-          if(USE_LSAN AND TARGET Sanitizer::leak)
-            target_link_libraries(${test_name}_${CPU_CAPABILITY} Sanitizer::leak)
-          endif()
-          if(USE_TSAN AND TARGET Sanitizer::thread)
-            target_link_libraries(${test_name}_${CPU_CAPABILITY} Sanitizer::thread)
-          endif()
-        else()
-          add_executable(${test_name}_${CPU_CAPABILITY} "${test_src}")
-          target_link_libraries(${test_name}_${CPU_CAPABILITY} torch_library sleef gtest_main)
+        endif()
+        if(USE_UBSAN AND TARGET Sanitizer::undefined)
+          target_link_libraries(${test_name}_${CPU_CAPABILITY} Sanitizer::undefined)
+        endif()
+        if(USE_LSAN AND TARGET Sanitizer::leak)
+          target_link_libraries(${test_name}_${CPU_CAPABILITY} Sanitizer::leak)
+        endif()
+        if(USE_TSAN AND TARGET Sanitizer::thread)
+          target_link_libraries(${test_name}_${CPU_CAPABILITY} Sanitizer::thread)
         endif()
         target_include_directories(${test_name}_${CPU_CAPABILITY} PRIVATE $<INSTALL_INTERFACE:include>)
         target_include_directories(${test_name}_${CPU_CAPABILITY} PRIVATE $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/include>)
         target_include_directories(${test_name}_${CPU_CAPABILITY} PRIVATE ${ATen_CPU_INCLUDE})
         target_compile_definitions(${test_name}_${CPU_CAPABILITY} PRIVATE CPU_CAPABILITY=${CPU_CAPABILITY}  CPU_CAPABILITY_${CPU_CAPABILITY})
         target_compile_options(${test_name}_${CPU_CAPABILITY} PRIVATE  ${FLAGS})
-        if(NOT MSVC)
-              target_compile_options(${test_name}_${CPU_CAPABILITY} PRIVATE -Wno-ignored-qualifiers)
-        endif(NOT MSVC)
+        target_compile_options(${test_name}_${CPU_CAPABILITY} PRIVATE -Wno-ignored-qualifiers)
         add_test(NAME ${test_name}_${CPU_CAPABILITY} COMMAND $<TARGET_FILE:${test_name}_${CPU_CAPABILITY}>)
     endforeach()
   endforeach()
@@ -1980,9 +1650,7 @@ if(BUILD_TEST)
     get_filename_component(test_name ${test_src} NAME_WE)
     add_executable(${test_name} "${test_src}")
     target_link_libraries(${test_name} torch_library gtest_main gtest gmock)
-    if(NOT MSVC)
-      target_link_libraries(${test_name} stdc++)
-    endif()
+    target_link_libraries(${test_name} stdc++)
     target_include_directories(${test_name} PRIVATE $<INSTALL_INTERFACE:include>)
     target_include_directories(${test_name} PRIVATE $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/include>)
     target_include_directories(${test_name} PRIVATE ${Caffe2_CPU_INCLUDE})
@@ -1990,10 +1658,6 @@ if(BUILD_TEST)
     if(INSTALL_TEST)
       set_target_properties(${test_name} PROPERTIES INSTALL_RPATH "${CMAKE_INSTALL_RPATH}:${_rpath_portable_origin}/../lib")
       install(TARGETS ${test_name} DESTINATION test)
-      # Install PDB files for MSVC builds
-      if(MSVC AND BUILD_SHARED_LIBS)
-        install(FILES $<TARGET_PDB_FILE:${test_name}> DESTINATION test OPTIONAL)
-      endif()
     endif()
   endforeach()
 
@@ -2011,11 +1675,7 @@ if(BUILD_TEST)
       if(INSTALL_TEST)
         set_target_properties(${test_name} PROPERTIES INSTALL_RPATH "${CMAKE_INSTALL_RPATH}:${_rpath_portable_origin}/../lib")
         install(TARGETS ${test_name} DESTINATION test)
-        # Install PDB files for MSVC builds
-        if(MSVC AND BUILD_SHARED_LIBS)
-          install(FILES $<TARGET_PDB_FILE:${test_name}> DESTINATION test OPTIONAL)
         endif()
-      endif()
     endforeach()
   endif()
 
@@ -2033,11 +1693,7 @@ if(BUILD_TEST)
       if(INSTALL_TEST)
         set_target_properties(${test_name} PROPERTIES INSTALL_RPATH "${CMAKE_INSTALL_RPATH}:${_rpath_portable_origin}/../lib")
         install(TARGETS ${test_name} DESTINATION test)
-        # Install PDB files for MSVC builds
-        if(MSVC AND BUILD_SHARED_LIBS)
-          install(FILES $<TARGET_PDB_FILE:${test_name}> DESTINATION test OPTIONAL)
         endif()
-      endif()
     endforeach()
   endif()
 
@@ -2085,19 +1741,7 @@ if(BUILD_TEST)
   endif()
 endif()
 
-if(MSVC)
-  # This is used to enable the conforming lambda processor in MSVC
-  # Which allows us to capture constexpr in lambdas
-  # Note that this will be turned on by default for std=c++20 and above
-  # This should be applied globally when https://github.com/pytorch/pytorch/issues/92600 is fixed
-  foreach(tmp ${MEM_EFF_ATTENTION_CUDA_SOURCES})
-    # MEM_EFF_ATTENTION_CUDA is populated in pytorch/aten/src/ATen/CMakeLists.txt
-    # We iterate over these files, updating paths and adding the compile flag
-    FILE(RELATIVE_PATH tmp_path "${PROJECT_SOURCE_DIR}" "${tmp}")
-    SET(tmp_path "../${tmp_path}")
-    set_source_files_properties(${tmp_path} PROPERTIES COMPILE_FLAGS "-Xcompiler /Zc:lambda")
-  endforeach()
-elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   # CUTLASS defines unused host helpers in generated kernels. Keep the warning,
   # but do not promote this third-party diagnostic to an error.
   foreach(tmp ${MEM_EFF_ATTENTION_CUDA_SOURCES})
@@ -2108,5 +1752,4 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         ${tmp_path} PROPERTIES COMPILE_OPTIONS "-Xcompiler=-Wno-error=unused-function")
     endif()
   endforeach()
-endif()
 endif()

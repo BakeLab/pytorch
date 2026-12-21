@@ -7,14 +7,9 @@
 #include <ATen/native/mps/operations/ScanKernel.h>
 #include <utility>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/_cummax_helper_native.h>
 #include <ATen/ops/_cummin_helper_native.h>
 #include <ATen/ops/_logcumsumexp_native.h>
-#endif
 #include <fmt/format.h>
 
 namespace at::native {
@@ -269,7 +264,7 @@ static bool strided_decoupled_supports_vec(int64_t vec) {
 
 // Single-pass decoupled look-back for a narrow-stride outer scan over
 // [n_orows, axis_size, VEC] contiguous: 1 dispatch, 1 read + 1 write, no global
-// reduce->carry barrier. Float-accumulate dtypes only; gated to macOS 15+.
+// reduce->carry barrier. Float-accumulate dtypes only.
 static void scan_strided_decoupled_mps_impl(const Tensor& input,
                                             const Tensor& output,
                                             int64_t wrapped_dim,
@@ -570,11 +565,11 @@ void scan_simple_mps_impl(const Tensor& self, const Tensor& output, int64_t dim,
       self.scalar_type() == ScalarType::BFloat16;
 
   // Float scans use the single-pass decoupled look-back on Apple9+ (M3 and
-  // newer) running macOS 15+. The look-back hands a carry between threadgroups
-  // via device-memory atomics, relying on cross-threadgroup ordering (a device
-  // seq_cst fence) and forward progress that Apple8/M2 and older do not honor
-  // reliably. macOS 14 (no device fence), older GPUs, and deterministic mode (timing-
-  // dependent carry fold) use the deterministic multi-block kernels instead.
+  // newer). The look-back hands a carry between threadgroups via device-memory
+  // atomics, relying on cross-threadgroup ordering (a device seq_cst fence) and
+  // forward progress that Apple8/M2 and older do not honor reliably. Older GPUs
+  // and deterministic mode (timing-dependent carry fold) use the deterministic
+  // multi-block kernels instead.
   const bool use_lookback = float_accum && is_apple_family_or_newer(AppleGPUFamily::APPLE_9_PLUS) &&
       !globalContext().deterministicAlgorithms();
 

@@ -25,6 +25,7 @@
 
 #include <torch/csrc/distributed/c10d/nccl2/Logging.hpp>
 #include <torch/csrc/distributed/c10d/nccl2/WindowNCCL.hpp>
+#include <chrono>
 
 namespace c10d::nccl2 {
 
@@ -517,13 +518,10 @@ c10::intrusive_ptr<::c10d::Window> ProcessGroupNCCL::new_window(
 }
 
 bool ProcessGroupNCCL::supportsWindow() const {
-#if NCCL_VERSION_CODE >= NCCL_VERSION(2, 29, 0)
+  // Headers are 2.30 or later, but the library loaded at runtime need not be.
   int runtime_version = 0;
   return ncclGetVersion(&runtime_version) == ncclSuccess &&
       runtime_version >= NCCL_VERSION(2, 29, 0);
-#else
-  return false;
-#endif
 }
 
 // ---------------------------------------------------------------------------

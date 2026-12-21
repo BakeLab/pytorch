@@ -648,7 +648,7 @@ class UserFunctionVariable(BaseUserFunctionVariable):
 
     def __init__(
         self,
-        fn: types.FunctionType | torch.jit.ScriptFunction,  # type: ignore[type-arg]
+        fn: types.FunctionType,
         is_constant: bool = False,
         **kwargs: Any,
     ) -> None:
@@ -661,7 +661,7 @@ class UserFunctionVariable(BaseUserFunctionVariable):
 
         # TODO putting this here to avoid duplication, because we could hit this
         # from several paths (e.g., SuperVariable or `tp_getattro_impl`s).
-        if not isinstance(fn, (types.FunctionType, torch.jit.ScriptFunction)):
+        if not isinstance(fn, types.FunctionType):
             unimplemented(
                 gb_type="can't handle functions not implemented in python ",
                 context=f"{fn}",
@@ -1457,35 +1457,9 @@ class LocalGeneratorObjectVariable(VariableTracker):
             finally:
                 tracer.exn_vt_stack.pop_segment()
         except ObservedUserStopIteration:
-            # PEP 479: pre-3.12 has no STOPITERATION_ERROR opcode, so convert a
-            # StopIteration that escapes the generator body to RuntimeError here
-            # at the frame boundary. https://github.com/python/cpython/pull/99006
             # A normal return sets FRAME_CLEARED and raises a synthetic
-            # StopIteration to signal exhaustion; that one must stay a
-            # StopIteration, so only convert when the body was still executing.
-            was_executing = tracer.frame_state == FrameState.FRAME_EXECUTING
+            # StopIteration to signal exhaustion.
             tracer.frame_state = FrameState.FRAME_COMPLETED
-            if sys.version_info < (3, 12) and was_executing:
-                # Match CPython's _PyErr_FormatFromCause: set __context__ and
-                # __cause__ directly rather than pushing onto the exception
-                # stack (which must stay balanced -- genobject.c pops the
-                # generator's gi_exc_state before the conversion runs, so the
-                # caller's stack is left unchanged). do_raise sets __cause__;
-                # set __context__ first so set_exception_obj's implicit chaining
-                # leaves it untouched.
-                prev = tracer.exn_vt_stack.get_raised_exception()
-                rt = VariableTracker.build(tx, RuntimeError).call_function(
-                    tx,
-                    [VariableTracker.build(tx, "generator raised StopIteration")],
-                    {},
-                )
-                rt.call_method(
-                    tx,
-                    "__setattr__",
-                    [ConstantVariable.create("__context__"), prev],
-                    {},
-                )
-                tx.do_raise(rt, prev)
             raise
         except ObservedException:
             # An exception propagating out of the generator frame finishes it,
@@ -2114,6 +2088,9 @@ class UserMethodVariable(BaseUserFunctionVariable):  # noqa: RVT001
             )
             if reconstructed is not None:
                 return reconstructed
+        if isinstance(self.im_func, WrapperUserFunctionVariable):
+            # Wrappers must preserve their own tracing and nested-compile policy.
+            return self.im_func.call_function(tx, [self.im_self, *args], kwargs)
         # method_call calls im_func with im_self prepended. Inline this VT
         # rather than im_func so a nested graph break resumes the bound method;
         # self_args() supplies im_self.
@@ -2835,7 +2812,6 @@ def _device_setters() -> dict[Any, str]:
         torch.xpu.set_device: "torch.xpu.set_device",
         torch.accelerator.set_device_index: "torch.accelerator.set_device_index",
         torch.accelerator.set_device_idx: "torch.accelerator.set_device_idx",
-        torch.mtia.set_device: "torch.mtia.set_device",
     }
 
 
@@ -3388,9 +3364,8 @@ class WrappedSkipFunctionVariable(
 class WrapperUserFunctionVariable(BaseUserFunctionVariable):
     """
     Used to represent a wrapper object that contains the actual callable as an
-    attribute. For example, torch.jit.script/trace have the original function at
-    their _torchdynamo_inline attribute. Similarly, functions with
-    __script_if_tracing_wrapper have the original attr at "__original_fn".
+    attribute. Compiler wrappers expose the original function through their
+    _torchdynamo_inline attribute.
 
     The VT stands for the wrapper, not the inline target: attributes resolve
     through the wrapper's real type and instance __dict__, as in CPython.
@@ -3409,8 +3384,6 @@ class WrapperUserFunctionVariable(BaseUserFunctionVariable):
         return self.wrapper_obj.__name__
 
     def get_qualname(self) -> str:
-        # Before 3.11 the base falls back to co_name, since code objects have no
-        # co_qualname; the wrapper carries the real qualname either way.
         qualname = getattr(self.wrapper_obj, "__qualname__", None)
         return super().get_qualname() if qualname is None else qualname
 
@@ -3512,8 +3485,7 @@ class WrapperUserFunctionVariable(BaseUserFunctionVariable):
 
         all_args = self.self_args() + list(args)
         # Do not resume inside _torchdynamo_inline when the wrapper changes call
-        # semantics. Inner torch.compile preserves options such as fullgraph,
-        # while ScriptFunction must preserve TorchScript semantics.
+        # semantics. Inner torch.compile preserves options such as fullgraph.
         # Skip this for recursive calls to the same compiled function
         # (the wrapper's original callable matches the root frame's code).
         is_inner_torch_compile = (
@@ -3530,10 +3502,7 @@ class WrapperUserFunctionVariable(BaseUserFunctionVariable):
         )
         polyfill = (
             polyfills.getattr_and_trace_no_nested_graph_breaks
-            if (
-                is_inner_torch_compile
-                or isinstance(self.wrapper_obj, torch.jit.ScriptFunction)
-            )
+            if is_inner_torch_compile
             else polyfills.getattr_and_trace
         )
         return VariableTracker.build(

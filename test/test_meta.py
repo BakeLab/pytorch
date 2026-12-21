@@ -465,7 +465,7 @@ def assert_ref_meta_equal(test_case, func, meta_rs, rs, msg_callable):
 # lists at the end of a test suite run.  The intended usage looks like this:
 #
 # 1. Run `PYTORCH_COLLECT_EXPECT=1 python test/test_meta.py` on a CUDA build
-#    of PyTorch that has LAPACK/MAGMA installed.  You can filter `-k test_meta`
+#    of PyTorch that has LAPACK installed.  You can filter `-k test_meta`
 #    or `-k test_dispatch_meta` to only focus on one or another list
 # 2. Given the printed skip/xfail list, add them to the corresponding lists;
 #    torch.* entries go in meta_function and aten.* entries go in meta_dispatch.
@@ -726,7 +726,6 @@ meta_function_skips = {
     torch.nn.functional.binary_cross_entropy : {bf16, f64, f32, f16},
     torch.nn.functional.dropout3d : {bf16, f64, f32, f16},
     torch.nn.functional.local_response_norm : {bf16, f64, f32, f16},
-    torch.svd : {c128, c64},
     torch.take_along_dim : {bf16, i8, i64, u8, c128, b8, f64, i16, i32, f32, f16, c64},
     torch.vstack : {bf16, i8, c32, i64, u8, c128, b8, f64, i16, i32, f32, f16, c64},
     torch.diff : {b8},
@@ -778,7 +777,6 @@ meta_function_device_skips['cuda'] = {
     torch.nn.functional.cross_entropy: {f16},
     torch.nn.functional.interpolate: {f16},
     torch.nn.functional.nll_loss: {f16},
-    torch.svd: {f32, f64},
 }
 
 # This is a __torch_function__ mode that, when enabled, interposes every
@@ -808,12 +806,9 @@ class MetaCrossRefFunctionMode(torch.overrides.TorchFunctionMode):
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
 
-        if (
-            torch.jit.is_tracing() or isinstance(func, torch.ScriptMethod) or
-            # meta converter doesn't work correctly when no_dispatch() is on, so
-            # skip running the crossref test in this case
-            torch._C._dispatch_tls_local_exclude_set().has(torch._C.DispatchKey.Python)
-        ):
+        # meta converter doesn't work correctly when no_dispatch() is on, so
+        # skip running the crossref test in this case
+        if torch._C._dispatch_tls_local_exclude_set().has(torch._C.DispatchKey.Python):
             return func(*args, **kwargs)
 
         if self.dtype in meta_function_skips.get(func, set()):
@@ -1724,10 +1719,6 @@ class TestMetaCore(TestCase):
     # CUDA-referenced tests live in TestMetaCudaRef instead.
     hw_classification = HardwareClassification.GENERIC
 
-    def test_empty_quantized(self):
-        r = torch.empty(2 ** 52, device='meta', dtype=torch.qint8)
-        self.assertEqual(r.device.type, 'meta')
-
     def test_nan_to_num(self):
         t = torch.tensor([float('nan'), float('inf'), -float('inf'), 3.14], device='meta')
         r = t.nan_to_num()
@@ -1934,6 +1925,17 @@ class TestMetaCore(TestCase):
         # aten.fill returns a new tensor
         r2 = torch.ops.aten.fill(inps, 1.0)
         self.assertNotEqual(id(inps), id(r2))
+
+    def test_cdist_forward(self, device):
+        to_meta = MetaConverter()
+        x1 = torch.rand([3, 2], device=device)
+        x2 = torch.rand([2, 2], device=device)
+        p = 2.0
+        for compute_mode in (None, 1, 2):
+            ref = aten._cdist_forward.default(x1, x2, p, compute_mode)
+            res = aten._cdist_forward.default(to_meta(x1), to_meta(x2), p, compute_mode)
+            self.assertEqual(res.device.type, 'meta')
+            self.assertEqual(ref.shape, res.shape)
 
     def test_quantized_embedding_bag(self):
         tab_shape = [8, 128]
@@ -2958,86 +2960,6 @@ class TestMetaKernelRegistrations(TestCase):
         self.assertEqual(cpu_result.shape, meta_result.shape)
         self.assertEqual(cpu_result.stride(), meta_result.stride())
         self.assertTrue(meta_result.is_contiguous())
-
-    @skipIfTorchDynamo("tests raw meta kernel, not dynamo")
-    @unittest.skipIf(not torch.backends.mkldnn.is_available(), "MKLDNN not available")
-    @unittest.skipIf(
-        torch.backends.mkldnn.is_available() and not torch.ops.mkldnn._is_mkldnn_bf16_supported(),
-        "MKLDNN bf16 not supported on this CPU",
-    )
-    def test_mkldnn_rnn_backward_dtype(self):
-        if not torch.backends.mkldnn.is_available():
-            self.skipTest("MKLDNN not available")
-        if not torch.ops.mkldnn._is_mkldnn_bf16_supported():
-            self.skipTest("MKLDNN bf16 not supported on this CPU")
-        hidden_size = 16
-        seq_len, batch, input_size = 5, 2, 8
-        input_t = torch.randn(seq_len, batch, input_size, dtype=torch.bfloat16)
-        weight_ih = torch.randn(hidden_size * 4, input_size, dtype=torch.bfloat16)
-        weight_hh = torch.randn(hidden_size * 4, hidden_size, dtype=torch.bfloat16)
-        bias_ih = torch.randn(hidden_size * 4, dtype=torch.bfloat16)
-        bias_hh = torch.randn(hidden_size * 4, dtype=torch.bfloat16)
-        hx = torch.randn(1, batch, hidden_size, dtype=torch.bfloat16)
-        cx = torch.randn(1, batch, hidden_size, dtype=torch.bfloat16)
-        output, hy, cy, workspace = torch.ops.aten.mkldnn_rnn_layer(
-            input_t, weight_ih, weight_hh, bias_ih, bias_hh, hx, cx,
-            False, [], 2, hidden_size, 1, True, False, False, True,
-        )
-        grad_output = torch.randn_like(output)
-        grad_hy = torch.randn_like(hy)
-        grad_cy = torch.randn_like(cy)
-        cpu_result = torch.ops.aten.mkldnn_rnn_layer_backward(
-            input_t, weight_ih, weight_hh, bias_ih, bias_hh, hx, cx,
-            output, hy, cy, grad_output, grad_hy, grad_cy,
-            False, 2, hidden_size, 1, True, True, False, [], False, workspace,
-        )
-        meta_result = torch.ops.aten.mkldnn_rnn_layer_backward(
-            input_t.to("meta"), weight_ih.to("meta"), weight_hh.to("meta"),
-            bias_ih.to("meta"), bias_hh.to("meta"), hx.to("meta"), cx.to("meta"),
-            output.to("meta"), hy.to("meta"), cy.to("meta"),
-            grad_output.to("meta"), grad_hy.to("meta"), grad_cy.to("meta"),
-            False, 2, hidden_size, 1, True, True, False, [], False,
-            workspace.to("meta"),
-        )
-        for cpu_t, meta_t in zip(cpu_result, meta_result):
-            self.assertEqual(cpu_t.shape, meta_t.shape)
-            self.assertEqual(cpu_t.dtype, meta_t.dtype)
-
-    @skipIfTorchDynamo("tests raw meta kernel, not dynamo")
-    @unittest.skip(
-        "Disabled due to CI failures; see "
-        "https://github.com/pytorch/pytorch/issues/190240"
-    )
-    def test_mkldnn_rnn_backward_gru_bias_shape(self):
-        # GRU backward is not supported on CPU via oneDNN, so we verify
-        # the meta kernel's bias shape against the expected value from
-        # the C++ _shuffle_bias logic (num_bias_gates=4 for GRU).
-        hidden_size = 16
-        seq_len, batch, input_size = 5, 2, 8
-        input_t = torch.randn(seq_len, batch, input_size, device="meta")
-        weight_ih = torch.randn(hidden_size * 3, input_size, device="meta")
-        weight_hh = torch.randn(hidden_size * 3, hidden_size, device="meta")
-        bias_ih = torch.randn(hidden_size * 3, device="meta")
-        bias_hh = torch.randn(hidden_size * 3, device="meta")
-        hx = torch.randn(1, batch, hidden_size, device="meta")
-        cx = torch.randn(1, batch, hidden_size, device="meta")
-        output = torch.randn(seq_len, batch, hidden_size, device="meta")
-        hy = torch.randn(1, batch, hidden_size, device="meta")
-        cy = torch.randn(1, batch, hidden_size, device="meta")
-        grad_output = torch.randn(seq_len, batch, hidden_size, device="meta")
-        grad_hy = torch.randn(1, batch, hidden_size, device="meta")
-        grad_cy = torch.randn(1, batch, hidden_size, device="meta")
-        workspace = torch.randn(10, device="meta")
-        result = torch.ops.aten.mkldnn_rnn_layer_backward(
-            input_t, weight_ih, weight_hh, bias_ih, bias_hh, hx, cx,
-            output, hy, cy, grad_output, grad_hy, grad_cy,
-            False, 3, hidden_size, 1, True, True, False, [], False, workspace,
-        )
-        diff_x, diff_w1, diff_w2, diff_b1, diff_b2, diff_hx, diff_cx = result
-        expected_bias_shape = torch.Size([4 * hidden_size])
-        self.assertEqual(diff_b1.shape, expected_bias_shape)
-        self.assertEqual(diff_b2.shape, expected_bias_shape)
-
 
 instantiate_device_type_tests(TestMeta, globals(), allow_xpu=True)
 instantiate_device_type_tests(TestMetaCudaRef, globals(), only_for=("cuda", "xpu"), allow_xpu=True)

@@ -4,11 +4,9 @@
 #include <c10/core/impl/LocalDispatchKeySet.h>
 #include <c10/core/impl/TorchDispatchModeTLS.h>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#else
 #include <ATen/ops/equal.h>
-#endif
+
+#include <algorithm>
 
 namespace at {
 
@@ -75,16 +73,15 @@ inline bool isTensorSubclassLike(const Tensor& tensor) {
 inline bool areAnyTensorSubclassLike(TensorList tensors) {
   if (anyModeEnabled())
     return true;
-  return std::any_of(tensors.begin(), tensors.end(), isTensorSubclassLike);
+  return std::ranges::any_of(tensors, isTensorSubclassLike);
 }
 
 inline bool areAnyOptionalTensorSubclassLike(
     const c10::List<std::optional<Tensor>>& tensors) {
   if (anyModeEnabled())
     return true;
-  return std::any_of(
-      tensors.begin(),
-      tensors.end(),
+  return std::ranges::any_of(
+      tensors,
       [](const std::optional<Tensor>& opt_tensor) {
         return (
             opt_tensor.has_value() && isTensorSubclassLike(opt_tensor.value()));

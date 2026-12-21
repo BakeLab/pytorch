@@ -39,10 +39,6 @@
 #include <ATen/hip/HIPContext.h>
 #include <ATen/hip/HIPGraphsUtils.cuh>
 
-#ifndef AT_PER_OPERATOR_HEADERS
-#include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
-#else
 #include <ATen/ops/empty.h>
 #include <ATen/ops/empty_like.h>
 #include <ATen/ops/reshape.h>
@@ -51,7 +47,6 @@
 #include <ATen/ops/slice.h>
 #include <ATen/ops/narrow.h>
 #include <ATen/ops/pad.h>
-#endif
 
 #include <ATen/native/transformers/hip/aotriton_adapter.h>
 #include <ATen/native/transformers/hip/flash_attn/flash_api.h>
@@ -62,9 +57,6 @@
 #include <aotriton/flash.h>
 #include <aotriton/runtime.h>
 
-#if AOTRITON_VERSION_CURRENT < AOTRITON_VERSION_INT(0, 9)
-#error "This adaptor code is only tested with AOTriton >= 0.9"
-#endif
 
 namespace pytorch_flash {
 
@@ -74,8 +66,8 @@ void check_gpu_arch(hipStream_t stream) {
   auto ret = aotriton::v2::flash::check_gpu(stream);
   if (hipSuccess != ret) {
       TORCH_CHECK(false,
-                  "[AOTriton] Accelerated SDPA only supports MI200/MI300X/Navi31 GPUs"
-                  " (gfx90a:sramecc+:xnack-/gfx942:sramecc+:xnack-/gfx1100)")
+                  "[AOTriton] Accelerated SDPA only supports MI350X/Strix Halo/RDNA4 GPUs"
+                  " (gfx950/gfx1151/gfx1200/gfx1201/gfx1250)")
   }
 }
 
@@ -282,13 +274,7 @@ mha_fwd_aot(const at::Tensor &q,         // batch_size x seqlen_q x num_heads x 
                                                               seqlen_k,
                                                               is_causal,
                                                               false);
-#if AOTRITON_V3_API
   const bool uses_swa = needs_swa;
-#else
-  // When AOTRITON_V3_API = 0, uses_swa is constexpr and the if (uses_swa) branch can be
-  // optimized out (hopefully).
-  constexpr bool uses_swa = false;
-#endif
 
   // SWA in AOTriton Kernels is treated as "Generalized Causal masks"
   is_causal = is_causal || uses_swa;
@@ -458,13 +444,8 @@ mha_varlen_fwd_aot(const at::Tensor &q,  // total_q x num_heads x head_size, tot
 
   auto opts = q.options();
 
-#if AOTRITON_COMPACT_VARLEN_LSE
   auto softmax_lse = at::empty({num_heads, total_q}, opts.dtype(at::kFloat));
   at::Tensor M = softmax_lse;
-#else
-  auto softmax_lse = at::empty({batch_size, num_heads, max_seqlen_q}, opts.dtype(at::kFloat));
-  at::Tensor M = softmax_lse.view({batch_size * num_heads, max_seqlen_q});
-#endif
   at::Tensor softmax_fa_t;
   // Only return softmax if there's dropout to reduce compilation time
   if (return_softmax) {
@@ -488,13 +469,7 @@ mha_varlen_fwd_aot(const at::Tensor &q,  // total_q x num_heads x head_size, tot
                                                               max_seqlen_k,
                                                               is_causal,
                                                               true);
-#if AOTRITON_V3_API
   const bool uses_swa = needs_swa;
-#else
-  // When AOTRITON_V3_API = 0, uses_swa is constexpr and the if (uses_swa) branch can be
-  // optimized out (hopefully).
-  constexpr bool uses_swa = false;
-#endif
 
   // SWA in AOTriton Kernels is treated as "Generalized Causal masks"
   is_causal = is_causal || uses_swa;
@@ -702,13 +677,7 @@ mha_bwd_aot(const at::Tensor &dout,  // batch_size x seqlen_q x num_heads, x hea
                                                               seqlen_k,
                                                               is_causal,
                                                               false);
-#if AOTRITON_V3_API
   const bool uses_swa = needs_swa;
-#else
-  // When AOTRITON_V3_API = 0, uses_swa is constexpr and the if (uses_swa) branch can be
-  // optimized out (hopefully).
-  constexpr bool uses_swa = false;
-#endif
 
   auto opts = q.options();
   auto softmax_d = at::empty({batch_size, num_heads, seqlen_q}, opts.dtype(at::kFloat));
@@ -848,11 +817,7 @@ mha_varlen_bwd_aot(const at::Tensor &dout,  // total_q x num_heads, x head_size
   CHECK_SHAPE(cu_seqlens_q, batch_size + 1);
   CHECK_SHAPE(cu_seqlens_k, batch_size + 1);
 
-#if AOTRITON_COMPACT_VARLEN_LSE
   at::Tensor softmax_lse_cont = softmax_lse.view({num_heads, total_q}).contiguous();
-#else
-  at::Tensor softmax_lse_cont = softmax_lse.view({batch_size * num_heads, max_seqlen_q}).contiguous();
-#endif
 
   at::Tensor q_padded, k_padded, v_padded;
   q_padded = q.unsqueeze(0).transpose(1, 2);
@@ -911,13 +876,7 @@ mha_varlen_bwd_aot(const at::Tensor &dout,  // total_q x num_heads, x head_size
                                                               max_seqlen_k,
                                                               is_causal,
                                                               true);
-#if AOTRITON_V3_API
   const bool uses_swa = needs_swa;
-#else
-  // When AOTRITON_V3_API = 0, uses_swa is constexpr and the if (uses_swa) branch can be
-  // optimized out (hopefully).
-  constexpr bool uses_swa = false;
-#endif
 
   if (max_seqlen_q > 0) {
     using sdp::aotriton_adapter::mk_input_aotensor;

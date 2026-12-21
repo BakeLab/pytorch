@@ -92,7 +92,6 @@ from torch.testing._internal.common_device_type import largeTensorTest
 from torch.testing._internal.common_utils import (
     _static_skip_if,
     instantiate_parametrized_tests,
-    IS_WINDOWS,
     parametrize,
     random_matrix_with_scaled_reduction_dim,
     recover_orig_fp32_precision,
@@ -134,7 +133,7 @@ from torch.testing._internal.inductor_utils import (
 
 
 if HAS_CUDA_AND_TRITON:
-    torch.cuda.memory._set_allocator_settings("expandable_segments:False")
+    torch._C._accelerator_setAllocatorSettings("expandable_segments:False")
 
 
 _PRIOR_FP32_MATMUL_PRECISION: str | None = None
@@ -1650,7 +1649,6 @@ class TestMaxAutotune(TestCase):
     @fresh_cache()
     @skipIfXpu(msg="XPU doesn't support sm carveout")
     @unittest.skipIf(TEST_WITH_ROCM, "ROCm doesn't support sm carveout")
-    @unittest.skipIf(IS_WINDOWS, "Windows doesn't support persistent TMA")
     @unittest.skipIf(
         not has_triton_cuda_tma_device(), "Need device-side TMA support in Triton"
     )

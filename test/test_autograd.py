@@ -43,7 +43,7 @@ from torch.autograd import (
 )
 from torch.autograd.function import InplaceFunction, once_differentiable
 from torch.autograd.graph import GradientEdge
-from torch.autograd.profiler import emit_itt, emit_nvtx, profile, record_function
+from torch.autograd.profiler import emit_nvtx, profile, record_function
 from torch.autograd.profiler_util import (
     _format_time,
     EventList,
@@ -72,10 +72,8 @@ from torch.testing._internal.common_utils import (
     gradgradcheck,
     HardwareClassification,
     instantiate_parametrized_tests,
-    IS_ARM64,
     IS_LINUX,
     IS_MACOS,
-    IS_WINDOWS,
     parametrize,
     run_tests,
     scoped_load_inline,
@@ -2382,8 +2380,6 @@ class TestAutograd(TestCase):
         out.backward()
         self.assertEqual(input * 18, input.grad)
 
-    # NB: See test/cpp/api/autograd.cpp for more tests on the interaction between
-    #     retains_grad and hooks in cpp
     def test_retain_grad_inplace(self):
         a = torch.tensor([1.0], requires_grad=True).clone()
         a.retain_grad()
@@ -3621,37 +3617,6 @@ class TestAutograd(TestCase):
         tensor = b + 0
         tensor[a != 0] = tensor[a != 0]
         tensor.backward(torch.zeros_like(tensor))
-
-    def test_volatile_deprecated(self):
-        v = torch.autograd.torch.randn(3, 3)
-        with warnings.catch_warnings(record=True) as w:
-            self.assertFalse(v.volatile)
-        self.assertIn("volatile", str(w[0].message))
-
-    def test_saved_variables_deprecated(self):
-        class MyFunction(Function):
-            @staticmethod
-            def forward(ctx, tensor1, tensor2):
-                ctx.save_for_backward(tensor1, tensor2)
-                return tensor1 + tensor2
-
-            @staticmethod
-            def backward(ctx, grad_output):
-                var1, var2 = ctx.saved_variables
-                return (grad_output, grad_output)
-
-        with warnings.catch_warnings(record=True) as warns:
-            warnings.simplefilter("always")
-            x = torch.randn((3, 3), requires_grad=True)
-            y = torch.randn((3, 3), requires_grad=True)
-            MyFunction.apply(x, y).sum().backward()
-
-            has_deprecated = (
-                "deprecated" in str(warn) and "saved_variables" in str(warn)
-                for warn in warns
-            )
-            has_deprecated = reduce(lambda x, y: x or y, has_deprecated)
-            self.assertTrue(has_deprecated)
 
     def test_requires_grad(self):
         x = torch.randn(5, 5)
@@ -5902,48 +5867,6 @@ Done""",
         with torch.autograd.profiler.profile(use_kineto=kineto_available()) as prof:
             x.resize_([3, 2])
 
-    def test_profiler_propagation(self):
-        def foo(x):
-            with record_function("in_foo") as rf:
-                return x * 2
-
-        x = torch.rand(3, 4)
-        traced_foo = torch.jit._trace.trace(foo, x)
-
-        def bar(x):
-            with record_function("in_bar") as rf:
-                # we expect that profiler will be able
-                # propagate across fork
-                fut = torch.jit._fork(traced_foo, x)
-                y = torch.jit._wait(fut)
-                # note: continuation (and rf's end) can
-                # be executed in a different thread
-                with record_function("in_bar_after_wait") as rf2:
-                    y = y * 2
-                return y
-
-        traced_bar = torch.jit._trace.trace(bar, x)
-
-        with profile(use_kineto=kineto_available()) as p:
-            traced_bar(x)
-
-        found_foo = False
-        found_bar = False
-        found_bar_after_wait = False
-        for info in p.function_events:
-            if info.name == "in_foo":
-                self.assertFalse(found_foo)
-                found_foo = True
-            elif info.name == "in_bar":
-                self.assertFalse(found_bar)
-                found_bar = True
-            elif info.name == "in_bar_after_wait":
-                self.assertFalse(found_bar_after_wait)
-                found_bar_after_wait = True
-        self.assertTrue(found_foo)
-        self.assertTrue(found_bar)
-        self.assertTrue(found_bar_after_wait)
-
     def test_record_function_callbacks(self):
         x = torch.randn(10, 10)
         with profile(use_kineto=kineto_available()) as p:
@@ -5952,21 +5875,6 @@ Done""",
 
         function_events = p.function_events
         foo_event = next(event for event in function_events if "foo" in event.name)
-        self.assertEqual(foo_event.count, 1)
-
-    def test_record_function_legacy(self):
-        # Test the new _record_function ops work
-        # Note: Remove once record_function uses these directly
-        x = torch.randn(10, 10)
-        with profile(use_kineto=kineto_available()) as p:
-            handle = torch.ops.profiler._record_function_enter("bar", None)
-            try:
-                y = x * 2 + 4
-            finally:
-                torch.ops.profiler._record_function_exit(handle)
-
-        function_events = p.function_events
-        foo_event = next(event for event in function_events if "bar" in event.name)
         self.assertEqual(foo_event.count, 1)
 
     def test_profiler_aggregation_fake(self):
@@ -6920,49 +6828,6 @@ Done""",
         check(fast_mode=True)
         check(fast_mode=False)
 
-    @unittest.skipIf(
-        not torch.backends.mkldnn.is_available(), "MKL-DNN build is disabled"
-    )
-    def test_gradcheck_validates_input_mkldnn(self):
-        # when mkldnn inputs, forward mode testing is not allowed
-        # Update tolerances below to make sure the gradient match even in single precision floats
-        # Use the warning assert to hide the float32 warning
-        x = torch.ones(1).to_mkldnn().requires_grad_()
-        with self.assertWarnsRegex(
-            UserWarning, "Input #0 requires gradient and is not a double precision"
-        ):
-            with self.assertRaisesRegex(
-                ValueError, "MKLDNN inputs are not supported for forward AD gradcheck."
-            ):
-                gradcheck(
-                    lambda x: x.to_dense(),
-                    (x,),
-                    raise_exception=False,
-                    fast_mode=False,
-                    check_forward_ad=True,
-                    atol=1e-1,
-                    rtol=1e-1,
-                )
-
-        with self.assertWarnsRegex(
-            UserWarning, "Input #0 requires gradient and is not a double precision"
-        ):
-            with self.assertRaisesRegex(
-                ValueError, "MKLDNN inputs are not supported for forward AD gradcheck."
-            ):
-                gradcheck(
-                    lambda x: x.to_dense(),
-                    (x,),
-                    raise_exception=False,
-                    fast_mode=True,
-                    check_forward_ad=True,
-                    atol=1e-1,
-                    rtol=1e-1,
-                )
-
-    @unittest.skipIf(
-        not torch.backends.mkldnn.is_available(), "MKL-DNN build is disabled"
-    )
     def test_gradcheck_test_outputs(self):
         def check(fast_mode):
             # when sparse outputs (always raise even if raise_exception=False)
@@ -6974,19 +6839,6 @@ Done""",
                     lambda x: x,
                     (x,),
                     masked=True,
-                    check_batched_grad=False,
-                    raise_exception=False,
-                    fast_mode=fast_mode,
-                )
-
-            # when mkldnn outputs (always raise even if raise_exception=False)
-            root = torch.randn(4, 5, dtype=torch.float32, requires_grad=True)
-            with self.assertRaisesRegex(
-                ValueError, "MKLDNN output is not supported at gradcheck yet"
-            ):
-                gradcheck(
-                    lambda x: x.to_mkldnn(),
-                    (root,),
                     check_batched_grad=False,
                     raise_exception=False,
                     fast_mode=fast_mode,
@@ -7278,35 +7130,6 @@ Done""",
         check(fast_mode=True)
         check(fast_mode=False)
 
-    @unittest.skipIf(
-        not torch.backends.mkldnn.is_available(), "MKL-DNN build is disabled"
-    )
-    def test_gradcheck_multiple_mkldnn_inputs(self):
-        def check(fast_mode):
-            def fn(x, y):
-                return x + y.to_dense()
-
-            a = torch.rand(10, requires_grad=True)
-            b = torch.rand(10, dtype=torch.float32).to_mkldnn().requires_grad_(True)
-            self.assertTrue(
-                gradcheck(
-                    fn, (a, b), atol=1e-1, check_batched_grad=False, fast_mode=fast_mode
-                )
-            )
-
-            def fn2(x, y):
-                return x.to_dense() + y.to_dense()
-
-            c = torch.rand(10, dtype=torch.float32).to_mkldnn().requires_grad_(True)
-            self.assertTrue(
-                gradcheck(
-                    fn, (a, c), atol=1e-1, check_batched_grad=False, fast_mode=fast_mode
-                )
-            )
-
-        check(fast_mode=True)
-        check(fast_mode=False)
-
     def test_gradcheck_output_shape_or_dtype_depend_on_values(self):
         def check(fast_mode):
             def fn(x):
@@ -7384,88 +7207,6 @@ Done""",
         self.assertTrue(
             gradcheck(sample_func, (z,), fast_mode=False, atol=atol, rtol=rtol)
         )
-
-    def test_gradcheck_get_numerical_jacobian(self):
-        # get_numerical_jacobian is deprecated and no longer used internally by gradcheck
-        from torch.autograd.gradcheck import get_numerical_jacobian
-
-        def fn(inputs):
-            # get_numerical_jacobian requires fn to take inputs as a tuple
-            # and returns the jacobian wrt the first output
-            x = inputs[0]
-            y = inputs[1]
-            return 2 * x + y, x + 2 * y
-
-        a = torch.rand(2, 2, requires_grad=True, dtype=torch.float64)
-        b = torch.rand(2, 2, requires_grad=True, dtype=torch.float64)
-
-        with self.assertWarnsRegex(
-            FutureWarning, "`get_numerical_jacobian` was part of PyTorch's private API"
-        ):
-            jacobian = get_numerical_jacobian(fn, (a, b), target=a, eps=1e-6)
-        self.assertEqual(jacobian[0], 2 * torch.eye(4, dtype=torch.double))
-
-        with self.assertWarnsRegex(
-            FutureWarning, "`get_numerical_jacobian` was part of PyTorch's private API"
-        ):
-            jacobian = get_numerical_jacobian(fn, (a, b), eps=1e-6)
-        self.assertEqual(jacobian[0], 2 * torch.eye(4, dtype=torch.double))
-        self.assertEqual(jacobian[1], 1 * torch.eye(4, dtype=torch.double))
-
-        with self.assertRaisesRegex(ValueError, "Expected grad_out to be 1.0"):
-            jacobian = get_numerical_jacobian(fn, (a, b), eps=1e-6, grad_out=2.0)
-
-    def test_gradcheck_get_analytical_jacobian(self):
-        from torch.autograd.gradcheck import get_analytical_jacobian
-
-        def fn(x, y):
-            return 2 * x + y, x + 2 * y
-
-        a = torch.rand(2, 2, requires_grad=True, dtype=torch.float64)
-        b = torch.rand(2, 2, requires_grad=True, dtype=torch.float64)
-
-        outputs = fn(a, b)
-        with self.assertWarnsRegex(
-            FutureWarning, "`get_analytical_jacobian` was part of PyTorch's private API"
-        ):
-            (
-                jacobians,
-                reentrant,
-                correct_grad_sizes,
-                correct_grad_types,
-            ) = get_analytical_jacobian((a, b), outputs[0])
-        self.assertEqual(jacobians[0], 2 * torch.eye(4, dtype=torch.double))
-        self.assertEqual(jacobians[1], 1 * torch.eye(4, dtype=torch.double))
-        self.assertTrue(reentrant)
-
-        class NonDetFunc(Function):
-            @staticmethod
-            def forward(ctx, x, jitter=0.0):
-                ctx._jitter = jitter
-                return x
-
-            @staticmethod
-            def backward(ctx, grad_out):
-                return (
-                    NonDetFunc.apply(grad_out, ctx._jitter)
-                    * (1 + torch.rand_like(grad_out) * ctx._jitter),
-                    None,
-                )
-
-        outputs = NonDetFunc.apply(a, 1e-6)
-        with self.assertWarnsRegex(
-            FutureWarning, "`get_analytical_jacobian` was part of PyTorch's private API"
-        ):
-            (
-                jacobians,
-                reentrant,
-                correct_grad_sizes,
-                correct_grad_types,
-            ) = get_analytical_jacobian((a,), outputs)
-        self.assertFalse(reentrant)
-
-        with self.assertRaisesRegex(ValueError, "Expected grad_out to be 1.0"):
-            jacobians, _, _, _ = get_analytical_jacobian((a,), outputs, grad_out=2.0)
 
     def test_gradcheck_custom_error(self):
         from torch.autograd.gradcheck import GradcheckError
@@ -13823,16 +13564,6 @@ class TestAutogradDeviceType(TestCase):
         out.sum().backward()
         self.assertFalse(s.grad is None or s.grad.abs().sum().item() == 0)
 
-    @unittest.skipIf(not torch.profiler.itt.is_available(), "ITT is required")
-    def test_profiler_emit_itt(self, device):
-        # This test is not intended to ensure correctness of itt ranges.
-        # That would require something a great deal more complex (you'd have to create a
-        # profile in a subprocess, open it, and parse the sql somehow).
-        # This test is merely intended to catch if emit_itt breaks on construction.
-        a = torch.tensor([1, 2, 3], dtype=torch.float32, device=device)
-        with emit_itt():
-            a.add(1.0)
-
     @deviceCountAtLeast(1)
     def test_grad_assignment(self, devices):
         x = torch.randn(5, 5, device=devices[0])
@@ -14263,11 +13994,8 @@ class TestAutogradDeviceType(TestCase):
         IS_LINUX or TEST_WITH_SLOW, "https://github.com/pytorch/pytorch/issues/181229"
     )
     @unittest.skipIf(
-        TEST_WITH_ASAN or IS_LINUX or IS_MACOS or IS_WINDOWS,
+        TEST_WITH_ASAN or IS_LINUX or IS_MACOS,
         "https://github.com/pytorch/pytorch/issues/181203",
-    )
-    @unittest.skipIf(
-        IS_WINDOWS and IS_ARM64, "Fails on Windows ARM64; see issue #181228"
     )
     def test_strided_leaf_grad_layout(self, device):
         # (1) If leaf is non-overlapping and dense, grad's layout should match its leaf.
@@ -18252,11 +17980,8 @@ class TestAutogradMultipleDispatchGeneric(TestCase):
         IS_LINUX or TEST_WITH_SLOW, "https://github.com/pytorch/pytorch/issues/181323"
     )
     @unittest.skipIf(
-        TEST_WITH_ASAN or IS_LINUX or IS_MACOS or IS_WINDOWS,
+        TEST_WITH_ASAN or IS_LINUX or IS_MACOS,
         "https://github.com/pytorch/pytorch/issues/181228",
-    )
-    @unittest.skipIf(
-        IS_WINDOWS and IS_ARM64, "Fails on Windows ARM64; see issue #181228"
     )
     def test_is_retain_graph(self):
         retain_graph_set = False
