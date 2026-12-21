@@ -37,14 +37,14 @@ if(NOT __NCCL_EP_INCLUDED)
     file(READ "${PROJECT_SOURCE_DIR}/third_party/nccl_ep/pin.txt" __NCCL_EP_PIN)
     string(STRIP "${__NCCL_EP_PIN}" __NCCL_EP_PIN)
     include(FetchContent)
-    FetchContent_Declare(
+    FetchContent_Populate(
       nccl_extensions
+      QUIET
       GIT_REPOSITORY https://github.com/NVIDIA/nccl-extensions.git
       GIT_TAG "${__NCCL_EP_PIN}"
       GIT_SUBMODULES ""
       SOURCE_DIR "${__NCCL_EP_SOURCE_DIR}"
     )
-    FetchContent_Populate(nccl_extensions)
   endif()
 
   # NCCL is built (Makefile) into this tree by cmake/External/nccl.cmake.
@@ -54,34 +54,6 @@ if(NOT __NCCL_EP_INCLUDED)
   # (headers + libnccl in __NCCL_BUILD_DIR). NCCL_EP_BUILDDIR == NCCL_HOME so
   # nccl_ep's artifacts (libnccl_ep.a, headers) land in the same tree, leaving
   # the core NCCL build untouched.
-  # Build nccl_ep for the same CUDA archs as the rest of PyTorch, dropping
-  # anything below sm_90 since nccl_ep requires Hopper+. PyTorch disables
-  # CMAKE_CUDA_ARCHITECTURES in favor of TORCH_CUDA_ARCH_LIST, so derive the arch
-  # list from there. If nothing qualifies (list unset, or a symbolic value like
-  # "Common"/"All"), pass no flag and let nccl_ep's CMakeLists pick its own
-  # CUDA-version default.
-  if((NOT DEFINED TORCH_CUDA_ARCH_LIST) AND (DEFINED ENV{TORCH_CUDA_ARCH_LIST}))
-    # Usually only set in the environment (e.g. by setup.py), not as a cache var.
-    set(TORCH_CUDA_ARCH_LIST $ENV{TORCH_CUDA_ARCH_LIST})
-  endif()
-  # TORCH_CUDA_ARCH_LIST may be space- or ;-separated; normalize to a CMake list.
-  string(REPLACE " " ";" __nccl_ep_archs "${TORCH_CUDA_ARCH_LIST}")
-  # Reduce each entry to its compact sm number, dropping any decoration:
-  # "9.0" / "9.0a" / "10.0+PTX" -> "90" / "90" / "100".
-  list(TRANSFORM __nccl_ep_archs REPLACE "^([0-9]+)\\.([0-9]+).*$" "\\1\\2")
-  # Drop anything that wasn't a numeric arch spec (e.g. "Common", "All", "").
-  list(FILTER __nccl_ep_archs INCLUDE REGEX "^[0-9]+$")
-  set(__NCCL_EP_ARCHS "")
-  foreach(__arch IN LISTS __nccl_ep_archs)
-    if(__arch GREATER_EQUAL 90)  # nccl_ep is Hopper+ only
-      list(APPEND __NCCL_EP_ARCHS "${__arch}")
-    endif()
-  endforeach()
-  set(__NCCL_EP_ARCH_ARG "")
-  if(__NCCL_EP_ARCHS)
-    list(REMOVE_DUPLICATES __NCCL_EP_ARCHS)
-    set(__NCCL_EP_ARCH_ARG "-DCMAKE_CUDA_ARCHITECTURES=${__NCCL_EP_ARCHS}")
-  endif()
   set(__NCCL_EP_CUDA_FLAGS
     "${PYTORCH_CUDA_HOST_COMPILER_COMPAT_FLAGS}")
   set(__NCCL_EP_HOST_ARCH_ARGS "")
