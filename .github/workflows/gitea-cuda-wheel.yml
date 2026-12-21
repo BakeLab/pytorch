@@ -120,7 +120,12 @@ jobs:
                   isinstance(target, ast.Name) and target.id == "PYTORCH_EXTRA_INSTALL_REQUIREMENTS"
                   for target in node.targets
               ):
-                  print(ast.literal_eval(node.value)[os.environ["GPU_ARCH_VERSION"]]["linux"])
+                  for key, value in zip(node.value.keys, node.value.values):
+                      if isinstance(key, ast.Constant) and key.value == os.environ["GPU_ARCH_VERSION"]:
+                          print(ast.literal_eval(value)["linux"])
+                          break
+                  else:
+                      continue
                   break
           else:
               raise RuntimeError("CUDA runtime dependency table is missing")
