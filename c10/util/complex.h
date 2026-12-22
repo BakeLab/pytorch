@@ -15,15 +15,10 @@ namespace c10::math {
 using std::abs;
 using ::abs;
 using std::arg;
-using ::arg;
 using std::conj;
-using ::conj;
 using std::norm;
-using ::norm;
 using std::real;
-using ::real;
 using std::imag;
-using ::imag;
 using std::acos;
 using ::acos;
 using std::acosh;
