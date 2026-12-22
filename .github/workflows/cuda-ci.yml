@@ -80,7 +80,9 @@ jobs:
               "$CXX" --version > /workspace/cuda-ci-results/compiler.txt
               nvcc --version > /workspace/cuda-ci-results/nvcc.txt
               python -m pip install -r requirements.txt -r requirements-build.txt \
-                pytest scipy pillow unittest-xml-reporting "cuda-bindings>=13,<14"
+                pytest scipy pillow unittest-xml-reporting "cuda-bindings>=13,<14" nvidia-nvshmem-cu13
+              NVSHMEM_HOME=$(python -c "import importlib.util; print(next(iter(importlib.util.find_spec(\"nvidia.nvshmem\").submodule_search_locations)))")
+              export NVSHMEM_HOME
               CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-Wno-error=deprecated-declarations" \
                 python -m pip wheel --no-deps --wheel-dir /workspace/cuda-ci-results/triton /workspace/triton
               python -m pip install --no-deps /workspace/cuda-ci-results/triton/*.whl
