@@ -93,8 +93,7 @@ DispatchResult DispatchStubImpl::try_get_call_ptr(
 
     case DeviceType::MPS:
       return mps_dispatch_ptr != nullptr ? DispatchResult(mps_dispatch_ptr) : ErrorType::MissingDeviceKernel;
-#endif
-#if defined(USE_XPU)
+
     case DeviceType::XPU:
       return xpu_dispatch_ptr != nullptr ? DispatchResult(xpu_dispatch_ptr) : ErrorType::MissingDeviceKernel;
 

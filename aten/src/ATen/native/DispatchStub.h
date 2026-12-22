@@ -133,9 +133,7 @@ struct TORCH_API DispatchStubImpl {
     void* cuda_dispatch_ptr = nullptr;
     void* hip_dispatch_ptr = nullptr;
     void* mps_dispatch_ptr = nullptr;
-  #if defined(USE_XPU)
     void* xpu_dispatch_ptr = nullptr;
-  #endif
     void* privateuse1_dispatch_ptr = nullptr;
 };
 
