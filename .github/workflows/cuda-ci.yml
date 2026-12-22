@@ -54,7 +54,7 @@ jobs:
             --env TRITON_CODEGEN_BACKENDS=nvidia \
             --env USE_CUDA=1 --env USE_BUNDLED_LIBUV=1 \
             "$image" bash -euc '
-              pacman -Syu --noconfirm --needed \
+              pacman -Syu --noconfirm --needed --assume-installed opencl-nvidia \
                 base-devel clang cmake cuda cudnn git magma-cuda nccl ninja openblas openmp \
                 patchelf pkgconf python python-pip zip openssl zlib
               python3 -m venv /opt/venv
