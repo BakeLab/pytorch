@@ -682,19 +682,6 @@ AOTITorchError aoti_torch__foreach_copy_(
   });
 }
 
-// TODO: implement a more efficient version instead of calling into aten
-AOTITorchError aoti_torch_mm_out(
-    AtenTensorHandle out,
-    AtenTensorHandle self,
-    AtenTensorHandle mat2) {
-  AOTI_TORCH_CONVERT_EXCEPTION_TO_ERROR_CODE({
-    at::Tensor* out_tensor = tensor_handle_to_tensor_pointer(out);
-    at::Tensor* self_tensor = tensor_handle_to_tensor_pointer(self);
-    at::Tensor* mat2_tensor = tensor_handle_to_tensor_pointer(mat2);
-    at::mm_out(*out_tensor, *self_tensor, *mat2_tensor);
-  });
-}
-
 AOTITorchError aoti_torch__mm_plus_mm_out(
     AtenTensorHandle out,
     AtenTensorHandle a,
