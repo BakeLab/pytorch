@@ -353,7 +353,7 @@ inline C10_DEVICE acc_t abs_if_complex(std::complex<scalar_t> data, AbsSwitch<ac
 
 template<typename scalar_t, typename acc_t>
 inline C10_DEVICE acc_t abs_if_complex(c10::complex<scalar_t> data, AbsSwitch<acc_t> /*unused*/) {
-  return static_cast<acc_t>(::abs(at::opmath_type<c10::complex<scalar_t>>(data)));
+  return static_cast<acc_t>(std::abs(at::opmath_type<c10::complex<scalar_t>>(data)));
 }
 
 // This accumulator template is used to calculate the order two norm of the

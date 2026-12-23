@@ -419,7 +419,7 @@ struct Vectorized {
     // complex_t_abs is for SFINAE and clarity. Make sure it is not changed.
     static_assert(std::is_same_v<complex_t_abs, T>, "complex_t_abs must be T");
     // Specifically map() does not perform the type conversion needed by abs.
-    return map([](T x) { return static_cast<T>(::abs(x)); });
+    return map([](T x) { return static_cast<T>(std::abs(x)); });
   }
 
   template <

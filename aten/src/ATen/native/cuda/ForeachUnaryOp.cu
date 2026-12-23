@@ -372,7 +372,7 @@ void foreach_tensor_neg_cuda_(TensorList tensors) {
 template <typename T>
 struct Abs {
   __device__ T operator()(T t) const {
-    return ::abs(t);
+    return std::abs(t);
   }
 };
 
