@@ -1,6 +1,6 @@
 #include <ATen/native/mps/operations/NormBackwardHeuristics.h>
 #include <c10/metal/common.h>
-#include <c10/util/llvmMathExtras.h>
+#include <bit>
 #include <c10/util/safe_conv.h>
 
 #include <algorithm>
@@ -33,7 +33,7 @@ NormRowConfig select_norm_row_config(int64_t rows, int64_t row_size, int64_t gro
   const auto lanes = ceil_div(row_size, ilp);
   if (lanes <= simd) {
     cfg.kernel = NormRowKernel::Packed;
-    cfg.lanes = c10::llvm::PowerOf2Ceil(lanes);
+    cfg.lanes = std::bit_ceil(static_cast<uint64_t>(lanes));
     cfg.threads = max_threads;
     cfg.row_groups = ceil_div(rows, max_threads / int64_t(cfg.lanes));
     return cfg;
@@ -64,11 +64,11 @@ NormRowConfig select_norm_row_config(int64_t rows, int64_t row_size, int64_t gro
 NormColumnConfig select_norm_column_config(int64_t rows, int64_t cols, int64_t groups) {
   constexpr int64_t min_rows_per_thread = 8;
   const int64_t tile_rows = rows >= simd * min_rows_per_thread ? simd : 1;
-  int64_t tx = std::min(static_cast<int64_t>(c10::llvm::PowerOf2Ceil(cols)), max_threads / tile_rows);
+  int64_t tx = std::min(static_cast<int64_t>(std::bit_ceil(static_cast<uint64_t>(cols))), max_threads / tile_rows);
   while (tx > simd && c10::metal::round_up(cols, tx) - cols > cols / 8) {
     tx /= 2;
   }
-  const auto ty = std::min(static_cast<int64_t>(c10::llvm::PowerOf2Ceil(rows)), max_threads / tx);
+  const auto ty = std::min(static_cast<int64_t>(std::bit_ceil(static_cast<uint64_t>(rows))), max_threads / tx);
   const auto col_groups = ceil_div(cols, tx);
   const auto splits = std::clamp<int64_t>(groups / col_groups, 1, ceil_div(rows, ty * min_rows_per_thread));
   return {static_cast<uint32_t>(tx),

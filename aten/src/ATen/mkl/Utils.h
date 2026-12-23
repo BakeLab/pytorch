@@ -1,6 +1,6 @@
 #pragma once
 
-#include <c10/util/CallOnce.h>
+#include <mutex>
 #include <mkl_types.h>
 #include <mkl_vml.h>
 
@@ -27,8 +27,8 @@ namespace at::mkl {
 // kernel. Fill it with one serial call before any parallel region runs.
 static inline void init_vml_dispatch() {
 #ifndef __APPLE__
-  static c10::once_flag flag;
-  c10::call_once(flag, [] {
+  static std::once_flag flag;
+  std::call_once(flag, [] {
     float in = 1.f, out = 0.f;
     vmsSqrt(1, &in, &out, VML_HA | VML_FTZDAZ_OFF | VML_ERRMODE_IGNORE);
   });

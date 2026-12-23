@@ -2,9 +2,7 @@
 #include <c10/util/irange.h>
 #include <c10/xpu/XPUFunctions.h>
 
-#ifdef _WIN32
-#include <c10/util/win32-headers.h>
-#else
+#ifndef _WIN32
 #include <unistd.h>
 #endif
 
