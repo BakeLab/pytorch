@@ -405,6 +405,11 @@ class Vectorized16 {
   // 'const' type qualifier on return type has no effect, but sleef defines this
   // this way For example `Sleef_exp2f8_u10` signature is `const __m256
   // (__m256)`
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wignored-qualifiers"
+#pragma clang diagnostic ignored "-Wignored-attributes"
+#endif
   Vectorized<T> map(SLEEF_CONST __m256 (*SLEEF_CONST_OLD vop)(__m256)) const {
     __m256 lo, hi;
     cvt_to_fp32<T>(values, lo, hi);
@@ -412,6 +417,9 @@ class Vectorized16 {
     const auto o2 = vop(hi);
     return cvt_from_fp32<T>(o1, o2);
   }
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
   Vectorized<T> isnan() const {
     __m256 lo, hi;
     cvt_to_fp32<T>(values, lo, hi);
