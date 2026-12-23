@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <bit>
 #include <initializer_list>
 #define TORCH_ASSERT_ONLY_METHOD_OPERATORS
 #include <ATen/Tensor.h>
@@ -519,7 +520,7 @@ static inline void mtl_setTensorList(id<MTLComputeCommandEncoder> encoder, Array
   for (const auto& t : tensors) {
     slots.push_back(
         t.device().is_cpu()
-            ? c10::bit_cast<uint64_t>(getMPSScalar(t).value)
+            ? std::bit_cast<uint64_t>(getMPSScalar(t).value)
             : mtl_useBufferAddress(
                   encoder, t, t.storage_offset() * t.element_size(), MTLResourceUsageRead | MTLResourceUsageWrite));
   }

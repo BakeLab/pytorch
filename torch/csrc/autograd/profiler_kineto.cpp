@@ -298,8 +298,8 @@ class GlobalCallbackSession {
     }
     // Register closeGlobalCallbackSession after Kineto and the global profiler
     // state exist so it runs before their static destructors.
-    static c10::once_flag exit_hook;
-    c10::call_once(exit_hook, [] { std::atexit(closeGlobalCallbackSession); });
+    static std::once_flag exit_hook;
+    std::call_once(exit_hook, [] { std::atexit(closeGlobalCallbackSession); });
     if (new_session) {
       generation_.fetch_add(1);
     }

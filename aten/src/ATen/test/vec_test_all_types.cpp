@@ -1339,7 +1339,7 @@ namespace {
             for (int i = 0; i < vec::size(); ++i) {
                 const bit_rep value = (bits & (uint32_t{1} << i))
                     ? static_cast<bit_rep>(~bit_rep{0}) : bit_rep{0};
-                mask[i] = c10::bit_cast<VT>(value);
+                mask[i] = std::bit_cast<VT>(value);
             }
             ASSERT_TRUE((test_blendv<vec, VT>(expected_val, a, b, mask)));
         };
@@ -2147,7 +2147,7 @@ namespace {
         CACHE_ALIGN float actual_vals[vfloat::size()];
         at::vec::convert<float>(vBFloat16(val)).store(actual_vals);
         for (auto actual_val : actual_vals) {
-          EXPECT_EQ(c10::bit_cast<uint32_t>(expected), c10::bit_cast<uint32_t>(actual_val))
+          EXPECT_EQ(std::bit_cast<uint32_t>(expected), std::bit_cast<uint32_t>(actual_val))
             << "convert-to-float failure for bf16 bit pattern "
             << std::hex << ii << std::dec;
         }
