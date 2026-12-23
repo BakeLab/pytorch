@@ -583,7 +583,7 @@ template <typename scalar_t>
 C10_HOST_DEVICE void test_callable_() {
   static_assert(std::real(c10::complex<scalar_t>(1, 2)) == scalar_t(1));
   static_assert(std::imag(c10::complex<scalar_t>(1, 2)) == scalar_t(2));
-  ::abs(c10::complex<scalar_t>(1, 2));
+  std::abs(c10::complex<scalar_t>(1, 2));
   std::arg(c10::complex<scalar_t>(1, 2));
   static_assert(std::norm(c10::complex<scalar_t>(3, 4)) == scalar_t(25));
   static_assert(
@@ -599,10 +599,10 @@ MAYBE_GLOBAL void test_callable() {
 
 template <typename scalar_t>
 void test_values_() {
-  ASSERT_EQ(::abs(c10::complex<scalar_t>(3, 4)), scalar_t(5));
+  ASSERT_EQ(std::abs(c10::complex<scalar_t>(3, 4)), scalar_t(5));
   ASSERT_LT(std::abs(std::arg(c10::complex<scalar_t>(0, 1)) - PI / 2), 1e-6);
   ASSERT_LT(
-      ::abs(
+      std::abs(
           c10::polar(scalar_t(1), scalar_t(PI / 2)) -
           c10::complex<scalar_t>(0, 1)),
       1e-6);
