@@ -447,7 +447,7 @@ struct Vectorized {
     // complex_t_angle is for SFINAE and clarity. Make sure it is not changed.
     static_assert(
         std::is_same_v<complex_t_angle, T>, "complex_t_angle must be T");
-    return map([](T x) { return static_cast<T>(::arg(x)); });
+    return map([](T x) { return static_cast<T>(std::arg(x)); });
   }
   template <
       typename other_t_real = T,
@@ -501,7 +501,7 @@ struct Vectorized {
     // complex_t_conj is for SFINAE and clarity. Make sure it is not changed.
     static_assert(
         std::is_same_v<complex_t_conj, T>, "complex_t_conj must be T");
-    return map([](T x) { return static_cast<T>(::conj(x)); });
+    return map([](T x) { return static_cast<T>(std::conj(x)); });
   }
   Vectorized<T> acos() const {
     return map(elementwise::acos);
