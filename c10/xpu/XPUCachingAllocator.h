@@ -2,7 +2,6 @@
 
 #include <c10/core/AllocatorConfig.h>
 #include <c10/core/CachingDeviceAllocator.h>
-#include <c10/util/llvmMathExtras.h>
 #include <c10/xpu/XPUStream.h>
 
 namespace c10::xpu::XPUCachingAllocator {
@@ -56,8 +55,9 @@ class XPUAllocator : public DeviceAllocator {
     // NEO page-aligns the advertised total (usable_fraction * KMD size):
     // https://github.com/intel/compute-runtime/blob/034eda04584302c2be0e227d186e33a7eba0d034/shared/source/device/device_caps.cpp#L78
     // Use 4096 here as the same with NEO's MemoryConstants::pageSize.
-    const size_t umd_total = c10::llvm::alignDown(
-        static_cast<uint64_t>(kDiscreteGpuUsableFraction * total), 4096);
+    const size_t umd_total =
+        (static_cast<uint64_t>(kDiscreteGpuUsableFraction * total) / 4096) *
+        4096;
     const size_t free_adjust = free + (total - umd_total);
     TORCH_CHECK(
         free_adjust <= total, "Calculated free memory exceeds total memory.");

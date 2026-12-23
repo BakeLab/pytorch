@@ -1,7 +1,6 @@
 #pragma once
 
 #include <c10/util/Exception.h>
-#include <c10/util/bit_cast.h>
 #include <torch/csrc/utils/python_numbers.h>
 #include <torch/csrc/python_headers.h>
 #include <torch/headeronly/util/BFloat16.h>

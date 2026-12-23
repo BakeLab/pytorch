@@ -5,7 +5,6 @@
 
 #include <c10/macros/Export.h>
 #include <c10/util/ApproximateClock.h>
-#include <c10/util/CallOnce.h>
 #include <c10/util/Exception.h>
 #include <c10/util/ScopeExit.h>
 #include <c10/util/overloaded.h>
