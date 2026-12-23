@@ -53,17 +53,12 @@ class LibKinetoClient : public libkineto::ClientInterface {
     enableProfiler(cfg, activities, scopes);
   }
 
-  void init() override {}
-
   void stop() override {
     (void)disableProfiler();
   }
 
   void start_memory_profile() override {
     LOG(INFO) << "Starting on-demand memory profile";
-    // Device availability can load the MTIA runtime, which is unsafe during
-    // static initialization when this client is registered.
-    ::torch::mtia::initMemoryProfiler();
     startMemoryProfile();
   }
 
