@@ -15,6 +15,7 @@
 #include <string>
 
 #include <torch/csrc/autograd/profiler_kineto.h>
+#include <torch/csrc/profiler/orchestration/observer.h>
 #include <torch/csrc/profiler/standalone/privateuse1_profiler.h>
 
 #include <IActivityProfiler.h>
@@ -99,6 +100,13 @@ class MockPrivateUse1Profiler : public libkineto::IActivityProfiler {
 };
 
 } // namespace
+
+TEST(PrivateUse1ProfilerTest, ActivityName) {
+  using torch::profiler::impl::ActivityType;
+  using torch::profiler::impl::actToString;
+
+  EXPECT_EQ(actToString(ActivityType::PrivateUse1), "PrivateUse1");
+}
 
 // Test that the registry singleton works correctly
 TEST(PrivateUse1ProfilerTest, RegistrySingleton) {

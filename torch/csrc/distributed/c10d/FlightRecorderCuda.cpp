@@ -1,9 +1,7 @@
 #ifdef USE_C10D_NCCL
 
-
+#include <ATen/cuda/CUDAEvent.h>
 #include <torch/csrc/distributed/c10d/FlightRecorderDetail.hpp>
-#include <torch/csrc/distributed/c10d/NCCLCommon.hpp>
-#include <torch/csrc/distributed/c10d/control_plane/Handlers.hpp>
 
 namespace c10d {
 /* Helper used by work::getDuration() and nccl flight recorder */

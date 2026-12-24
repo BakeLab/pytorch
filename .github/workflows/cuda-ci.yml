@@ -54,6 +54,8 @@ jobs:
             --env TRITON_CODEGEN_BACKENDS=nvidia \
             --env USE_CUDA=1 --env USE_BUNDLED_LIBUV=1 \
             "$image" bash -euc '
+              pacman-key --init
+              pacman-key --populate archlinux
               pacman -Sy --noconfirm archlinux-keyring
               pacman -Syu --noconfirm --needed --assume-installed opencl-nvidia \
                 base-devel clang cmake cuda cudnn git magma-cuda nccl ninja openblas openmp \
