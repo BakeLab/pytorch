@@ -3,6 +3,8 @@
 #include <ATen/record_function.h>
 #include <torch/csrc/Export.h>
 
+#include <array>
+#include <string>
 #include <utility>
 
 namespace torch::profiler::impl {
@@ -21,11 +23,11 @@ enum class C10_API_ENUM ActivityType {
 };
 
 inline std::string actToString(ActivityType t) {
-  const std::array<
-      std::string,
-      static_cast<size_t>(ActivityType::NUM_KINETO_ACTIVITIES)>
-      ActivityTypeNames = {"CPU", "XPU", "CUDA", "MTIA", "PrivateUse1"};
-  return ActivityTypeNames[static_cast<int>(t)];
+  static constexpr std::array names{
+      "CPU", "XPU", "CUDA", "HPU", "MTIA", "PrivateUse1"};
+  static_assert(
+      names.size() == static_cast<size_t>(ActivityType::NUM_KINETO_ACTIVITIES));
+  return names[static_cast<size_t>(t)];
 }
 
 enum class C10_API_ENUM ProfilerState {

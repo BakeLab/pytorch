@@ -9,8 +9,6 @@
 #endif
 
 #include <ATen/Context.h>
-#include <ATen/detail/HPUHooksInterface.h>
-#include <ATen/detail/MTIAHooksInterface.h>
 #include <c10/core/DeviceType.h>
 #include <c10/util/Exception.h>
 #include <c10/util/env.h>
@@ -278,15 +276,6 @@ ActivitySet supportedDeviceActivities() {
 #endif // defined(HAS_CUPTI) || defined(HAS_ROCTRACER)
   if (at::hasXPU()) {
     activities.insert(ActivityType::XPU);
-  }
-  // Asking for hooks that are not registered yet caches stub hooks for the
-  // whole process, so an out-of-tree backend that loads later would never be
-  // seen. Check the registry first.
-  if (at::detail::isMTIAHooksBuilt() && at::hasMTIA()) {
-    activities.insert(ActivityType::MTIA);
-  }
-  if (at::detail::isHPUHooksBuilt() && at::hasHPU()) {
-    activities.insert(ActivityType::HPU);
   }
   if (c10::is_privateuse1_backend_registered()) {
     activities.insert(ActivityType::PrivateUse1);

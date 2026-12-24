@@ -107,10 +107,8 @@ using ProfilerExtensionMap = std::unordered_map<std::string, std::string>;
 
 // The device activities Kineto can trace in this process, not counting CPU.
 // Empty without Kineto. For XPU this only says that PyTorch was built with XPU
-// support. Out-of-tree backends (HPU, PrivateUse1) count once they have
-// registered, which they have not yet done while torch._C initializes. Asking
-// can initialize a device driver; for CUDA it calls cudaGetDeviceCount, as
-// libkineto does anyway when a trace stops.
+// support. PrivateUse1 counts once its backend is registered. Checking CUDA
+// calls cudaGetDeviceCount and can initialize the driver.
 TORCH_API ActivitySet supportedDeviceActivities();
 
 // The first call in a process registers libkineto, with device support if
