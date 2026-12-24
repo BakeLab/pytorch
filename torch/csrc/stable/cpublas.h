@@ -20,8 +20,8 @@ HIDDEN_NAMESPACE_BEGIN(torch, stable, cpublas)
 
 #if TORCH_FEATURE_VERSION >= TORCH_VERSION_2_16_0
 
-// Match CPUBlas.h's compile-time BRGEMM API availability macros. These signal
-// that overloads are declared, not that the CPU supports their kernel paths.
+// These macros describe the stable overloads. This build supports only
+// unpacked Half, BFloat16 and float inputs with float output.
 #define CPUBLAS_BRGEMM_F16F16F32 // half * half -> float
 #define CPUBLAS_BRGEMM_BF16BF16F32 // bfloat16 * bfloat16 -> float
 #define CPUBLAS_BRGEMM_F32F32F32 // float * float -> float

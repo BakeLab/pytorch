@@ -1808,16 +1808,20 @@ for warning in w:
             ),
         ],
     )
-    def test_cpublas_brgemm_requires_vnni(self, device, case):
+    @parametrize("is_vnni", [False, True])
+    def test_cpublas_brgemm_unsupported_dtypes(self, device, case, is_vnni):
         import libtorch_agn_2_16 as libtorch_agnostic
 
         dtype_a, dtype_b, dtype_c, message = case
         a = torch.ones(2, 3).to(dtype_a)
         b = torch.ones(3, 4).to(dtype_b)
-        c = torch.zeros(2, 4, dtype=dtype_c)
+        c = torch.ones(2, 4, dtype=dtype_c)
 
-        with self.assertRaisesRegex(RuntimeError, message):
-            libtorch_agnostic.ops.my_cpublas_brgemm_dispatch(a, b, c, is_vnni=False)
+        with self.assertRaisesRegex(
+            RuntimeError, f"{message} is not supported in this build"
+        ):
+            libtorch_agnostic.ops.my_cpublas_brgemm_dispatch(a, b, c, is_vnni=is_vnni)
+        self.assertEqual(c, torch.ones_like(c))
 
     @onlyCPU
     @skipIfTorchDynamo("no data pointer defined for FakeTensor, FunctionalTensor")

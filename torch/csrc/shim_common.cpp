@@ -1526,40 +1526,17 @@ AOTI_TORCH_EXPORT AOTITorchError torch_cpublas_brgemm(
     } else if (
         a_type == c10::ScalarType::Byte && b_type == c10::ScalarType::Byte &&
         c_type == c10::ScalarType::Int) {
-      call_brgemm(
-          static_cast<const unsigned char*>(A),
-          static_cast<const unsigned char*>(B),
-          static_cast<int32_t*>(C));
+      TORCH_CHECK(false, "U8 Brgemm is not supported in this build");
     } else if (
-        a_type == c10::ScalarType::Byte && b_type == c10::ScalarType::Char &&
-        c_type == c10::ScalarType::Int) {
-      call_brgemm(
-          static_cast<const unsigned char*>(A),
-          static_cast<const signed char*>(B),
-          static_cast<int32_t*>(C));
+        (a_type == c10::ScalarType::Byte || a_type == c10::ScalarType::Char) &&
+        b_type == c10::ScalarType::Char && c_type == c10::ScalarType::Int) {
+      TORCH_CHECK(false, "I8 Brgemm is not supported in this build");
     } else if (
-        a_type == c10::ScalarType::Char && b_type == c10::ScalarType::Char &&
-        c_type == c10::ScalarType::Int) {
-      call_brgemm(
-          static_cast<const signed char*>(A),
-          static_cast<const signed char*>(B),
-          static_cast<int32_t*>(C));
-    } else if (
-        a_type == c10::ScalarType::Float8_e4m3fn &&
-        b_type == c10::ScalarType::Float8_e4m3fn &&
+        a_type == b_type &&
+        (a_type == c10::ScalarType::Float8_e4m3fn ||
+         a_type == c10::ScalarType::Float8_e5m2) &&
         c_type == c10::ScalarType::Float) {
-      call_brgemm(
-          static_cast<const at::Float8_e4m3fn*>(A),
-          static_cast<const at::Float8_e4m3fn*>(B),
-          static_cast<float*>(C));
-    } else if (
-        a_type == c10::ScalarType::Float8_e5m2 &&
-        b_type == c10::ScalarType::Float8_e5m2 &&
-        c_type == c10::ScalarType::Float) {
-      call_brgemm(
-          static_cast<const at::Float8_e5m2*>(A),
-          static_cast<const at::Float8_e5m2*>(B),
-          static_cast<float*>(C));
+      TORCH_CHECK(false, "F8 Brgemm is not supported in this build");
     } else {
       TORCH_CHECK(
           false,
