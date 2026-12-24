@@ -297,12 +297,6 @@ TCPStore::TCPStore(std::string host, const TCPStoreOptions& opts)
                      : (tls.psk.empty() ? "certificate TLS" : "PSK TLS"));
   // Checks the platform, OpenSSL and files before the backend.
   auto clientTls = detail::TLSContext::fromConfig(tls, /*isServer=*/false);
-  if (opts.isServer) {
-    TORCH_CHECK_WITH(
-        DistStoreError,
-        ::c10d::detail::is_libuv_tcpstore_backend_available(),
-        "TCPStore server requires libuv but PyTorch was built without libuv support.");
-  }
   if (!tls.enabled()) {
     // Preserve disabled TLS during server setup and cloning, even if env
     // changes.
