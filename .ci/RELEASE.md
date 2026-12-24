@@ -22,7 +22,12 @@ wheel hashes, Arch package versions, and run ID as a provenance artifact.
 Native AOT embedding is disabled for this base wheel, so the job does not build
 or publish Triton or other separately maintained components.
 
-The separate `cuda-ci.yml` job remains the CUDA source-build and GPU smoke
-test. It is not a release workflow. The inherited upstream S3/nightly binary
-release workflows and hardware paths with no BakeLab runner are removed; the
-portable source checks and BakeLab CUDA CI remain.
+The separate `cuda-ci.yml` job builds from source and runs GPU tests on
+`[self-hosted, linux, x64, gpu, sm120, on-demand]`. The generic `cuda` pool
+includes GPUs below the trim build's minimum compute capability of 10.0.
+CI checks every visible GPU before checkout and passes the detected
+capabilities to the build through `TORCH_CUDA_ARCH_LIST`.
+
+The fork keeps portable source checks and BakeLab CUDA CI. It removes the
+upstream S3 and nightly release workflows and hardware paths without a
+BakeLab runner.
