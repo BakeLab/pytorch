@@ -15,12 +15,23 @@ concurrency:
 jobs:
   cuda:
     if: github.repository == 'BakeLab/pytorch' && github.server_url != 'https://github.com'
-    runs-on: [self-hosted, linux, x64, bb, cuda]
+    runs-on: [self-hosted, linux, x64, gpu, sm120, on-demand]
     timeout-minutes: 360
     defaults:
       run:
         shell: bash
     steps:
+      - name: Check GPU compute capability
+        run: |
+          capabilities=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | sort -u)
+          while IFS= read -r cap; do
+            if [[ ! "$cap" =~ ^[1-9][0-9]*\.[0-9]$ ]] || (( ${cap%%.*} < 10 )); then
+              echo "::error::Trim CUDA CI requires compute capability 10.0 or higher on every GPU. Got '$cap'."
+              exit 1
+            fi
+          done <<< "$capabilities"
+          printf 'TORCH_CUDA_ARCH_LIST=%s\n' "${capabilities//$'\n'/ }" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ github.sha }}
@@ -45,11 +56,9 @@ jobs:
           git -C triton rev-parse HEAD > cuda-ci-results/triton.sha
           image=archlinux:base-devel@sha256:97119fd9e21219b02b3c14ba256c9d3c0d031d07fc26c836c41ed793beeb5b74
           printf '%s\n' "$image" > cuda-ci-results/build-image.txt
-          arch=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | sort -u | paste -sd ' ' -)
-          [[ "$arch" =~ ^[0-9]+\.[0-9]+(\ [0-9]+\.[0-9]+)*$ ]]
           docker run --name "pytorch-cuda-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --gpus all --shm-size=8g --volume "$GITHUB_WORKSPACE:/workspace" \
-            --workdir /workspace/pytorch --env "TORCH_CUDA_ARCH_LIST=$arch" \
+            --workdir /workspace/pytorch --env TORCH_CUDA_ARCH_LIST \
             --env MAX_JOBS=4 --env FLASH_ATTENTION_MAX_JOBS=2 \
             --env TRITON_CODEGEN_BACKENDS=nvidia \
             --env USE_CUDA=1 --env USE_BUNDLED_LIBUV=1 \
