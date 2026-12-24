@@ -44,6 +44,11 @@ except ImportError:
     from yaml import SafeLoader as Loader  # type: ignore[assignment, misc]
 
 
+BAKELAB_GITEA_GUARD = (
+    "github.repository == 'BakeLab/pytorch' && github.server_url != 'https://github.com'"
+)
+
+
 class LintSeverity(str, Enum):
     ERROR = "error"
     WARNING = "warning"
@@ -117,6 +122,7 @@ def check_file(filename: str) -> list[LintMessage]:
         else:
             if_statement = str(if_statement)
             valid_checks: list[Callable[[str], bool]] = [
+                lambda x: x == BAKELAB_GITEA_GUARD,
                 lambda x: "github.repository == 'pytorch/pytorch'" in x
                 and "github.event_name != 'schedule' || github.repository == 'pytorch/pytorch'"
                 not in x,
