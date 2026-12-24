@@ -123,7 +123,6 @@ core_sources_full = [
     "torch/csrc/jit/frontend/parser.cpp",
     "torch/csrc/jit/frontend/script_type_parser.cpp",
     "torch/csrc/jit/python/utf8_decoding_ignore.cpp",
-    "torch/csrc/jit/serialization/export.cpp",
     "torch/csrc/jit/serialization/import.cpp",
     "torch/csrc/jit/serialization/pickle.cpp",
     "torch/csrc/profiler/unwind/unwind.cpp",
@@ -269,7 +268,6 @@ libtorch_cmake_sources = libtorch_core_sources + libtorch_core_jit_sources
 libtorch_extra_sources = libtorch_core_jit_sources + [
     "torch/csrc/autograd/VariableTypeManual.cpp",
     "torch/csrc/autograd/FunctionsManual.cpp",
-    "torch/csrc/jit/serialization/export.cpp",
     "torch/csrc/utils/byte_order.cpp",
     "torch/csrc/utils/out_types.cpp",
 ]

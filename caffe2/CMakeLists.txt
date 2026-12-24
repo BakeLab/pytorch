@@ -432,7 +432,6 @@ list(APPEND TORCH_SRCS
 )
 
 list(APPEND TORCH_SRCS
-  ${TORCH_SRC_DIR}/csrc/jit/serialization/export.cpp
   ${TORCH_SRC_DIR}/csrc/utils/byte_order.cpp
 )
 
