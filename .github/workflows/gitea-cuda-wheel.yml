@@ -74,6 +74,7 @@ jobs:
             --env TORCH_NATIVE_AOT --env MAX_JOBS \
             --env BINARY_ENV_FILE \
             "$BUILD_IMAGE" bash -euc '
+              pacman -Sy --noconfirm archlinux-keyring
               pacman -Syu --noconfirm --needed \
                 base-devel clang cmake cuda cudnn git magma-cuda nccl ninja openblas openmp \
                 patchelf pkgconf python python-pip zip openssl
