@@ -4,6 +4,7 @@
 #include <ATen/native/LinearAlgebraUtils.h>
 #include <c10/cuda/CUDAStream.h>
 #include <ATen/cuda/CUDABlas.h>
+#include <ATen/cuda/CUDABlasHandle.h>
 #include <c10/util/complex.h>
 #include <c10/util/irange.h>
 #include <ATen/native/cuda/MiscUtils.h>

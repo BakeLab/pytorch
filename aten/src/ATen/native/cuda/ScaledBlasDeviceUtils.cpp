@@ -1,6 +1,9 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/native/cuda/ScaledBlasDeviceUtils.h>
 
+#ifndef USE_ROCM
+#include <cublasLt.h>
+#endif
 
 namespace at::native::scaled {
 

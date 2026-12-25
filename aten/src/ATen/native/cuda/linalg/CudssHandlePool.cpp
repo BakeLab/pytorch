@@ -1,5 +1,8 @@
-
 #if defined(USE_CUDSS)
+
+#include <ATen/cuda/CUDAContext.h>
+#include <ATen/cuda/CUDASparseHandle.h>
+#include <ATen/cuda/detail/DeviceThreadHandles.h>
 
 namespace at::cuda {
 namespace {
