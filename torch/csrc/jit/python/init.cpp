@@ -1,3 +1,4 @@
+#include <ATen/ScalarOps.h>
 #include <torch/csrc/utils/pybind.h>
 #include <torch/csrc/utils/python_arg_parser.h>
 #include <torch/csrc/utils/schema_info.h>
