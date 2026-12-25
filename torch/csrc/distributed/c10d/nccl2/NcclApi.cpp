@@ -2,64 +2,12 @@
 
 #ifdef USE_C10D_NCCL
 
-#include <fmt/core.h>
 #include <torch/csrc/distributed/c10d/nccl2/Logging.hpp>
 #include <torch/csrc/distributed/c10d/nccl2/NcclApi.hpp>
 #include <string_view>
+#include <tuple>
 
 namespace c10d::nccl2 {
-
-#if NCCL_VERSION_CODE >= NCCL_VERSION(2, 31, 0)
-#define NCCL2_HAS_COLL_CONFIG
-#endif
-
-namespace {
-
-bool isEmptyVendorOptions(const c10::IValue& value) {
-  return (value.isTuple() && value.toTupleRef().elements().empty()) ||
-      (value.isList() && value.toListRef().empty());
-}
-
-// Configs without settings use the plain API on every rank.
-bool hasSettings(const c10::Dict<std::string, c10::IValue>& config) {
-  for (const auto& item : config) {
-    const auto& value = item.value();
-    if (!value.isNone() &&
-        !(item.key() == "vendor_options" && isEmptyVendorOptions(value))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-#ifdef NCCL2_HAS_COLL_CONFIG
-
-struct NativeCollConfig {
-  ncclCollConfig_t config = NCCL_COLLCONFIG_INITIALIZER;
-  std::string algSelection;
-};
-
-int toConfigInt(const std::string& key, const c10::IValue& value) {
-  TORCH_CHECK_TYPE(
-      value.isInt() || value.isBool(),
-      "Collective config '",
-      key,
-      "' must be an int, got ",
-      value.tagKind());
-  auto i =
-      value.isBool() ? static_cast<int64_t>(value.toBool()) : value.toInt();
-  TORCH_CHECK_VALUE(
-      i >= std::numeric_limits<int>::min() &&
-          i <= std::numeric_limits<int>::max(),
-      "Collective config '",
-      key,
-      "' is out of range: ",
-      i);
-  return static_cast<int>(i);
-}
-#endif
-
-} // namespace
 
 MaterializedCollectiveConfig materializeCollConfig(
     const OptionalCollectiveConfig& config) {
@@ -314,23 +262,9 @@ ncclResult_t DefaultNcclApi::gather(
     const MaterializedCollectiveConfig& config) {
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2, 28, 3) && !defined(USE_ROCM)
   std::lock_guard<std::mutex> lock(api_mutex_);
-#ifdef NCCL2_HAS_COLL_CONFIG
-  if (config.data != nullptr) {
-    return ncclGatherConfig(
-        sendbuff,
-        recvbuff,
-        count,
-        datatype,
-        root,
-        comm,
-        stream,
-        getCollConfig(config));
-  }
-#else
   if (config.data != nullptr) {
     return ncclInvalidUsage;
   }
-#endif
   return ncclGather(sendbuff, recvbuff, count, datatype, root, comm, stream);
 #else
   std::ignore =
