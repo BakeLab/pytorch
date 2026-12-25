@@ -3,6 +3,7 @@
 #include <torch/csrc/utils/python_arg_parser.h>
 #include <torch/csrc/utils/schema_info.h>
 
+#include <ATen/ScalarOps.h>
 #include <c10/core/SymNodeImpl.h>
 #include <torch/csrc/jit/frontend/schema_type_parser.h>
 // opaque_obj.h registers aten::OpaqueObject through a namespace-scope static,
