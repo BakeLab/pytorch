@@ -1746,32 +1746,6 @@ static PyObject* THPModule_getCurrentNode(PyObject* _unused, PyObject* noargs) {
   END_HANDLE_TH_ERRORS
 }
 
-static PyObject* THPModule_isDefaultMobileCPUAllocatorSet(
-    PyObject* _unused,
-    PyObject* noargs) {
-  HANDLE_TH_ERRORS
-  return PyBool_FromLong(at::globalContext().isDefaultMobileCPUAllocatorSet());
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPModule_setDefaultMobileCPUAllocator(
-    PyObject* _unused,
-    PyObject* noargs) {
-  HANDLE_TH_ERRORS
-  at::globalContext().setDefaultMobileCPUAllocator();
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
-static PyObject* THPModule_unsetDefaultMobileCPUAllocator(
-    PyObject* _unused,
-    PyObject* noargs) {
-  HANDLE_TH_ERRORS
-  at::globalContext().unsetDefaultMobileCPUAllocator();
-  Py_RETURN_NONE;
-  END_HANDLE_TH_ERRORS
-}
-
 static PyObject* THPModule_vmapmode_increment_nesting(
     PyObject* _unused,
     PyObject* arg) {
@@ -2226,18 +2200,6 @@ static std::initializer_list<PyMethodDef> TorchMethods = {
      METH_NOARGS,
      nullptr},
     {"_current_autograd_node", THPModule_getCurrentNode, METH_NOARGS, nullptr},
-    {"_is_default_mobile_cpu_allocator_set",
-     THPModule_isDefaultMobileCPUAllocatorSet,
-     METH_NOARGS,
-     nullptr},
-    {"_set_default_mobile_cpu_allocator",
-     THPModule_setDefaultMobileCPUAllocator,
-     METH_NOARGS,
-     nullptr},
-    {"_unset_default_mobile_cpu_allocator",
-     THPModule_unsetDefaultMobileCPUAllocator,
-     METH_NOARGS,
-     nullptr},
     {"_is_torch_function_enabled",
      THPModule_isEnabledTorchFunction,
      METH_NOARGS,

@@ -7,14 +7,14 @@
 #include <ATen/ops/scalar_tensor.h>
 #include <ATen/ops/zeros.h>
 
-#if defined(USE_ROCM) || defined(USE_ROCM)
-#include <ATen/hip/HIPGeneratorImpl.h>
+#if defined(USE_CUDA) || defined(USE_ROCM)
+#include <ATen/cuda/CUDAGeneratorImpl.h>
 #endif
 
 namespace torch::inductor {
 using namespace at;
 
-#if defined(USE_ROCM) || defined(USE_ROCM)
+#if defined(USE_CUDA) || defined(USE_ROCM)
 
 // Reserves RNG state for Inductor with CUDA Graph support.
 //

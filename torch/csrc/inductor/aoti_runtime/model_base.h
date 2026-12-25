@@ -2,6 +2,9 @@
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 #include <fcntl.h>
 
@@ -15,6 +18,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <optional>
@@ -79,7 +83,7 @@ extern uint8_t _binary_constants_bin_start[];
 // NOLINTNEXTLINE(*array*)
 extern uint8_t _binary_constants_bin_end[];
 
-#if defined(USE_ROCM) || defined(USE_XPU)
+#if defined(USE_CUDA) || defined(USE_XPU)
 // Compute required blob size with 64-alignment if on GPU.
 #define AOTI_CONST_ALIGNMENT 64
 #else
@@ -115,7 +119,7 @@ using RAIIDataPtr = std::unique_ptr<void, std::function<void(void*)>>;
 // anonymous-namespace class body can use it unqualified.
 using torch::aot_inductor::RAIIAtenTensorHandle;
 
-#ifdef USE_ROCM
+#ifdef USE_CUDA
 
 // Per-device, non-blocking H2D stream used by every PinnedStagingPool.
 //
@@ -144,10 +148,10 @@ using torch::aot_inductor::RAIIAtenTensorHandle;
 // The map is keyed by device rather than a fixed-size array so no device count
 // is baked in. The lock is uncontended in practice -- it is taken once per pool
 // construction (per constant load or update), never on a per-chunk path.
-inline hipStream_t sharedConstantsH2DStream() {
+inline cudaStream_t sharedConstantsH2DStream() {
   int device = 0;
-  if (hipGetDevice(&device) != hipSuccess) {
-    (void)hipGetLastError();
+  if (cudaGetDevice(&device) != cudaSuccess) {
+    (void)cudaGetLastError();
     return nullptr;
   }
 
@@ -160,7 +164,7 @@ inline hipStream_t sharedConstantsH2DStream() {
       AOTI_LOG_LOADING(
           "PinnedStagingPool: using process-wide H2D stream "
           << process_stream << " for device " << device);
-      return static_cast<hipStream_t>(process_stream);
+      return static_cast<cudaStream_t>(process_stream);
     }
     AOTI_LOG_LOADING(
         "PinnedStagingPool: process-wide H2D stream unavailable for device "
@@ -169,24 +173,24 @@ inline hipStream_t sharedConstantsH2DStream() {
 #endif
 
   static std::mutex mutex;
-  static std::unordered_map<int, hipStream_t> streams;
+  static std::unordered_map<int, cudaStream_t> streams;
 
   std::lock_guard<std::mutex> guard(mutex);
   // Value-initializes to nullptr on first use of this device.
-  hipStream_t& stream = streams[device];
+  cudaStream_t& stream = streams[device];
   if (stream == nullptr) {
-    hipStream_t created = nullptr;
-    hipError_t rc = hipStreamCreateWithFlags(&created, hipStreamNonBlocking);
-    if (rc == hipSuccess) {
+    cudaStream_t created = nullptr;
+    cudaError_t rc = cudaStreamCreateWithFlags(&created, cudaStreamNonBlocking);
+    if (rc == cudaSuccess) {
       stream = created;
       AOTI_LOG_LOADING(
           "PinnedStagingPool: created shared H2D stream for device "
           << device << " (one per device, reused for all constant copies)");
     } else {
-      (void)hipGetLastError();
+      (void)cudaGetLastError();
       AOTI_LOG_LOADING(
           "PinnedStagingPool: stream creation failed for device "
-          << device << " rc=" << rc << " (" << hipGetErrorString(rc)
+          << device << " rc=" << rc << " (" << cudaGetErrorString(rc)
           << "); falling back to sync copy, will retry on next call");
     }
   }
@@ -345,12 +349,12 @@ class ParallelStageCopyPool {
 // RAII ping-pong pinned staging pool for non-blocking H2D copies of AOTI
 // constants without triggering CUDA/HIP's device-wide implicit sync.
 //
-// Synchronous hipMemcpy(H2D) from pageable host memory (the .so-embedded
+// Synchronous cudaMemcpy(H2D) from pageable host memory (the .so-embedded
 // constants region, mmap'd by dlopen) performs a device-wide implicit
 // synchronize per the CUDA/HIP spec, stalling concurrent inference streams.
 //
 // We avoid that by staging pageable -> pinned (CPU memcpy) and issuing
-// hipMemcpyAsync(pinned -> device) on the shared per-device non-blocking
+// cudaMemcpyAsync(pinned -> device) on the shared per-device non-blocking
 // stream above. Two pinned staging buffers ping-pong via cudaEvents so CPU
 // fill of one buffer overlaps GPU H2D from the other. Pools that overlap in
 // time and use the same stream serialize their copies; that costs little,
@@ -363,7 +367,7 @@ class ParallelStageCopyPool {
 // aoti_torch_empty_strided_pinned, which routes through ATen's cached
 // pinned host allocator (at::getPinnedMemoryAllocator). That allocator
 // keeps freed blocks in a process-wide pool, so back-to-back model loads
-// reuse buffers instead of paying hipHostMalloc/hipHostFree per call.
+// reuse buffers instead of paying cudaHostAlloc/cudaFreeHost per call.
 //
 // Host-locked memory is bounded at 2 * AOTI_COPY_STAGE_BUFFER_BYTES per live
 // pool (default 2 * 64 MiB = 128 MiB), independent of model size.
@@ -394,15 +398,15 @@ class PinnedStagingPool {
     if (!pool->waitForQueuedWork()) {
       return nullptr;
     }
-    hipError_t rc = hipSuccess;
+    cudaError_t rc = cudaSuccess;
     const int64_t sizes = static_cast<int64_t>(buffer_bytes);
     const int64_t strides = 1;
     for (int i = 0; i < 2; ++i) {
-      rc = hipEventCreateWithFlags(&pool->events_[i], hipEventDisableTiming);
-      if (rc != hipSuccess) {
-        (void)hipGetLastError();
+      rc = cudaEventCreateWithFlags(&pool->events_[i], cudaEventDisableTiming);
+      if (rc != cudaSuccess) {
+        (void)cudaGetLastError();
         AOTI_LOG_LOADING(
-            "PinnedStagingPool: hipEventCreateWithFlags failed rc="
+            "PinnedStagingPool: cudaEventCreateWithFlags failed rc="
             << rc << "; falling back to sync copy");
         return nullptr;
       }
@@ -468,26 +472,22 @@ class PinnedStagingPool {
     while (offset < total) {
       const size_t chunk = std::min(buffer_bytes_, total - offset);
       // Wait for GPU to release this staging buffer.
-      AOTI_RUNTIME_CUDA_CHECK(hipEventSynchronize(events_[buf_]));
-      memcpy(stage_[buf_], src_bytes + offset, chunk);
-      AOTI_RUNTIME_CUDA_CHECK(hipMemcpyAsync(
-          dst_bytes + offset,
-          stage_[buf_],
-          chunk,
-          hipMemcpyHostToDevice,
-          stream_));
-      AOTI_RUNTIME_CUDA_CHECK(hipEventRecord(events_[buf_], stream_));
+      AOTI_RUNTIME_CUDA_CHECK(cudaEventSynchronize(events_[buf_]));
+      std::memcpy(stage_[buf_], src_bytes + offset, chunk);
+      submitCurrentBuffer(dst_bytes + offset, chunk);
+      ++h2d_copies_;
+      copied_bytes_ += chunk;
       buf_ ^= 1;
       offset += chunk;
     }
   }
 
-  hipStream_t stream() const {
+  cudaStream_t stream() const {
     return stream_;
   }
 
   // Wait for this pool's copies and surface any error from a previously issued
-  // async copy (hipMemcpyAsync failures are reported lazily at the sync).
+  // async copy (cudaMemcpyAsync failures are reported lazily at the sync).
   // Call before destroying the pool so a failed load is not silently swallowed
   // by the no-throw destructor and passed downstream as a populated buffer.
   //
@@ -497,12 +497,15 @@ class PinnedStagingPool {
   // is recorded after the last copy out of its buffer, so waiting on both
   // covers every copy this pool issued, and whatever was queued on the stream
   // before them.
-  // hipEventSynchronize on a never-recorded event returns immediately, which
+  // cudaEventSynchronize on a never-recorded event returns immediately, which
   // is the correct no-op for a pool that copied nothing.
   void finish() {
-    for (hipEvent_t event : events_) {
+    if (use_copy_tasks_) {
+      flushPending();
+    }
+    for (cudaEvent_t event : events_) {
       if (event != nullptr) {
-        AOTI_RUNTIME_CUDA_CHECK(hipEventSynchronize(event));
+        AOTI_RUNTIME_CUDA_CHECK(cudaEventSynchronize(event));
       }
     }
     AOTI_LOG_LOADING(
@@ -541,18 +544,18 @@ class PinnedStagingPool {
       if (events_[i] == nullptr) {
         continue;
       }
-      hipError_t rc = hipEventSynchronize(events_[i]);
-      if (rc != hipSuccess) {
+      cudaError_t rc = cudaEventSynchronize(events_[i]);
+      if (rc != cudaSuccess) {
         AOTI_LOG_LOADING(
-            "~PinnedStagingPool: hipEventSynchronize buf="
-            << i << " failed rc=" << rc << " (" << hipGetErrorString(rc)
+            "~PinnedStagingPool: cudaEventSynchronize buf="
+            << i << " failed rc=" << rc << " (" << cudaGetErrorString(rc)
             << ")");
       }
-      rc = hipEventDestroy(events_[i]);
-      if (rc != hipSuccess) {
+      rc = cudaEventDestroy(events_[i]);
+      if (rc != cudaSuccess) {
         AOTI_LOG_LOADING(
-            "~PinnedStagingPool: hipEventDestroy buf="
-            << i << " failed rc=" << rc << " (" << hipGetErrorString(rc)
+            "~PinnedStagingPool: cudaEventDestroy buf="
+            << i << " failed rc=" << rc << " (" << cudaGetErrorString(rc)
             << ")");
       }
     }
@@ -562,7 +565,7 @@ class PinnedStagingPool {
       }
     }
     // Clear any error left by best-effort cleanup.
-    (void)hipGetLastError();
+    (void)cudaGetLastError();
   }
 
   PinnedStagingPool(const PinnedStagingPool&) = delete;
@@ -770,10 +773,10 @@ class PinnedStagingPool {
   // Borrowed from sharedConstantsH2DStream(); not owned, never destroyed.
   // Pools that get the same stream serialize their copies; see that function
   // for which pools do.
-  hipStream_t stream_{nullptr};
-  std::array<hipEvent_t, 2> events_{};
+  cudaStream_t stream_{nullptr};
+  std::array<cudaEvent_t, 2> events_{};
   // Recorded on the default and current streams; see waitForQueuedWork().
-  std::array<hipEvent_t, 2> order_events_{};
+  std::array<cudaEvent_t, 2> order_events_{};
   // Cached borrowed pointers into stage_tensors_[i] to avoid a shim call
   // per chunk in the hot path.
   std::array<void*, 2> stage_{};
@@ -927,14 +930,14 @@ RAIIDataPtr RAII_gpuMalloc(size_t num_bytes) {
   };
   return RAIIDataPtr(data_ptr, deleter);
 #else
-  // Use hipMalloc directly for allocating GPU memory
+  // Use cudaMalloc directly for allocating GPU memory
   void* data_ptr = nullptr;
-  AOTI_RUNTIME_CUDA_CHECK(hipMalloc((void**)&data_ptr, num_bytes));
+  AOTI_RUNTIME_CUDA_CHECK(cudaMalloc((void**)&data_ptr, num_bytes));
   auto deleter = [](void* ptr) noexcept {
-    auto code = hipFree(ptr);
-    if (code != hipSuccess) {
+    auto code = cudaFree(ptr);
+    if (code != cudaSuccess) {
       std::cerr << "Failed to free GPU memory in AOTInductor model: "
-                << hipGetErrorString(code) << '\n';
+                << cudaGetErrorString(code) << '\n';
     }
   };
   return RAIIDataPtr(data_ptr, deleter);
@@ -978,7 +981,7 @@ RAIIDataPtr RAII_gpuMalloc(size_t num_bytes) {
   return RAIIDataPtr(data_ptr, deleter);
 }
 
-#endif // USE_ROCM
+#endif // USE_CUDA
 
 // NOLINTNEXTLINE(clang-diagnostic-unneeded-internal-declaration)
 RAIIDataPtr RAII_cpuMalloc(size_t num_bytes) {
@@ -1165,7 +1168,7 @@ inline bool usePinnedAsyncConstantsCopy() {
   if (setting != -1) {
     return setting == 1;
   }
-#ifdef USE_ROCM
+#ifdef USE_CUDA
   // Only the env var is latched; setUsePinnedAsyncConstantsCopy() is checked
   // above on every call and overrides it, including the ROCm default.
   static const bool enabled_from_env = [] {
@@ -1275,7 +1278,7 @@ inline void parse_device_str(
   }
 }
 
-#ifdef USE_ROCM
+#ifdef USE_CUDA
 struct AOTICudaMemcpyThrottleConfig {
   size_t chunk_size;
   int sleep_us;
@@ -1308,10 +1311,10 @@ inline void aoti_cuda_memcpy_throttled(
     void* dst,
     const void* src,
     size_t size,
-    hipMemcpyKind kind) {
+    cudaMemcpyKind kind) {
   const auto& cfg = AOTICudaMemcpyThrottleConfig::get();
   if (cfg.chunk_size == 0 || cfg.chunk_size >= size) {
-    AOTI_RUNTIME_CUDA_CHECK(hipMemcpy(dst, src, size, kind));
+    AOTI_RUNTIME_CUDA_CHECK(cudaMemcpy(dst, src, size, kind));
     return;
   }
   auto* dst_bytes = static_cast<uint8_t*>(dst);
@@ -1319,7 +1322,7 @@ inline void aoti_cuda_memcpy_throttled(
   for (size_t off = 0; off < size; off += cfg.chunk_size) {
     size_t copy_size = std::min(cfg.chunk_size, size - off);
     AOTI_RUNTIME_CUDA_CHECK(
-        hipMemcpy(dst_bytes + off, src_bytes + off, copy_size, kind));
+        cudaMemcpy(dst_bytes + off, src_bytes + off, copy_size, kind));
     if (cfg.sleep_us > 0) {
       std::this_thread::sleep_for(std::chrono::microseconds(cfg.sleep_us));
     }
@@ -1358,14 +1361,14 @@ class AOTInductorModelBase {
     }
 #endif
 
-#ifdef USE_ROCM
+#ifdef USE_CUDA
     if (device_idx_ == -1) {
-      AOTI_RUNTIME_CUDA_CHECK(hipGetDevice(&device_idx_));
+      AOTI_RUNTIME_CUDA_CHECK(cudaGetDevice(&device_idx_));
     } else {
       // If device_idx_ is passed in, we need to set the current device to it
-      AOTI_RUNTIME_CUDA_CHECK(hipSetDevice(device_idx_));
+      AOTI_RUNTIME_CUDA_CHECK(cudaSetDevice(device_idx_));
     }
-#endif // USE_ROCM
+#endif // USE_CUDA
 #ifdef USE_XPU
     if (device_idx_ == -1) {
       aoti_torch_get_current_xpu_device(&device_idx_);
@@ -1392,13 +1395,13 @@ class AOTInductorModelBase {
 #endif // USE_MMAP_SELF
 #ifdef USE_CUDA
     if (run_finished_) {
-      auto code = hipEventDestroy(*run_finished_);
-      if (code != hipSuccess) {
+      auto code = cudaEventDestroy(*run_finished_);
+      if (code != cudaSuccess) {
         std::cerr << "Failed to destroy CUDA event in AOTInductor model: "
-                  << hipGetErrorString(code) << '\n';
+                  << cudaGetErrorString(code) << '\n';
       }
     }
-#endif // USE_ROCM
+#endif // USE_CUDA
 #ifdef USE_XPU
     if (run_finished_) {
       (*run_finished_)->wait_and_throw();
@@ -1422,10 +1425,10 @@ class AOTInductorModelBase {
                           // borrowed
       DeviceStreamType stream,
       AOTIProxyExecutorHandle proxy_executor) {
-#ifdef USE_ROCM
+#ifdef USE_CUDA
     if (!run_finished_) {
-      hipEvent_t run_finished = nullptr;
-      AOTI_RUNTIME_CUDA_CHECK(hipEventCreate(&run_finished));
+      cudaEvent_t run_finished = nullptr;
+      AOTI_RUNTIME_CUDA_CHECK(cudaEventCreate(&run_finished));
       run_finished_.emplace(run_finished);
     }
 #elif defined(USE_XPU)
@@ -1437,19 +1440,19 @@ class AOTInductorModelBase {
     if (stream == nullptr) {
       aoti_torch_get_current_xpu_stream(this->device_idx_, (void**)&stream);
     }
-#else // !USE_ROCM && !USE_XPU
+#else // !USE_CUDA && !USE_XPU
     run_finished_ = false;
 #endif
 
     auto* model = static_cast<Model*>(this);
     model->run_impl(input_handles, output_handles, stream, proxy_executor);
 
-#ifdef USE_ROCM
-    AOTI_RUNTIME_CUDA_CHECK(hipEventRecord(*run_finished_, stream));
+#ifdef USE_CUDA
+    AOTI_RUNTIME_CUDA_CHECK(cudaEventRecord(*run_finished_, stream));
 #elif defined(USE_XPU)
     run_finished_ = std::make_optional<sycl::event*>(new sycl::event(
         static_cast<sycl::queue*>(stream)->ext_oneapi_submit_barrier()));
-#else // !USE_ROCM && !USE_XPU
+#else // !USE_CUDA && !USE_XPU
 #ifdef AOTI_USE_PRIVATEUSE1
     // The C ABI has no portable event, so block until the device is idle for
     // run_finished_ to be accurate.
@@ -1458,7 +1461,7 @@ class AOTInductorModelBase {
     }
 #endif
     run_finished_ = true;
-#endif // USE_ROCM
+#endif // USE_CUDA
   }
 
   // Non-thread-aware variant of run(). Obviously unsafe to use in a threaded
@@ -1568,10 +1571,10 @@ class AOTInductorModelBase {
       DeviceStreamType stream,
       AOTIProxyExecutorHandle proxy_executor,
       bool initialization = false) {
-#ifdef USE_ROCM
+#ifdef USE_CUDA
     if (!run_finished_) {
-      hipEvent_t run_finished = nullptr;
-      AOTI_RUNTIME_CUDA_CHECK(hipEventCreate(&run_finished));
+      cudaEvent_t run_finished = nullptr;
+      AOTI_RUNTIME_CUDA_CHECK(cudaEventCreate(&run_finished));
       run_finished_.emplace(run_finished);
     }
 #elif defined(USE_XPU)
@@ -1583,7 +1586,7 @@ class AOTInductorModelBase {
     if (stream == nullptr) {
       aoti_torch_get_current_xpu_stream(this->device_idx_, (void**)&stream);
     }
-#else // !USE_ROCM && !USE_XPU
+#else // !USE_CUDA && !USE_XPU
     run_finished_ = false;
 #endif
 
@@ -1600,20 +1603,20 @@ class AOTInductorModelBase {
     // This header is compiled into model.so, so use only the stable C ABI (no
     // c10 scope-guard).
     try {
-#ifdef USE_ROCM
-      AOTI_RUNTIME_CUDA_CHECK(hipEventRecord(*run_finished_, stream));
+#ifdef USE_CUDA
+      AOTI_RUNTIME_CUDA_CHECK(cudaEventRecord(*run_finished_, stream));
 #elif defined(USE_XPU)
       run_finished_ = std::make_optional<sycl::event*>(new sycl::event(
           static_cast<sycl::queue*>(stream)->ext_oneapi_submit_barrier()));
 
-#else // !USE_ROCM && !USE_XPU
+#else // !USE_CUDA && !USE_XPU
 #ifdef AOTI_USE_PRIVATEUSE1
       if (device_type_ == aoti_torch_device_type_privateuse1()) {
         AOTI_TORCH_ERROR_CODE_CHECK(aoti_torch_synchronize_device(device_idx_));
       }
 #endif
       run_finished_ = true;
-#endif // USE_ROCM
+#endif // USE_CUDA
 
       // Wait for the constant folding kernels to complete. The folded
       // constants may be read by inference on a different stream after
@@ -1665,7 +1668,7 @@ class AOTInductorModelBase {
 
     // Allocate main blob
     if (blob_size > 0) {
-#if defined(USE_ROCM) || defined(USE_XPU) || defined(USE_MPS)
+#if defined(USE_CUDA) || defined(USE_XPU) || defined(USE_MPS)
       constant_blob_ = RAII_gpuMalloc(blob_size);
 #elif TORCH_FEATURE_VERSION >= TORCH_VERSION_2_16_0 && defined(USE_MTIA)
       constant_blob_ = RAII_mtiaMalloc(blob_size, device_idx_);
@@ -1685,7 +1688,7 @@ class AOTInductorModelBase {
     size_t main_blob_idx = 0;
     size_t aux_cpu_blob_idx = 0;
 
-#ifdef USE_ROCM
+#ifdef USE_CUDA
     // Pinned async staging pool for the constant H2D copies below (see
     // usePinnedAsyncConstantsCopy()). nullptr (disabled, nothing to copy, or
     // allocation failure) keeps the throttled synchronous path.
@@ -1742,7 +1745,7 @@ class AOTInductorModelBase {
               bytes_read,
               data_size,
               /* skip_copy = */ false
-#ifdef USE_ROCM
+#ifdef USE_CUDA
               ,
               pool_raw
 #endif
@@ -1797,7 +1800,7 @@ class AOTInductorModelBase {
           opaque_metadata_size));
       constants_map_->emplace(std::move(name), tensor_handle);
     }
-#ifdef USE_ROCM
+#ifdef USE_CUDA
     // Synchronize the staging stream (surfacing any async copy error) and
     // release the pinned buffers before the loaded constants are observed by
     // callers.
@@ -1851,7 +1854,7 @@ class AOTInductorModelBase {
       size_t bytes_read,
       size_t data_size,
       bool skip_copy
-#ifdef USE_ROCM
+#ifdef USE_CUDA
       ,
       PinnedStagingPool* staging_pool = nullptr
 #endif
@@ -1866,7 +1869,7 @@ class AOTInductorModelBase {
       queue_ptr
           ->memcpy(internal_ptr, _get_constants_start() + bytes_read, data_size)
           .wait();
-#elif USE_ROCM
+#elif USE_CUDA
       // Prefer the pinned async staging path when the caller supplied a pool
       // (see usePinnedAsyncConstantsCopy()). Otherwise fall back to the
       // throttled synchronous copy.
@@ -1878,7 +1881,7 @@ class AOTInductorModelBase {
             internal_ptr,
             _get_constants_start() + bytes_read,
             data_size,
-            hipMemcpyHostToDevice);
+            cudaMemcpyHostToDevice);
       }
 #elif USE_MPS
       aoti_torch_mps_memcpy(
@@ -2088,38 +2091,38 @@ class AOTInductorModelBase {
 
   /// Returns true if the model is complete.
   bool is_finished() {
-#ifdef USE_ROCM
+#ifdef USE_CUDA
     AOTI_RUNTIME_CHECK(run_finished_, "Model CUDA event was not initialized");
 
-    auto event_status = hipEventQuery(*run_finished_);
-    if (event_status == hipSuccess) {
+    auto event_status = cudaEventQuery(*run_finished_);
+    if (event_status == cudaSuccess) {
       return true;
-    } else if (event_status == hipErrorNotReady) {
+    } else if (event_status == cudaErrorNotReady) {
       return false;
     }
 
     AOTI_RUNTIME_CHECK(
         false,
         std::string("The model did not finish successfully. Error: ") +
-            hipGetErrorString(hipGetLastError()));
+            cudaGetErrorString(cudaGetLastError()));
 #elif defined(USE_XPU)
     AOTI_RUNTIME_CHECK(run_finished_, "Model XPU event was not initialized");
     using namespace sycl::info;
     return (*run_finished_)->get_info<event::command_execution_status>() ==
         event_command_status::complete;
 
-#else // !USE_ROCM && !USE_XPU
+#else // !USE_CUDA && !USE_XPU
     return run_finished_;
-#endif // USE_ROCM
+#endif // USE_CUDA
   }
 
   /// Synchronizes completion event.
   void wait_for_completion() {
-#ifdef USE_ROCM
+#ifdef USE_CUDA
     AOTI_RUNTIME_CHECK(run_finished_, "Model event was not initialized");
 
-    AOTI_RUNTIME_CUDA_CHECK(hipEventSynchronize(*run_finished_));
-#endif // USE_ROCM
+    AOTI_RUNTIME_CUDA_CHECK(cudaEventSynchronize(*run_finished_));
+#endif // USE_CUDA
 #ifdef USE_XPU
     AOTI_RUNTIME_CHECK(run_finished_, "Model event was not initialized");
     (*run_finished_)->wait_and_throw();
@@ -2243,11 +2246,11 @@ class AOTInductorModelBase {
 
   // Record if the model finishes an inference run so that its owning
   // AOTModelContainer can reuse this instance.
-#ifdef USE_ROCM
-  std::optional<hipEvent_t> run_finished_;
+#ifdef USE_CUDA
+  std::optional<cudaEvent_t> run_finished_;
 #elif defined(USE_XPU)
   std::optional<sycl::event*> run_finished_;
-#else // !USE_ROCM
+#else // !USE_CUDA
   bool run_finished_{};
 #endif
 
@@ -2276,27 +2279,27 @@ class AOTInductorModelKernelsBase {
       AOTInductorModelKernelsBase&&) noexcept = delete;
   // NOLINTNEXTLINE(modernize-use-equals-default)
   virtual ~AOTInductorModelKernelsBase() {
-#ifdef USE_ROCM
+#ifdef USE_CUDA
     for (auto mod : loaded_modules_) {
       if (mod) {
-        auto err = hipModuleUnload(mod);
-        if (err != hipSuccess) {
+        auto err = cuModuleUnload(mod);
+        if (err != CUDA_SUCCESS) {
           const char* msg = nullptr;
-          hipDrvGetErrorString(err, &msg);
+          cuGetErrorString(err, &msg);
           std::cerr << "Failed to unload CUDA module in AOTInductor model: "
                     << (msg ? msg : "unknown error") << '\n';
         }
       }
     }
-#endif // USE_ROCM
+#endif // USE_CUDA
   }
 
-#ifdef USE_ROCM
-  // Tracks hipModule_t handles loaded by loadKernel() so they can be
+#ifdef USE_CUDA
+  // Tracks CUmodule handles loaded by loadKernel() so they can be
   // properly unloaded when the model is destroyed, preventing GPU
   // code object leaks.
-  std::vector<hipModule_t> loaded_modules_;
-#endif // USE_ROCM
+  std::vector<CUmodule> loaded_modules_;
+#endif // USE_CUDA
 };
 
 } // namespace torch::aot_inductor

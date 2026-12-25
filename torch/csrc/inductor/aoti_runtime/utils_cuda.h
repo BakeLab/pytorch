@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef USE_ROCM
+#ifdef USE_CUDA
 // WARNING: Be careful when adding new includes here. This header will be used
 // in model.so, and should not refer to any aten/c10 headers except the stable
 // C ABI defined in torch/csrc/inductor/aoti_torch/c/shim.h. The same rule
@@ -8,11 +8,11 @@
 #include <torch/csrc/inductor/aoti_runtime/device_utils.h>
 #include <torch/csrc/inductor/aoti_runtime/utils.h>
 
-#include <hip/hip_runtime.h>
-#include <hip/hip_runtime.h>
+#include <cuda.h>
+#include <cuda_runtime.h>
 #ifndef USE_ROCM
-#include <hip/hip_bf16.h>
-#include <hip/hip_fp16.h>
+#include <cuda_bf16.h>
+#include <cuda_fp16.h>
 #include <cuda_fp8.h>
 #endif
 
@@ -58,7 +58,7 @@ class AOTICudaGuard {
 
 class AOTICudaStreamGuard {
  public:
-  AOTICudaStreamGuard(hipStream_t stream, int32_t device_index)
+  AOTICudaStreamGuard(cudaStream_t stream, int32_t device_index)
       : guard_(nullptr, delete_cuda_stream_guard) {
     CUDAStreamGuardHandle ptr = nullptr;
     AOTI_TORCH_ERROR_CODE_CHECK(
@@ -275,4 +275,4 @@ class AOTICudaGraph {
 #endif // TORCH_FEATURE_VERSION >= TORCH_VERSION_2_16_0
 
 } // namespace torch::aot_inductor
-#endif // USE_ROCM
+#endif // USE_CUDA
