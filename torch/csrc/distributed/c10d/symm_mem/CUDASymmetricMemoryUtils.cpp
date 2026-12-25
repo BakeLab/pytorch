@@ -69,7 +69,8 @@ at::Tensor stage_bytes_to_device(
 }
 
 sockaddr_un make_socket_addr(const std::string& socket_name) {
-  struct sockaddr_un addr = {.sun_family = AF_UNIX};
+  struct sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
   // Leave room for the NUL; truncating could collide with another rank's name.
   TORCH_CHECK(
       socket_name.size() < sizeof(addr.sun_path),
