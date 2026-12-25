@@ -7,26 +7,26 @@
 
 #include <torch/csrc/inductor/aoti_runtime/utils.h>
 
-#ifdef USE_ROCM
+#ifdef USE_CUDA
 
 // FIXME: Currently, CPU and CUDA backend are mutually exclusive.
 // This is a temporary workaround. We need a better way to support
 // multi devices.
 
-#include <hip/hip_runtime.h>
-#include <hip/hip_runtime_api.h>
+#include <cuda.h>
+#include <cuda_runtime_api.h>
 
 #define AOTI_RUNTIME_CUDA_CHECK(EXPR)                            \
   do {                                                           \
-    const hipError_t code = EXPR;                               \
+    const cudaError_t code = EXPR;                               \
     AOTI_RUNTIME_CHECK(                                          \
-        code == hipSuccess,                                     \
-        std::string("CUDA error: ") + hipGetErrorString(code)); \
+        code == cudaSuccess,                                     \
+        std::string("CUDA error: ") + cudaGetErrorString(code)); \
   } while (0)
 
 namespace torch::aot_inductor {
 
-using DeviceStreamType = hipStream_t;
+using DeviceStreamType = cudaStream_t;
 
 inline bool is_stream_capturing(cudaStream_t stream) {
   cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
@@ -67,4 +67,4 @@ using DeviceStreamType = void*;
 
 } // namespace torch::aot_inductor
 
-#endif // USE_ROCM
+#endif // USE_CUDA

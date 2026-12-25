@@ -56,7 +56,7 @@ struct ConstantBufferSet {
 
   void* ensure_blob(size_t blob_size, [[maybe_unused]] int32_t device_idx) {
     if (!blob) {
-#if defined(USE_ROCM) || defined(USE_XPU) || defined(USE_MPS)
+#if defined(USE_CUDA) || defined(USE_XPU) || defined(USE_MPS)
       blob = RAII_gpuMalloc(blob_size);
 #elif defined(AOTI_USE_PRIVATEUSE1)
       blob = RAII_privateuse1Malloc(blob_size, device_idx);
@@ -727,7 +727,7 @@ class AOTInductorModelContainer {
     // constant as we walk.
     size_t main_blob_idx = 0;
     size_t aux_cpu_blob_idx = 0;
-#ifdef USE_ROCM
+#ifdef USE_CUDA
     // Pinned async staging pool for the pageable-host H2D copies below (see
     // usePinnedAsyncConstantsCopy()), created on the first such copy so an
     // update that copies nothing from pageable memory does not allocate one.
@@ -846,7 +846,7 @@ class AOTInductorModelContainer {
         // constants_internal_offset_[this_main_idx]
         offset = constants_internal_offset_[this_main_idx] /
             aoti_torch_dtype_element_size(dtype);
-#elif USE_ROCM
+#elif USE_CUDA
         // Pinned-async staging only helps for pageable host sources (which
         // trigger CUDA/HIP's device-wide implicit sync) and is only safe for
         // them, since copyH2DViaStage CPU-reads the source. Device / pinned
@@ -856,14 +856,14 @@ class AOTInductorModelContainer {
         // device/pinned sources, so the type cannot be cached across the loop.
         bool use_staging = false;
         if (!staging_pool_tried || staging_pool != nullptr) {
-          hipPointerAttribute_t attrs{};
-          hipError_t pointer_attrs_result =
-              hipPointerGetAttributes(&attrs, user_constant_ptr);
-          if (pointer_attrs_result != hipSuccess) {
-            (void)hipGetLastError();
+          cudaPointerAttributes attrs{};
+          cudaError_t pointer_attrs_result =
+              cudaPointerGetAttributes(&attrs, user_constant_ptr);
+          if (pointer_attrs_result != cudaSuccess) {
+            (void)cudaGetLastError();
             use_staging = true;
           } else {
-            use_staging = (attrs.type == hipMemoryTypeUnregistered);
+            use_staging = (attrs.type == cudaMemoryTypeUnregistered);
           }
           if (use_staging && !staging_pool_tried) {
             staging_pool = tryMakeConstantsStagingPool();
@@ -881,7 +881,7 @@ class AOTInductorModelContainer {
               internal_constants_ptr,
               user_constant_ptr,
               static_cast<size_t>(constant_size),
-              hipMemcpyDefault);
+              cudaMemcpyDefault);
         }
 #elif defined(AOTI_USE_PRIVATEUSE1)
         // The source is a CPU tensor (allow_h2d_copy) or a device tensor; the
@@ -923,7 +923,7 @@ class AOTInductorModelContainer {
       target.map->insert_or_assign(
           constant_name, RAIIAtenTensorHandle(tensor_handle));
     }
-#ifdef USE_ROCM
+#ifdef USE_CUDA
     // Synchronize the staging stream (surfacing any async copy error) and
     // release the pinned buffers before the updated constants are observed by
     // callers.
@@ -939,16 +939,16 @@ class AOTInductorModelContainer {
         "update_constant_buffer: copy completed in " << _update_ms << " ms");
     target.update_array(&model);
 
-#ifdef USE_ROCM
+#ifdef USE_CUDA
     // S638065: the GPU constant copies above that skip the staging pool run on
-    // the default stream (raw hipMemcpy), while run_const_fold launches the
+    // the default stream (raw cudaMemcpy), while run_const_fold launches the
     // fold on getCurrentCUDAStream(). On ROCm the default stream is not
     // implicitly ordered with the fold's stream, so without this the fold could
     // read not-yet-copied weights and bake stale values into the folded
     // constants. Wait for the copies to complete before returning, so any
     // subsequent fold (on any stream) sees the updated weights.
-    AOTI_RUNTIME_CUDA_CHECK(hipStreamSynchronize(0));
-#endif // USE_ROCM
+    AOTI_RUNTIME_CUDA_CHECK(cudaStreamSynchronize(0));
+#endif // USE_CUDA
 #ifdef AOTI_USE_PRIVATEUSE1
     // copy_ only orders the copies on the current stream; make the updated
     // constants visible to runs on any stream, as the CUDA path does above.
