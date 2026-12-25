@@ -1447,9 +1447,6 @@ void initDispatchBindings(PyObject* module) {
   m.def("_replace_", [](const at::Tensor& a, const at::Tensor& b) {
     at::functionalization::impl::replace_(a, b);
   });
-  m.def("_propagate_xla_data", [](const at::Tensor& a, const at::Tensor& b) {
-    at::functionalization::impl::propagate_xla_data(a, b);
-  });
   m.def("_commit_update", [](const at::Tensor& a) {
     at::functionalization::impl::commit_update(a);
   });
