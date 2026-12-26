@@ -156,7 +156,7 @@ jobs:
               bash .ci/wheel/linux/build.sh
             '
           find "$BUILD_ROOT/dist" -maxdepth 1 -type f -name '*.whl' -print -quit | grep -q .
-          shasum -a 256 "$BUILD_ROOT"/dist/*.whl > "$BUILD_ROOT/wheels.sha256"
+          sha256sum "$BUILD_ROOT"/dist/*.whl > "$BUILD_ROOT/wheels.sha256"
           python3 - <<'PY'
           import json, os
           from pathlib import Path
@@ -179,11 +179,14 @@ jobs:
           (root / "provenance.json").write_text(json.dumps(data, indent=2) + "\n")
           PY
 
-      - uses: astral-sh/setup-uv@v10.3.0
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          enable-cache: false
 
       - name: Publish to Gitea PyPI
         run: |
-          python3 - "$BUILD_ROOT"/dist/*.whl <<'PY'
+          shopt -s nullglob
+          python3 -I - "$BUILD_ROOT"/dist/*.whl <<'PY'
           import json
           import os
           import subprocess
@@ -191,28 +194,34 @@ jobs:
           from urllib.parse import urlencode
           from urllib.request import Request, urlopen
 
-          endpoint = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          wheels = sys.argv[1:]
+          if not wheels:
+              raise RuntimeError("No wheels found to publish")
+          audience = "https://gitea.int.bb.pub/api/packages"
+          repository = f"{audience}/BakeLab/pypi/"
+          endpoint = os.environ.pop("ACTIONS_ID_TOKEN_REQUEST_URL")
+          bearer = os.environ.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
           separator = "&" if "?" in endpoint else "?"
           request = Request(
-              endpoint + separator + urlencode({"audience": "https://gitea.int.bb.pub/api/packages"}),
+              endpoint + separator + urlencode({"audience": audience}),
               headers={
-                  "Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],
+                  "Authorization": "Bearer " + bearer,
                   "Accept": "application/json",
               },
           )
           with urlopen(request, timeout=30) as response:
               token = json.load(response)["value"]
-          env = os.environ.copy()
-          env["UV_PUBLISH_TOKEN"] = token
+          if not token:
+              raise RuntimeError("Gitea returned an empty OIDC token")
           subprocess.run(
               [
-                  "uv", "publish", "--publish-url",
-                  "https://gitea.int.bb.pub/api/packages/BakeLab/pypi/",
+                  "uv", "publish", "--publish-url", repository,
+                  "--check-url", repository + "simple/",
                   "--trusted-publishing", "never", "--no-attestations",
-                  *sys.argv[1:],
+                  *wheels,
               ],
               check=True,
-              env=env,
+              env={**os.environ, "UV_PUBLISH_TOKEN": token},
           )
           PY
 
