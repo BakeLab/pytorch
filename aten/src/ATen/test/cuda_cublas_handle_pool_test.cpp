@@ -22,6 +22,7 @@
 
 #ifdef USE_ROCM
 #include <ATen/ATen.h>
+#include <ATen/cuda/CUDABlasLtHandle.h>
 #include <ATen/cuda/CUDAEvent.h>
 #include <ATen/cuda/CUDAGraph.h>
 #include <ATen/cuda/Sleep.h>

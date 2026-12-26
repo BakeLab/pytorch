@@ -17,12 +17,9 @@ struct alignas(16) aligned_double4 {
   double w;
 };
 
-__managed__ aligned_double4 buffer1[buffer_size];
-__managed__ aligned_double4 buffer2[buffer_size];
-
 // cudaMallocManaged rather than __managed__ globals: on ROCm GPUs without SVM
 // (e.g. SR-IOV VFs), kernels see the unmapped host address of a __managed__ global.
-double4_t *buffer1, *buffer2;
+aligned_double4 *buffer1, *buffer2;
 
 void reset_buffers() {
   for (int i = 0; i < buffer_size; i++) {
@@ -98,8 +95,8 @@ TEST(TestVectorizedMemoryAccess, CopyKernel) {
     return;
   }
 
-  ASSERT_EQ(cudaSuccess, cudaMallocManaged(&buffer1, buffer_size * sizeof(double4_t)));
-  ASSERT_EQ(cudaSuccess, cudaMallocManaged(&buffer2, buffer_size * sizeof(double4_t)));
+  ASSERT_EQ(cudaSuccess, cudaMallocManaged(&buffer1, buffer_size * sizeof(aligned_double4)));
+  ASSERT_EQ(cudaSuccess, cudaMallocManaged(&buffer2, buffer_size * sizeof(aligned_double4)));
   double *b1 = reinterpret_cast<double *>(buffer1);
   double *b2 = reinterpret_cast<double *>(buffer2);
 
