@@ -145,9 +145,9 @@ if(CPU_INTEL)
         "(TORCH_X86_BASELINE=${TORCH_X86_BASELINE}, USE_NATIVE_ARCH=${USE_NATIVE_ARCH}).")
   endif()
 
-  # Same idea, used to pick the single SLEEF ISA tier to bundle (see
+  # Same idea, used to pick which SLEEF ISA tiers to bundle (see
   # aten/src/ATen/CMakeLists.txt): a baseline that already reaches AVX512F
-  # needs no separate AVX2 fallback build of SLEEF alongside it.
+  # needs no separate AVX2 build of SLEEF alongside it.
   cmake_push_check_state()
   set(CMAKE_REQUIRED_FLAGS "${CMAKE_CXX_FLAGS}")
   check_cxx_source_compiles("

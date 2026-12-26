@@ -687,18 +687,35 @@ if(NOT USE_SYSTEM_SLEEF)
   set(SLEEF_BUILD_SCALAR_LIB OFF CACHE BOOL "libsleefscalar will be built." FORCE)
   set(SLEEF_DISABLE_OPENMP ON CACHE BOOL "OpenMP only used by sleef DFT and tests, both disabled" FORCE)
   if(CPU_INTEL)
-    # TORCH_X86_BASELINE is a single pinned -march per build here (see
-    # cmake/MiscCheck.cmake), not a portable floor a runtime dispatcher climbs
-    # above -- callers like breadkernel build one wheel per exact CPU
-    # generation. So bundled SLEEF only needs the one ISA tier that baseline
-    # actually reaches: AVX512F already implies AVX2, and a baseline that
-    # doesn't reach AVX512F can never use an AVX512F SLEEF variant regardless
-    # of the runtime CPU.
+    # Match bundled SLEEF ISA tiers to the vectorization slices actually built:
+    # - When TORCH_X86_BASELINE already reaches AVX512F (e.g. znver4), every TU
+    #   defines __AVX512F__ and selects vec512, so only AVX512F is needed.
+    # - Otherwise (e.g. portable x86-64-v3), the DEFAULT slice uses vec256
+    #   (AVX2), and whenever Codegen also builds the runtime-dispatched AVX512
+    #   slice (libtorch_cpu.so *.AVX512.cpp kernels and *_AVX512 tests), both
+    #   AVX2 and AVX512F must be built into libsleef.a.
+    set(_sleef_need_avx2 OFF)
+    set(_sleef_need_avx512f OFF)
     if(TORCH_X86_BASELINE_HAS_AVX512F)
-      set(_sleef_x86_extensions AVX512F)
+      set(_sleef_need_avx512f ON)
     else()
-      set(_sleef_x86_extensions AVX2)
+      set(_sleef_need_avx2 ON)
+      if("AVX512" IN_LIST CPU_CAPABILITY_NAMES
+         OR (NOT DEFINED CPU_CAPABILITY_NAMES
+             AND CXX_AVX512_FOUND
+             AND NOT "$ENV{USE_CPU_VECTORIZATION}" STREQUAL "0"))
+        set(_sleef_need_avx512f ON)
+      endif()
     endif()
+
+    set(_sleef_x86_extensions "")
+    if(_sleef_need_avx2)
+      list(APPEND _sleef_x86_extensions AVX2)
+    endif()
+    if(_sleef_need_avx512f)
+      list(APPEND _sleef_x86_extensions AVX512F)
+    endif()
+
     set(SLEEF_ALL_SUPPORTED_EXTENSIONS "${_sleef_x86_extensions}" CACHE STRING
         "SIMD architectures checked by bundled SLEEF" FORCE)
     set(SLEEF_SUPPORTED_LIBM_EXTENSIONS "${_sleef_x86_extensions}" CACHE STRING
@@ -706,16 +723,54 @@ if(NOT USE_SYSTEM_SLEEF)
     set(SLEEF_SUPPORTED_GNUABI_EXTENSIONS "" CACHE STRING
         "GNU ABI architectures built by bundled SLEEF" FORCE)
 
-    # Drop results left by older configurations. SLEEF's dispatcher targets
-    # consult these variables directly rather than its supported-target list.
-    foreach(_sleef_legacy_isa IN ITEMS SSE2 SSE4 AVX FMA4 AVX2128 AVX512FNOFMA)
+    # Disable unused legacy x86 ISA probes and drop stale cache entries so
+    # SLEEF's Configure.cmake does not re-detect them under
+    # -march=${TORCH_X86_BASELINE} and compile unneeded dispatcher objects
+    # (dispsse_obj, dispavx_obj) whose symbols collide with direct AVX2 aliases
+    # or reference omitted ISA objects.
+    foreach(_sleef_legacy_isa IN ITEMS SSE2 SSE4 AVX FMA4)
+      set(SLEEF_DISABLE_${_sleef_legacy_isa} ON CACHE BOOL
+          "Disable unused ${_sleef_legacy_isa} in bundled SLEEF" FORCE)
       unset(COMPILER_SUPPORTS_${_sleef_legacy_isa} CACHE)
     endforeach()
-    if(TORCH_X86_BASELINE_HAS_AVX512F)
-      unset(COMPILER_SUPPORTS_AVX2 CACHE)
+    foreach(_sleef_legacy_isa IN ITEMS AVX2128 AVX512FNOFMA)
+      unset(COMPILER_SUPPORTS_${_sleef_legacy_isa} CACHE)
+    endforeach()
+
+    if(_sleef_need_avx2)
+      set(SLEEF_DISABLE_AVX2 OFF CACHE BOOL
+          "Enable AVX2 in bundled SLEEF" FORCE)
+      set(SLEEF_ENFORCE_AVX2 ON CACHE BOOL
+          "Require AVX2 support in bundled SLEEF" FORCE)
+      if(NOT COMPILER_SUPPORTS_AVX2)
+        unset(COMPILER_SUPPORTS_AVX2 CACHE)
+      endif()
     else()
+      set(SLEEF_DISABLE_AVX2 ON CACHE BOOL
+          "Disable unused AVX2 in bundled SLEEF" FORCE)
+      set(SLEEF_ENFORCE_AVX2 OFF CACHE BOOL
+          "Do not require AVX2 in bundled SLEEF" FORCE)
+      unset(COMPILER_SUPPORTS_AVX2 CACHE)
+    endif()
+
+    if(_sleef_need_avx512f)
+      set(SLEEF_DISABLE_AVX512F OFF CACHE BOOL
+          "Enable AVX512F in bundled SLEEF" FORCE)
+      set(SLEEF_ENFORCE_AVX512F ON CACHE BOOL
+          "Require AVX512F support in bundled SLEEF" FORCE)
+      if(NOT COMPILER_SUPPORTS_AVX512F)
+        unset(COMPILER_SUPPORTS_AVX512F CACHE)
+      endif()
+    else()
+      set(SLEEF_DISABLE_AVX512F ON CACHE BOOL
+          "Disable unused AVX512F in bundled SLEEF" FORCE)
+      set(SLEEF_ENFORCE_AVX512F OFF CACHE BOOL
+          "Do not require AVX512F in bundled SLEEF" FORCE)
       unset(COMPILER_SUPPORTS_AVX512F CACHE)
     endif()
+
+    unset(_sleef_need_avx2)
+    unset(_sleef_need_avx512f)
     unset(_sleef_x86_extensions)
   endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
