@@ -500,11 +500,14 @@ def repair_wheel(
                 # Retag linux_* in both the filename and the WHEEL metadata.
                 # add_platforms updates ctx.out_wheel to the new name; RECORD
                 # regeneration and repacking happen when the context exits.
-                add_platforms(
-                    ctx,
-                    [platform_tag],
-                    remove_platforms=wheel_platform_tags(wheel.name),
-                )
+                old_tags = wheel_platform_tags(wheel.name)
+                remove_tags = [tag for tag in old_tags if tag != platform_tag]
+                if remove_tags or platform_tag not in old_tags:
+                    add_platforms(
+                        ctx,
+                        [platform_tag],
+                        remove_platforms=remove_tags,
+                    )
             else:
                 platform_tag = os.environ.get("PYTORCH_CUSTOM_WHEEL_PLATFORM_TAG")
                 # Skip retagging when PYTORCH_CUSTOM_WHEEL_PLATFORM_TAG is unset.
