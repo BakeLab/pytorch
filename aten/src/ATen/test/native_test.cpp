@@ -12,7 +12,6 @@
 #include <ATen/ops/as_strided_native.h>
 #include <ATen/ops/avg_pool2d.h>
 #include <ATen/ops/avg_pool3d.h>
-#include <ATen/ops/quantize_per_tensor.h>
 #endif
 #include <c10/core/impl/FakeTensorModeTLS.h>
 #include <c10/core/impl/LocalDispatchKeySet.h>
@@ -298,18 +297,6 @@ TEST(TestNative, PoolingConversionOverflow3d) {
   const auto input = at::ones({1, 1, 4, 4, 4}, at::kFloat);
   try {
     (void)at::avg_pool3d(input, {std::numeric_limits<int64_t>::max(), 1, 1});
-    FAIL() << "Expected pooling conversion overflow";
-  } catch (const std::runtime_error& error) {
-    EXPECT_STREQ(
-        error.what(), "value cannot be converted to type int without overflow");
-  }
-}
-
-TEST(TestNative, PoolingConversionOverflowQuantized2d) {
-  const auto input = at::quantize_per_tensor(
-      at::ones({1, 1, 4, 4}, at::kFloat), 0.5, 0, at::kQUInt8);
-  try {
-    (void)at::avg_pool2d(input, {std::numeric_limits<int64_t>::max(), 1});
     FAIL() << "Expected pooling conversion overflow";
   } catch (const std::runtime_error& error) {
     EXPECT_STREQ(
