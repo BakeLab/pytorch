@@ -108,7 +108,7 @@ jobs:
               pacman-key --populate archlinux
               pacman -Sy --noconfirm archlinux-keyring
               pacman -Syu --noconfirm --needed \
-                base-devel cmake git ninja patchelf pkgconf python python-pip zip openssl \
+                base-devel cblas cmake git ninja patchelf pkgconf python python-pip zip openssl \
                 numactl libdrm elfutils
               pacman -Q > /artifacts/arch-packages.txt
               python3 -m venv /opt/pytorch-venv
@@ -135,6 +135,7 @@ jobs:
               fi
               test -e "$OPENBLAS_LIB"
               test -e "$OMP_LIB"
+              export OpenBLAS_HOME="$(dirname "$(dirname "$OPENBLAS_LIB")")"
               "$CXX" --version > /artifacts/compiler.txt
               rocm-sdk version | tee /artifacts/rocm-sdk.txt
               git config --global --add safe.directory "$PYTORCH_ROOT"
