@@ -60,7 +60,9 @@ set(TORCH_PYTHON_INCLUDE_DIRECTORIES
 if(USE_ROCM)
   list(PREPEND TORCH_PYTHON_INCLUDE_DIRECTORIES
     ${PYTORCH_HIPIFY_DIR}
-    ${PYTORCH_HIPIFY_DIR}/aten/src)
+    ${PYTORCH_HIPIFY_DIR}/aten/src
+    ${PYTORCH_HIPIFY_TORCH_DIR}/csrc
+    ${PYTORCH_HIPIFY_TORCH_DIR}/csrc/api/include)
 endif()
 
 set(TORCH_PYTHON_LINK_LIBRARIES
@@ -237,6 +239,10 @@ if(USE_NCCL)
     list(APPEND TORCH_PYTHON_COMPILE_DEFINITIONS USE_NCCL)
 endif()
 
+
+if(USE_ROCM)
+    pytorch_hipify_source_list(TORCH_PYTHON_SRCS ${TORCH_PYTHON_SRCS})
+endif()
 
 add_library(torch_python SHARED ${TORCH_PYTHON_SRCS})
 torch_compile_options(torch_python)  # see cmake/public/utils.cmake
