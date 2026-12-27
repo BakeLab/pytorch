@@ -112,7 +112,7 @@ def copy_runtime_dependencies(
     # Bundle libgomp.
     shutil.copy(libgomp_path, torch_lib / "libgomp.so.1")
 
-    # Bundle aarch64 BLAS/LAPACK/ACL dependencies (no-op on x86)
+    # Bundle host BLAS/LAPACK/OpenMP/ACL dependencies
     for dep in arch_extra_deps(arch, use_cuda):
         shutil.copy(dep, torch_lib / dep.name)
 
@@ -203,16 +203,22 @@ def rocm_rpaths(rocm_home: Path | None = None) -> str:
 
 def arch_extra_deps(arch: str, use_cuda: bool) -> list[Path]:
     """
-    CPU builds link against OpenBLAS + libgfortran
-    CUDA builds link against NVPL.
+    CPU builds link against OpenBLAS + libgfortran.
+    CUDA builds link against NVPL, or system OpenBLAS + LLVM OpenMP on Arch Linux.
     """
     os_release = Path("/etc/os-release").read_text()
+    is_arch_linux = "Arch Linux" in os_release
     libgfortran = (
         Path("/usr/lib/libgfortran.so.5")
-        if "Arch Linux" in os_release
+        if is_arch_linux
         else Path("/usr/lib64/libgfortran.so.5")
     )
     candidates: list[Path] = [libgfortran]
+    if is_arch_linux:
+        candidates += [
+            Path("/usr/lib/libopenblas.so.0"),
+            Path("/usr/lib/libomp.so"),
+        ]
     if arch == "aarch64":
         # Both CPU and CUDA builds pick up ARM Compute Library (ACL) for
         # oneDNN acceleration on AArch64.
@@ -232,7 +238,7 @@ def arch_extra_deps(arch: str, use_cuda: bool) -> list[Path]:
                 "libnvpl_lapack_core.so.0",
             )
         ]
-    else:
+    elif not is_arch_linux:
         candidates.append(Path("/opt/OpenBLAS/lib/libopenblas.so.0"))
 
     deps: list[Path] = [p for p in candidates if p.is_file()]

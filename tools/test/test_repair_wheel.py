@@ -217,6 +217,50 @@ class TestRepairWheel(unittest.TestCase):
                 self.run_main()
         self.assertIsNone(self.contexts[0].out_wheel)
 
+    def test_arch_extra_deps_arch_linux(self) -> None:
+        arch_libs = {
+            Path("/usr/lib/libgfortran.so.5"),
+            Path("/usr/lib/libopenblas.so.0"),
+            Path("/usr/lib/libomp.so"),
+        }
+        with (
+            mock.patch.object(Path, "read_text", return_value='NAME="Arch Linux"\n'),
+            mock.patch.object(
+                Path, "is_file", autospec=True, side_effect=lambda p: p in arch_libs
+            ),
+        ):
+            for use_cuda in (True, False):
+                with self.subTest(use_cuda=use_cuda):
+                    self.assertEqual(
+                        self.repair.arch_extra_deps("x86_64", use_cuda=use_cuda),
+                        [
+                            Path("/usr/lib/libgfortran.so.5"),
+                            Path("/usr/lib/libopenblas.so.0"),
+                            Path("/usr/lib/libomp.so"),
+                        ],
+                    )
+
+    def test_arch_extra_deps_non_arch_cuda(self) -> None:
+        existing = {
+            Path("/usr/lib64/libgfortran.so.5"),
+            Path("/usr/lib/libopenblas.so.0"),
+            Path("/usr/lib/libomp.so"),
+            Path("/usr/local/lib/libnvpl_blas_core.so.0"),
+        }
+        with (
+            mock.patch.object(Path, "read_text", return_value='NAME="AlmaLinux"\n'),
+            mock.patch.object(
+                Path, "is_file", autospec=True, side_effect=lambda p: p in existing
+            ),
+        ):
+            self.assertEqual(
+                self.repair.arch_extra_deps("x86_64", use_cuda=True),
+                [
+                    Path("/usr/lib64/libgfortran.so.5"),
+                    Path("/usr/local/lib/libnvpl_blas_core.so.0"),
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
