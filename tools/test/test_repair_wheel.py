@@ -64,8 +64,8 @@ class TestRepairWheel(unittest.TestCase):
     def make_context(self, wheel: Path, output: Path):
         path = self.root / f"unpacked-{len(self.contexts)}"
         (path / "torch/lib").mkdir(parents=True)
-        (path / "torch/_C.so").touch()
-        (path / "torch/lib/libtorch.so").touch()
+        (path / "torch/_C.so").write_bytes(b"\x7fELF")
+        (path / "torch/lib/libtorch.so").write_bytes(b"\x7fELF")
         ctx = mock.MagicMock(path=path, out_wheel=output)
         ctx.__enter__.return_value = ctx
         ctx.__exit__.return_value = False
@@ -276,6 +276,29 @@ class TestRepairWheel(unittest.TestCase):
                 "$ORIGIN/../../_rocm_sdk_core/lib/llvm/lib",
                 "$ORIGIN/../../_rocm_sdk_core/lib/llvm/lib/x86_64-unknown-linux-gnu",
             ],
+        )
+
+    def test_skips_non_elf_linker_scripts_and_symlinks(self) -> None:
+        self.install_hook("def copy_runtime_dependencies(*args):\n    pass\n")
+        orig_make_context = self.make_context
+
+        def make_context_with_non_elf(wheel: Path, output: Path):
+            ctx = orig_make_context(wheel, output)
+            torch_lib = ctx.path / "torch/lib"
+            (torch_lib / "libaotriton_v2.so.0.15.0").write_bytes(b"\x7fELF")
+            (torch_lib / "libaotriton_v2.so").write_text(
+                "INPUT ( libaotriton_v2.so.0.15.0 )\n"
+            )
+            (torch_lib / "libtorch_alias.so").symlink_to("libtorch.so")
+            return ctx
+
+        self.wheel_context.side_effect = make_context_with_non_elf
+        self.run_main()
+        patched_files = {
+            Path(call.args[-1]).name for call in self.patchelf.call_args_list
+        }
+        self.assertEqual(
+            patched_files, {"_C.so", "libtorch.so", "libaotriton_v2.so.0.15.0"}
         )
 
 
