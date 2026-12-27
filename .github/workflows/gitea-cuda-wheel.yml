@@ -154,6 +154,12 @@ jobs:
               record_memory
               trap record_memory EXIT
               bash .ci/wheel/linux/build.sh
+              python3 -m pip install --no-deps --force-reinstall "$PYTORCH_FINAL_PACKAGE_DIR"/*.whl
+              (
+                cd /tmp
+                LD_LIBRARY_PATH="/opt/cuda/lib64:${NVSHMEM_HOME}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+                  python3 -c "import torch; print(torch.__file__, torch.__version__, torch.version.cuda); assert torch.version.cuda == \"${GPU_ARCH_VERSION}\""
+              )
             '
           find "$BUILD_ROOT/dist" -maxdepth 1 -type f -name '*.whl' -print -quit | grep -q .
           sha256sum "$BUILD_ROOT"/dist/*.whl > "$BUILD_ROOT/wheels.sha256"

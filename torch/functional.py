@@ -29,7 +29,6 @@ __all__ = [
     "cdist",
     "einsum",
     "istft",
-    "norm",
     "meshgrid",
     "pca_lowrank",
     "split",
