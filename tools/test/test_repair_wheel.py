@@ -261,6 +261,23 @@ class TestRepairWheel(unittest.TestCase):
                 ],
             )
 
+    def test_rocm_rpaths_includes_host_math_and_per_target_libomp(self) -> None:
+        rocm_home = self.root / "_rocm_sdk_devel"
+        per_target = rocm_home / "lib/llvm/lib/x86_64-unknown-linux-gnu"
+        per_target.mkdir(parents=True)
+        (per_target / "libomp.so").touch()
+        self.assertEqual(
+            self.repair.rocm_rpaths(rocm_home).split(":"),
+            [
+                "$ORIGIN/../../_rocm_sdk_core/lib",
+                "$ORIGIN/../../_rocm_sdk_core/lib/host-math/lib",
+                "$ORIGIN/../../_rocm_sdk_core/lib/rocm_sysdeps/lib",
+                "$ORIGIN/../../_rocm_sdk_libraries/lib",
+                "$ORIGIN/../../_rocm_sdk_core/lib/llvm/lib",
+                "$ORIGIN/../../_rocm_sdk_core/lib/llvm/lib/x86_64-unknown-linux-gnu",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

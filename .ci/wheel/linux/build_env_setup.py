@@ -456,8 +456,12 @@ def main() -> None:
 
     ensure_pip_on_path()
 
-    # MKL: x86_64 only; aarch64 uses OpenBLAS/ACL from the builder image.
-    if arch == "x86_64" and not Path("/opt/intel/lib").is_dir():
+    # MKL: x86_64 only; aarch64 and explicit OpenBLAS builds skip Intel MKL.
+    if (
+        arch == "x86_64"
+        and os.environ.get("BLAS", "").lower() != "openblas"
+        and not Path("/opt/intel/lib").is_dir()
+    ):
         print("MKL not found, installing...")
         subprocess.run(
             ["bash", str(repo_root() / ".ci/docker/common/install_mkl.sh")],
