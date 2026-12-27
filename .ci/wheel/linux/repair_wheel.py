@@ -38,7 +38,16 @@ from build_env_setup import PLATFORM_TAGS
 
 
 PATCHELF = shutil.which("patchelf") or "/usr/local/bin/patchelf"
+ELF_MAGIC = b"\x7fELF"
 DependencyCopier = Callable[..., None]
+
+
+def is_elf(path: Path) -> bool:
+    """Return True if path is a regular ELF binary (skipping symlinks and linker scripts)."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as f:
+        return f.read(len(ELF_MAGIC)) == ELF_MAGIC
 
 
 def wheel_platform_tags(wheel_name: str) -> list[str]:
@@ -331,7 +340,7 @@ def replace_needed(root: Path, old_name: str, new_name: str) -> None:
     if old_name == new_name:
         return
     for sofile in root.rglob("*.so*"):
-        if not sofile.is_file():
+        if not is_elf(sofile):
             continue
         needed = subprocess.run(
             [PATCHELF, "--print-needed", str(sofile)],
@@ -348,7 +357,7 @@ def check_no_dangling_bundled_needed(torch_lib: Path) -> None:
     bundled_stems = {name.removesuffix(".so") for name in ROCM_SO_FILES}
     available = {path.name for path in torch_lib.glob("*.so*")}
     for sofile in torch_lib.glob("*.so*"):
-        if not sofile.is_file():
+        if not is_elf(sofile):
             continue
         needed = subprocess.run(
             [PATCHELF, "--print-needed", str(sofile)],
@@ -488,10 +497,10 @@ def repair_wheel(
             # Set RPATH on top-level (_C.so etc.) and lib/ shared objects
             if c_so_rpath is not None and lib_so_rpath is not None:
                 for sofile in torch_dir.glob("*.so*"):
-                    if sofile.is_file():
+                    if is_elf(sofile):
                         set_rpath(sofile, c_so_rpath, force_rpath)
                 for sofile in torch_lib.glob("*.so*"):
-                    if sofile.is_file():
+                    if is_elf(sofile):
                         set_rpath(sofile, lib_so_rpath, force_rpath)
 
             if runtime_dependency_policy == "default":
