@@ -59,7 +59,7 @@ jobs:
           docker run --name "pytorch-cuda-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --gpus all --shm-size=8g --volume "$GITHUB_WORKSPACE:/workspace" \
             --workdir /workspace/pytorch --env TORCH_CUDA_ARCH_LIST \
-            --env MAX_JOBS=4 --env FLASH_ATTENTION_MAX_JOBS=2 \
+            --env MAX_JOBS=2 --env FLASH_ATTENTION_MAX_JOBS=2 \
             --env TRITON_CODEGEN_BACKENDS=nvidia \
             --env USE_CUDA=1 --env USE_BUNDLED_LIBUV=1 \
             "$image" bash -euc '
