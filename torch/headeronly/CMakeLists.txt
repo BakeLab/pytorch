@@ -32,13 +32,19 @@ file(GLOB HEADERONLY_HEADERS CONFIGURE_DEPENDS
     util/*.h
 )
 
-# version.h is configure_file'd into this source directory (see
-# caffe2/CMakeLists.txt) and is the only top-level header. List it explicitly
-# rather than via a CONFIGURE_DEPENDS glob: a generated file appearing after the
-# glob snapshot forces a build-time regenerate that MSBuild reports as a failed
-# custom build (MSB8066) on Windows multi-config generators.
-set_source_files_properties(version.h PROPERTIES GENERATED TRUE)
-list(APPEND HEADERONLY_HEADERS ${CMAKE_CURRENT_LIST_DIR}/version.h)
+# version.h is configure_file'd into TORCH_GENERATED_SRC_DIR/headeronly (see
+# caffe2/CMakeLists.txt), which points at PYTORCH_HIPIFY_TORCH_DIR on ROCm
+# out-of-place hipify builds and this source directory otherwise. List it
+# explicitly rather than via a CONFIGURE_DEPENDS glob: a generated file
+# appearing after the glob snapshot forces a build-time regenerate that MSBuild
+# reports as a failed custom build (MSB8066) on Windows multi-config generators.
+if(USE_ROCM AND PYTORCH_HIPIFY_TORCH_DIR)
+  set(_headeronly_version_h "${PYTORCH_HIPIFY_TORCH_DIR}/headeronly/version.h")
+else()
+  set(_headeronly_version_h "${CMAKE_CURRENT_LIST_DIR}/version.h")
+endif()
+set_source_files_properties("${_headeronly_version_h}" PROPERTIES GENERATED TRUE)
+list(APPEND HEADERONLY_HEADERS "${_headeronly_version_h}")
 
 add_library(headeronly INTERFACE ${HEADERONLY_HEADERS})
 
