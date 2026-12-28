@@ -17,8 +17,10 @@
 
 namespace at::native {
 
+#ifndef USE_ROCM
 void lu_batched_blas3_kernel(const Tensor& input, const Tensor& pivots, const Tensor& infos, bool compute_pivots);
 void ldl_factor_blas3_kernel(const Tensor& LD, const Tensor& pivots, const Tensor& info, bool upper);
+#endif
 
 #if defined(BUILD_LAZY_CUDA_LINALG)
 // All registrations with PyTorch runtime should be done dynamically
@@ -35,11 +37,15 @@ void ldl_factor_kernel(
     const Tensor& info,
     bool upper,
     bool hermitian) {
+#ifdef USE_ROCM
+  ldl_factor_cusolver(LD, pivots, info, upper, hermitian);
+#else
   // cuSOLVER has no Hermitian LDL for complex inputs, so the custom kernel takes them.
   // For real inputs, where hermitian=true is sytrf too, the custom kernel is faster, yet
   // they are still dispatched to cuSOLVER.
   return hermitian && LD.is_complex() ? ::at::native::ldl_factor_blas3_kernel(LD, pivots, info, upper)
                                       : ldl_factor_cusolver(LD, pivots, info, upper, hermitian);
+#endif
 }
 
 void ldl_solve_kernel(
