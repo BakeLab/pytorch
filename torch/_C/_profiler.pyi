@@ -1,6 +1,6 @@
 from enum import Enum
 from typing import Literal, TypeAlias
-from typing_extensions import deprecated
+from warnings import deprecated
 
 from torch._C import device, dtype, layout
 
