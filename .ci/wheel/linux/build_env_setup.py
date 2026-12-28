@@ -82,7 +82,7 @@ TORCH_CUDA_ARCH_LIST_TABLE: dict[str, dict[str, set[int]]] = {
     },
     "13.5": {
         "x86_64": {120},
-        "aarch64": {80, 90, 100, 110, 120},
+        "aarch64": {100, 110, 120},
     },
 }
 
