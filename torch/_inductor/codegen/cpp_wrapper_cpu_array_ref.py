@@ -1,7 +1,6 @@
 # mypy: allow-untyped-defs
 from collections.abc import Callable, Sequence
-from typing import Any
-from typing_extensions import override
+from typing import Any, override
 
 import sympy
 

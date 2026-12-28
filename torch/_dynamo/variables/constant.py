@@ -12,8 +12,7 @@ import enum
 import operator
 import types
 from collections.abc import Callable
-from typing import Any, cast, Literal, overload, TYPE_CHECKING
-from typing_extensions import TypeIs
+from typing import Any, cast, Literal, overload, TYPE_CHECKING, TypeIs
 
 import torch
 from torch._dynamo.source import GetItemSource
