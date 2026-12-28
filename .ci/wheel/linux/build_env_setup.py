@@ -82,6 +82,7 @@ TORCH_CUDA_ARCH_LIST_TABLE: dict[str, dict[str, set[int]]] = {
     },
     "13.5": {
         "x86_64": {120},
+        "aarch64": {80, 90, 100, 110, 120},
     },
 }
 
@@ -167,9 +168,9 @@ XPU_BUILD_ENV: dict[str, str] = {
     "USE_XCCL": "1",
     "USE_C10D_XCCL": "1",
     "INSTALL_TEST": "0",
-    "CFLAGS": "-march=x86-64-v3",
-    "CXXFLAGS": "-march=x86-64-v3",
-    "CMAKE_ARGS": "-DTORCH_X86_BASELINE=x86-64-v3",
+    "CFLAGS": os.environ.get("CFLAGS", "-march=x86-64-v3"),
+    "CXXFLAGS": os.environ.get("CXXFLAGS", "-march=x86-64-v3"),
+    "CMAKE_ARGS": os.environ.get("CMAKE_ARGS", "-DTORCH_X86_BASELINE=x86-64-v3"),
 }
 
 # ROCm builds use static linking and skip debug info; mirror the original
