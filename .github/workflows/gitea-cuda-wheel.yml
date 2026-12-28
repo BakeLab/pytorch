@@ -12,9 +12,20 @@ permissions:
 concurrency:
   group: gitea-cuda-wheel-${{ github.event_name }}-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && (github.event.pull_request.number || github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+
 jobs:
   build-and-publish:
-    if: github.repository == 'BakeLab/pytorch' && github.server_url != 'https://github.com'
+    if: github.repository == 'BakeLab/pytorch' && github.server_url != 'https://github.com' && github.ref == 'refs/heads/trim'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu_arch: x86-64-v3
+            cpu_token: x86.64.v3
+            channel: bb-dev-cuda-x86-64-v3
+          - cpu_arch: znver4
+            cpu_token: znver4
+            channel: bb-dev-cuda-znver4
     runs-on: [self-hosted, linux, x64, bb, cuda]
     timeout-minutes: 1440
     defaults:
@@ -31,11 +42,15 @@ jobs:
       DESIRED_PYTHON: "3.14"
       BUILD_ENVIRONMENT: linux-binary-arch
       PYTORCH_WHEEL_PLATFORM: linux_x86_64
+      CPU_ARCH: ${{ matrix.cpu_arch }}
+      CPU_TOKEN: ${{ matrix.cpu_token }}
+      CHANNEL: ${{ matrix.channel }}
       BUILD_TEST: "0"
       INSTALL_TEST: "0"
       SKIP_ALL_TESTS: "1"
       TORCH_NATIVE_AOT: "0"
-      MAX_JOBS: "1"
+      MAX_JOBS: "8"
+      FLASH_ATTENTION_MAX_JOBS: "4"
       BINARY_ENV_FILE: /tmp/pytorch-binary-env
 
     steps:
@@ -50,17 +65,17 @@ jobs:
       - name: Record source and build image
         run: |
           set -euo pipefail
-          BUILD_ROOT="$RUNNER_TEMP/pytorch-wheel"
+          BUILD_ROOT="$RUNNER_TEMP/pytorch-wheel-${CPU_ARCH}"
           echo "BUILD_ROOT=$BUILD_ROOT" >> "$GITHUB_ENV"
           mkdir -p "$BUILD_ROOT/dist"
           git -C pytorch rev-parse HEAD > "$BUILD_ROOT/source-commit.txt"
           git -C pytorch submodule status --recursive > "$BUILD_ROOT/submodules.txt"
           printf '%s\n' "$BUILD_IMAGE" > "$BUILD_ROOT/build-image.txt"
 
-      - name: Build the PyTorch Linux wheel
+      - name: Build the PyTorch Linux wheel (${{ matrix.cpu_arch }})
         run: |
           set -euo pipefail
-          name="pytorch-wheel-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          name="pytorch-wheel-${CPU_ARCH}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
           docker run --name "$name" \
             --volume "$GITHUB_WORKSPACE:/workspace" \
@@ -69,9 +84,9 @@ jobs:
             --env PYTORCH_ROOT --env PYTORCH_FINAL_PACKAGE_DIR \
             --env PACKAGE_TYPE --env DESIRED_CUDA --env GPU_ARCH_TYPE \
             --env GPU_ARCH_VERSION --env DESIRED_PYTHON --env BUILD_ENVIRONMENT \
-            --env PYTORCH_WHEEL_PLATFORM \
+            --env PYTORCH_WHEEL_PLATFORM --env CPU_ARCH --env CPU_TOKEN \
             --env BUILD_TEST --env INSTALL_TEST --env SKIP_ALL_TESTS \
-            --env TORCH_NATIVE_AOT --env MAX_JOBS \
+            --env TORCH_NATIVE_AOT --env MAX_JOBS --env FLASH_ATTENTION_MAX_JOBS \
             --env BINARY_ENV_FILE \
             "$BUILD_IMAGE" bash -euc '
               pacman-key --init
@@ -103,9 +118,12 @@ jobs:
               git config --global --add safe.directory "$PYTORCH_ROOT"
               bash .ci/pytorch/binary_populate_env.sh
               source "$BINARY_ENV_FILE"
+              export PYTORCH_BUILD_VERSION="${PYTORCH_BUILD_VERSION/+cuda.${GPU_ARCH_VERSION}./+cuda.${GPU_ARCH_VERSION}.${CPU_TOKEN}.}"
+              export OVERRIDE_PACKAGE_VERSION="$PYTORCH_BUILD_VERSION"
               export CC=/usr/bin/clang
               export CXX=/usr/bin/clang++
               export CUDAHOSTCXX=/usr/bin/g++
+              export CMAKE_ARGS="-DUSE_NATIVE_ARCH=OFF -DTORCH_X86_BASELINE=${CPU_ARCH}"
               "$CXX" --version > /artifacts/compiler.txt
               "$CUDAHOSTCXX" --version > /artifacts/cuda-host-compiler.txt
               nvcc --version | tee /artifacts/nvcc.txt
@@ -154,6 +172,18 @@ jobs:
               record_memory
               trap record_memory EXIT
               bash .ci/wheel/linux/build.sh
+              python3 - "$PYTORCH_FINAL_PACKAGE_DIR"/*.whl <<"PY"
+          import sys, zipfile
+          wheel = sys.argv[1]
+          with zipfile.ZipFile(wheel) as zf:
+              names = set(zf.namelist())
+              assert "torch/lib/libopenblas.so.0" in names, "missing bundled torch/lib/libopenblas.so.0"
+              meta_name = next(n for n in names if n.endswith(".dist-info/METADATA"))
+              meta = zf.read(meta_name).decode()
+              assert "Requires-Dist: nvidia-nvshmem-cu13" in meta, "missing nvidia-nvshmem-cu13 dependency"
+              assert "Requires-Dist: typing-extensions" in meta or "Requires-Dist: typing_extensions" in meta, "missing typing_extensions dependency"
+              print("Verified wheel metadata & bundled OpenBLAS:", wheel)
+          PY
               python3 -m pip install --no-deps --force-reinstall "$PYTORCH_FINAL_PACKAGE_DIR"/*.whl
               (
                 cd /tmp
@@ -175,6 +205,8 @@ jobs:
               "build_image": os.environ["BUILD_IMAGE"],
               "arch_packages": (root / "arch-packages.txt").read_text().splitlines(),
               "cuda": os.environ["DESIRED_CUDA"],
+              "cpu_arch": os.environ["CPU_ARCH"],
+              "channel": os.environ["CHANNEL"],
               "python": os.environ["DESIRED_PYTHON"],
               "compiler": (root / "compiler.txt").read_text().splitlines()[0],
               "cuda_host_compiler": (root / "cuda-host-compiler.txt").read_text().splitlines()[0],
@@ -189,7 +221,7 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Publish to Gitea PyPI
+      - name: Publish to Gitea CUDA channel (${{ matrix.channel }})
         run: |
           shopt -s nullglob
           python3 -I - "$BUILD_ROOT"/dist/*.whl <<'PY'
@@ -203,8 +235,9 @@ jobs:
           wheels = sys.argv[1:]
           if not wheels:
               raise RuntimeError("No wheels found to publish")
+          channel = os.environ["CHANNEL"]
           audience = "https://gitea.int.bb.pub/api/packages"
-          repository = f"{audience}/BakeLab/pypi/"
+          repository = f"{audience}/{channel}/pypi/"
           endpoint = os.environ.pop("ACTIONS_ID_TOKEN_REQUEST_URL")
           bearer = os.environ.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
           separator = "&" if "?" in endpoint else "?"
@@ -230,4 +263,3 @@ jobs:
               env={**os.environ, "UV_PUBLISH_TOKEN": token},
           )
           PY
-
