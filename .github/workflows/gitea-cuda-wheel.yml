@@ -284,6 +284,8 @@ jobs:
       SKIP_ALL_TESTS: "1"
       TORCH_NATIVE_AOT: "0"
       USE_MAGMA: "0"
+      BLAS: OpenBLAS
+      OpenBLAS_HOME: /usr
       MAX_JOBS: "8"
       FLASH_ATTENTION_MAX_JOBS: "4"
       BINARY_ENV_FILE: /tmp/pytorch-binary-env
