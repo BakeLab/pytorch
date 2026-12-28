@@ -1377,7 +1377,7 @@ def instantiate_device_type_tests(
         # type set to Any and suppressed due to unsupported runtime class:
         # https://github.com/python/mypy/wiki/Unsupported-Python-Features
         device_type_test_class: Any = type(class_name, (base, generic_test_class), {})
-        if base in (*native, LazyTestBase) and static_device:
+        if base in native and static_device:
             device_type_test_class._device_type_at_collection = base.device_type
         device_type_test_class._device_base = base
 
@@ -1858,7 +1858,6 @@ class skipIf:
                 skipCUDAIf,
                 skipXPUIf,
                 skipGPUIf,
-                skipLazyIf,
                 skipMetaIf,
                 skipMPSIf,
                 skipHPUIf,

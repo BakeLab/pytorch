@@ -395,11 +395,7 @@ class ContinueExecutionCache:
             # closure) shares one slot in CPython. It becomes a freevar below, so
             # on 3.13+ (where fix_vars maps LOAD_FAST etc. of a free name to its
             # free slot) drop the fast local, or the name gets a second slot.
-            cell_locals = (
-                set(code_options["co_cellvars"])
-                if sys.version_info >= (3, 13)
-                else set()
-            )
+            cell_locals = set(code_options["co_cellvars"])
             freevars = tuple(code_options["co_cellvars"] or []) + tuple(
                 code_options["co_freevars"] or []
             )

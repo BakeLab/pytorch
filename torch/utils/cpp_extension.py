@@ -1216,11 +1216,6 @@ def CUDAExtension(name, sources, *args, **kwargs):
         ...        extra_compile_args={'cxx': ['-g'],
         ...                            'nvcc': ['-O2', '-rdc=true']})
     """
-    if IS_HIP_EXTENSION and IS_WINDOWS and (kwargs.get('dlink', False) or kwargs.get('dlink_libraries')):
-        raise RuntimeError(
-            "dlink=True and dlink_libraries are not supported for ROCm extensions on Windows: the MSVC "
-            "linker cannot do the HIP device link.")
-
     library_dirs = kwargs.get('library_dirs', [])
     library_dirs += library_paths(device_type="cuda")
     kwargs['library_dirs'] = library_dirs
