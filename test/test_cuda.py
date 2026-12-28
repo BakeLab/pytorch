@@ -3367,8 +3367,8 @@ torch.cuda.synchronize()
                 self.assertTrue(r != 0)
 
     @unittest.skipIf(
-        TEST_WITH_ROCM or IS_WINDOWS,
-        "ROCm and Windows kernel asserts don't print the message",
+        TEST_WITH_ROCM,
+        "ROCm kernel asserts don't print the message",
     )
     def test_fixed_cuda_assert_async_msg(self):
         for value in ["0", "0j"]:
