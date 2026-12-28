@@ -14,6 +14,7 @@ import textwrap
 from collections import Counter
 from typing import Any, cast, Generic, NamedTuple, TYPE_CHECKING
 from typing import TypeVar
+from unittest.mock import patch
 
 import sympy
 
