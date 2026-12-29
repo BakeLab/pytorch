@@ -58,6 +58,19 @@ jobs:
           token: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
           persist-credentials: false
 
+      - name: Read torch-xpu-ops pin
+        id: xpu_pin
+        run: echo "ref=$(tr -d '[:space:]' < pytorch/third_party/xpu.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout BakeLab/torch-xpu-ops
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: BakeLab/torch-xpu-ops
+          ref: ${{ steps.xpu_pin.outputs.ref }}
+          path: pytorch/third_party/torch-xpu-ops
+          token: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
+          persist-credentials: false
+
       - name: Record source and build image
         run: |
           set -euo pipefail
@@ -103,6 +116,7 @@ jobs:
               python3 -m venv /opt/pytorch-venv
               export PATH="/opt/pytorch-venv/bin:/opt/intel/oneapi/compiler/2026.2/bin:$PATH"
               git config --global --add safe.directory "$PYTORCH_ROOT"
+              git config --global --add safe.directory "$PYTORCH_ROOT/third_party/torch-xpu-ops"
               short_sha="$(git rev-parse --short=8 HEAD)"
               base_ver="$(cut -da -f1 version.txt)"
               export PYTORCH_BUILD_VERSION="${base_ver}.dev$(date -u +%Y%m%d)+xpu.bmg.znver4.oneapi2026.2.g${short_sha}"
