@@ -1030,7 +1030,8 @@ if(USE_XPU)
       ${TORCH_SRC_DIR}/csrc/api
       ${TORCH_SRC_DIR}/csrc/api/include
       ${Caffe2_CPU_INCLUDE}
-      ${Caffe2_XPU_INCLUDE})
+      ${Caffe2_XPU_INCLUDE}
+      ${ATen_XPU_SYSTEM_INCLUDE})
   # Keep the torch-xpu-ops compute target Python-ABI-agnostic so unified
   # manywheel jobs can reuse SYCL/C++ objects across Python versions. Future
   # Python bindings should use a separate ABI-specific target.
@@ -1050,7 +1051,7 @@ if(USE_XPU)
   # 1. Sources in torch-xpu-ops depend on generated ATen headers.
   # 2. Using add_custom_command in torch-xpu-ops to define sycl device sources
   #    compilation. add_custom_command requires an explicit dependency.
-  list(APPEND Caffe2_XPU_INCLUDE ${TORCH_XPU_OPS_DIR}/src)
+  list(APPEND ATen_XPU_SYSTEM_INCLUDE ${TORCH_XPU_OPS_DIR}/src)
   set(TORCH_XPU_OPS_PYTORCH_DEPS ATEN_CPU_FILES_GEN_TARGET)
 
   add_subdirectory(${TORCH_ROOT}/third_party/torch-xpu-ops
@@ -1510,6 +1511,8 @@ if(USE_XPU)
       torch_xpu INTERFACE $<INSTALL_INTERFACE:include>)
   target_include_directories(
       torch_xpu PRIVATE ${Caffe2_XPU_INCLUDE})
+  target_include_directories(
+      torch_xpu SYSTEM PRIVATE ${ATen_XPU_SYSTEM_INCLUDE})
   target_link_libraries(
       torch_xpu PRIVATE ${Caffe2_XPU_DEPENDENCY_LIBS})
   if(TORCH_XPU_UMF_LIBRARY)

@@ -330,9 +330,6 @@ static void registerXpuDeviceProperties(PyObject* module) {
       case device_type::accelerator:
         stream << "accelerator";
         break;
-      case device_type::host:
-        stream << "host";
-        break;
       default:
         stream << "unknown device type:"
                << std::to_underlying(prop.device_type);
