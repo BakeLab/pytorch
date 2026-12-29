@@ -314,17 +314,19 @@ jobs:
             patchelf pkgconf python python-pip zip openssl wget xz
           BUILD_ROOT="$RUNNER_TEMP/pytorch-wheel-arm64"
           echo "BUILD_ROOT=$BUILD_ROOT" >> "$GITHUB_ENV"
-          mkdir -p "$BUILD_ROOT/dist"
+          mkdir -p "$BUILD_ROOT/dist" "$BUILD_ROOT/tmp"
+          export TMPDIR="$BUILD_ROOT/tmp"
           export PYTORCH_ROOT="$GITHUB_WORKSPACE/pytorch"
           export PYTORCH_FINAL_PACKAGE_DIR="$BUILD_ROOT/dist"
 
           # Install official NVIDIA CUDA 13.5.0 SBSA toolkit + cuDNN + cuSPARSELt
           if [[ ! -x /opt/cuda/bin/nvcc ]]; then
-            tmp_cuda="$(mktemp -d)"
+            tmp_cuda="$BUILD_ROOT/cuda-tmp"
+            mkdir -p "$tmp_cuda/extract"
             wget -q "https://developer.download.nvidia.com/compute/cuda/13.5.0/local_installers/cuda_13.5.0_linux_sbsa.run" -O "$tmp_cuda/cuda.run"
             chmod +x "$tmp_cuda/cuda.run"
             $SUDO mkdir -p /opt/cuda /usr/local
-            $SUDO "$tmp_cuda/cuda.run" --toolkit --silent --override --toolkitpath=/opt/cuda || { tail -n 100 /var/log/cuda-installer.log 2>/dev/null || true; exit 1; }
+            $SUDO env TMPDIR="$tmp_cuda/extract" "$tmp_cuda/cuda.run" --toolkit --silent --override --tmpdir="$tmp_cuda/extract" --toolkitpath=/opt/cuda || { tail -n 100 /var/log/cuda-installer.log 2>/dev/null || true; exit 1; }
             rm -rf "$tmp_cuda"
           fi
           $SUDO ln -sfn /opt/cuda "/usr/local/cuda-${GPU_ARCH_VERSION}"
