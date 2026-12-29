@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <type_traits>
 
 #include <torch/csrc/python_headers.h>

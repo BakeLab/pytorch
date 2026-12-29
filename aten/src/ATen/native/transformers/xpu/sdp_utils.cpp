@@ -1,3 +1,4 @@
+#include <ATen/Context.h>
 #include <ATen/native/transformers/xpu/flash_attn/flash_api.h>
 #include <ATen/native/transformers/xpu/sdp_utils.h>
 #include <array>
