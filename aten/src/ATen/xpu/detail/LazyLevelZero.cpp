@@ -33,8 +33,7 @@ static at::DynamicLibrary& getZELibrary() {
 
 // Counts the number of variadic ARGn types (1-5) passed to ZE_STUB
 #define _STUB_NARGS_IMPL(_1, _2, _3, _4, _5, N, ...) N
-#define _STUB_NARGS(...) \
-  C10_EXPAND_MSVC_WORKAROUND(_STUB_NARGS_IMPL(__VA_ARGS__, 5, 4, 3, 2, 1))
+#define _STUB_NARGS(...) _STUB_NARGS_IMPL(__VA_ARGS__, 5, 4, 3, 2, 1)
 
 #define _STUB_DISPATCH(HELPER, NARG, ...) \
   C10_CONCATENATE(HELPER, NARG)(__VA_ARGS__)
