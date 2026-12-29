@@ -1,11 +1,11 @@
 diff --git a/cmake/BuildFlags.cmake b/cmake/BuildFlags.cmake
-index d344e4ae..0a3ff08b 100644
+index cbaee4b..f0002cf 100644
 --- a/cmake/BuildFlags.cmake
 +++ b/cmake/BuildFlags.cmake
-@@ -177,14 +177,6 @@ macro(set_build_flags)
+@@ -198,14 +198,6 @@ macro(set_build_flags)
        $<$<CONFIG:Debug,RelWithDebInfo>:-gline-tables-only;-O2>)
    endif()
-
+ 
 -  CHECK_SYCL_FLAG("-fsycl-fp64-conv-emu" SUPPORTS_FP64_CONV_EMU)
 -  if(NOT SUPPORTS_FP64_CONV_EMU)
 -    message(WARNING "The compiler does not support the '-fsycl-fp64-conv-emu' flag, \
@@ -17,7 +17,7 @@ index d344e4ae..0a3ff08b 100644
    # TORCH_XPU_OPS_FLAGS stays config-agnostic: its target_compile_options
    # consumers already get PyTorch's per-config host flags via
    # CMAKE_CXX_FLAGS_<CONFIG> (which carries -fno-omit-frame-pointer/-O0 in
-@@ -218,28 +210,24 @@ macro(set_build_flags)
+@@ -269,32 +261,28 @@ macro(set_build_flags)
      if(TORCH_XPU_ARCH_LIST STREQUAL "cri")
        set(SYCL_OFFLINE_COMPILER_AOT_OPTIONS "-device cri")
      else()
@@ -28,12 +28,16 @@ index d344e4ae..0a3ff08b 100644
 -    if(WIN32)
 -      set(AOT_TARGETS "mtl,mtl-h,bmg,dg2,arl-h,lnl-m,ptl")
 -    else()
--      set(AOT_TARGETS "pvc,bmg,dg2,arl-h,mtl-h,lnl-m,ptl-h,ptl-u")
+-      set(AOT_TARGETS "pvc,bmg,dg2,arl-h,mtl-h,lnl-m,ptl-h,ptl-u,nvl-s,cri")
 -    endif()
 -    if(TORCH_XPU_ARCH_LIST)
 -      set(AOT_TARGETS "${TORCH_XPU_ARCH_LIST}")
 -    endif()
 +    set(AOT_TARGETS "bmg")
+     if(REPLACE_FLAGS_FOR_SLEEP)
+       # The sleep kernel fails to AOT-compile on PVC for any AOT target due to old driver.
+       set(AOT_TARGETS "none")
+     endif()
 +    if(NOT AOT_TARGETS STREQUAL "none")
 +      string(REPLACE "," ";" AOT_TARGET_LIST "${AOT_TARGETS}")
 +      foreach(AOT_TARGET IN LISTS AOT_TARGET_LIST)

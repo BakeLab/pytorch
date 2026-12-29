@@ -1,23 +1,26 @@
 diff --git a/src/ATen/native/xpu/sycl/AbsKernel.cpp b/src/ATen/native/xpu/sycl/AbsKernel.cpp
+index 579bec0..eeecc0e 100644
 --- a/src/ATen/native/xpu/sycl/AbsKernel.cpp
 +++ b/src/ATen/native/xpu/sycl/AbsKernel.cpp
-@@ -12,6 +12,7 @@
+@@ -13,6 +13,7 @@
  #include <ATen/OpMathType.h>
  #include <ATen/native/TensorIterator.h>
  #include <c10/core/ScalarType.h>
 +#include <c10/util/complex.h>
-
+ 
  #include <ATen/native/xpu/sycl/Loops.h>
-
-@@ -23,6 +24,6 @@ template <typename scalar_t>
+ 
+@@ -23,7 +24,7 @@ namespace at::native::xpu {
+ template <typename scalar_t>
  struct AbsFunctor {
    scalar_t operator()(const scalar_t a) const {
 -    return std::abs(a);
 +    return c10::math::abs(a);
    }
  };
-
+ 
 diff --git a/src/ATen/native/xpu/sycl/ActivationSiluKernels.cpp b/src/ATen/native/xpu/sycl/ActivationSiluKernels.cpp
+index 5885d06..1fbc2ec 100644
 --- a/src/ATen/native/xpu/sycl/ActivationSiluKernels.cpp
 +++ b/src/ATen/native/xpu/sycl/ActivationSiluKernels.cpp
 @@ -28,7 +28,7 @@ struct SiluFunctor {
@@ -30,15 +33,16 @@ diff --git a/src/ATen/native/xpu/sycl/ActivationSiluKernels.cpp b/src/ATen/nativ
        return x_acc / (opmath_t(1) + sycl::exp(-x_acc));
      }
 diff --git a/src/ATen/native/xpu/sycl/BinaryMiscBackwardOpsKernels.cpp b/src/ATen/native/xpu/sycl/BinaryMiscBackwardOpsKernels.cpp
+index 5e4c407..0d961aa 100644
 --- a/src/ATen/native/xpu/sycl/BinaryMiscBackwardOpsKernels.cpp
 +++ b/src/ATen/native/xpu/sycl/BinaryMiscBackwardOpsKernels.cpp
-@@ -12,6 +12,7 @@
+@@ -13,6 +13,7 @@
  #include <ATen/NumericUtils.h>
  #include <ATen/native/Activation.h>
  #include <ATen/native/TensorIterator.h>
 +#include <c10/util/complex.h>
  #include <ATen/native/xpu/sycl/Loops.h>
-
+ 
  #include <ATen/native/xpu/sycl/BinaryMiscBackwardOpsKernels.h>
 @@ -26,7 +27,8 @@ struct SigmoidBackwardComplexFunctor {
      const auto one = opmath_t{1.};
@@ -49,7 +53,7 @@ diff --git a/src/ATen/native/xpu/sycl/BinaryMiscBackwardOpsKernels.cpp b/src/ATe
 +        comp_a * c10::math::conj((one - comp_b) * comp_b));
    }
  };
-
+ 
 @@ -123,7 +125,8 @@ struct TanhBackwardComplexFunctor {
      const auto one = comp_t{1.};
      const auto comp_b = static_cast<comp_t>(b);
@@ -59,26 +63,30 @@ diff --git a/src/ATen/native/xpu/sycl/BinaryMiscBackwardOpsKernels.cpp b/src/ATe
 +        comp_a * c10::math::conj(one - comp_b * comp_b));
    }
  };
-
+ 
 diff --git a/src/ATen/native/xpu/sycl/FFTKernelFunctor.cpp b/src/ATen/native/xpu/sycl/FFTKernelFunctor.cpp
+index 47110a5..48e6063 100644
 --- a/src/ATen/native/xpu/sycl/FFTKernelFunctor.cpp
 +++ b/src/ATen/native/xpu/sycl/FFTKernelFunctor.cpp
-@@ -12,6 +12,7 @@
- #include <ATen/native/SpectralOpsUtils.h>
+@@ -14,6 +14,7 @@
  #include <ATen/native/xpu/sycl/FFTKernelFunctor.h>
  #include <ATen/native/xpu/sycl/OffsetCalculator.h>
+ #include <ATen/xpu/XPUContext.h>
 +#include <c10/util/complex.h>
  #include <c10/xpu/XPUCachingAllocator.h>
  #include <comm/SYCLContext.h>
  #include <comm/TensorInfo.h>
-@@ -995,4 +995,4 @@
+@@ -1064,7 +1065,7 @@ void fft_conjugate_copy_kernel_impl(
+ 
    auto in_offset = ic.get(idx)[0];
    auto out_offset = oc.get(idx)[0];
 -  out_data[out_offset] = std::conj(in_data[in_offset]);
 +  out_data[out_offset] = c10::math::conj(in_data[in_offset]);
  }
+ 
+ template <typename scalar_t, typename inp_calc_t, typename out_calc_t>
 diff --git a/src/ATen/native/xpu/sycl/ForeachUnaryKernels.cpp b/src/ATen/native/xpu/sycl/ForeachUnaryKernels.cpp
-index a575990a..1e0f8a32 100644
+index a575990..fa1ae20 100644
 --- a/src/ATen/native/xpu/sycl/ForeachUnaryKernels.cpp
 +++ b/src/ATen/native/xpu/sycl/ForeachUnaryKernels.cpp
 @@ -13,6 +13,7 @@
@@ -92,7 +100,7 @@ index a575990a..1e0f8a32 100644
 @@ -186,9 +187,17 @@ void floating_half_bfloat16_(TensorList tensors) {
      }                                      \
    }
-
+ 
 +#define C10_MATH_FUNCTOR(OP_NAME, FUNCTOR_NAME) \
 +  template <typename T>                         \
 +  struct FUNCTOR_NAME {                         \
@@ -105,13 +113,13 @@ index a575990a..1e0f8a32 100644
  STD_FUNCTOR(erfc, Erfc);
 -STD_FUNCTOR(expm1, Expm1);
 +C10_MATH_FUNCTOR(expm1, Expm1);
-
+ 
  template <typename T>
  struct Lgamma {
 @@ -251,15 +260,15 @@ FOREACH_UNARY_KERNEL(ceil) {
    return floating_half_bfloat16<Ceil>(tensors);
  }
-
+ 
 -STD_FUNCTOR(acos, Acos);
 -STD_FUNCTOR(asin, Asin);
 -STD_FUNCTOR(atan, Atan);
@@ -130,13 +138,13 @@ index a575990a..1e0f8a32 100644
 +C10_MATH_FUNCTOR(cos, Cos);
 +C10_MATH_FUNCTOR(sin, Sin);
 +C10_MATH_FUNCTOR(tan, Tan);
-
+ 
  FOREACH_UNARY_INPLACE_KERNEL(acos) {
    return floating_complex_half_bfloat16_<Acos>(tensors);
 @@ -324,12 +333,12 @@ FOREACH_UNARY_KERNEL(tan) {
    return floating_complex_half_bfloat16<Tan>(tensors);
  }
-
+ 
 -STD_FUNCTOR(exp, Exp);
 -STD_FUNCTOR(log, Log);
 -STD_FUNCTOR(log1p, Log1p);
@@ -149,7 +157,7 @@ index a575990a..1e0f8a32 100644
 +C10_MATH_FUNCTOR(log2, Log2);
 +C10_MATH_FUNCTOR(log10, Log10);
 +C10_MATH_FUNCTOR(sqrt, Sqrt);
-
+ 
  FOREACH_UNARY_INPLACE_KERNEL(exp) {
    return floating_complex_half_bfloat16_<Exp>(tensors);
 @@ -379,7 +388,7 @@ struct Sigmoid {
@@ -169,7 +177,7 @@ index a575990a..1e0f8a32 100644
 +    return one / c10::math::sqrt(t);
    }
  };
-
+ 
 @@ -434,7 +443,7 @@ template <>
  struct Rsqrt<c10::complex<double>> {
    c10::complex<double> operator()(c10::complex<double> t) const {
@@ -178,8 +186,8 @@ index a575990a..1e0f8a32 100644
 +    return one / c10::math::sqrt(t);
    }
  };
-
-@@ -490,6 +499,6 @@ FOREACH_UNARY_KERNEL(neg) {
+ 
+@@ -490,7 +499,7 @@ FOREACH_UNARY_KERNEL(neg) {
  template <typename T>
  struct Abs {
    T operator()(T t) const {
@@ -187,3 +195,4 @@ index a575990a..1e0f8a32 100644
 +    return c10::math::abs(t);
    }
  };
+ 

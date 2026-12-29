@@ -1,7 +1,11 @@
 diff --git a/cmake/BuildFlags.cmake b/cmake/BuildFlags.cmake
+index 93e04aa..9844635 100644
 --- a/cmake/BuildFlags.cmake
 +++ b/cmake/BuildFlags.cmake
-@@ -240,0 +241,8 @@ macro(set_build_flags)
+@@ -261,6 +261,14 @@ macro(set_build_flags)
+         -Wno-error=unused-but-set-variable
+         -Wno-error=uninitialized)
+     endif()
 +    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|IntelLLVM")
 +      list(APPEND SYCL_HOST_FLAGS_ONLY_FOR_SYCL
 +        -Wno-error=newline-eof
@@ -10,3 +14,6 @@ diff --git a/cmake/BuildFlags.cmake b/cmake/BuildFlags.cmake
 +        -Wno-error=uninitialized
 +        -Wno-error=unused-but-set-variable)
 +    endif()
+     list(APPEND SYCL_COMPILE_FLAGS ${SYCL_TARGETS_OPTION})
+     list(APPEND SYCL_DEVICE_LINK_FLAGS ${SYCL_TARGETS_OPTION})
+     list(APPEND SYCL_DEVICE_LINK_FLAGS "-Xspirv-translator;-spirv-ext=+SPV_INTEL_split_barrier,+SPV_INTEL_2d_block_io,+SPV_INTEL_subgroup_matrix_multiply_accumulate")

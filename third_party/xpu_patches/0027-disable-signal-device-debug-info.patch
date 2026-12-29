@@ -1,5 +1,5 @@
 diff --git a/src/BuildOnLinux.cmake b/src/BuildOnLinux.cmake
-index b3db6ba4..d37511b3 100644
+index 1dcebab..bcb4a4a 100644
 --- a/src/BuildOnLinux.cmake
 +++ b/src/BuildOnLinux.cmake
 @@ -46,10 +46,15 @@ if(BUILD_SEPARATE_OPS)
@@ -15,6 +15,6 @@ index b3db6ba4..d37511b3 100644
        SHARED
        SYCL_SOURCES ${sycl_src})
 +    set(SYCL_COMPILE_FLAGS ${_sycl_compile_flags})
-
-     # Sleep.cpp provides at::xpu::sleep, used by libtorch_python but not by any
-     # operator in libtorch_xpu. Since no symbol is referenced within
+     target_link_libraries(torch_xpu_ops PUBLIC ${sycl_lib})
+     target_link_libraries(${sycl_lib} PUBLIC torch-xpu-ops-sycl-Comm-kernels)
+     list(APPEND TORCH_XPU_OPS_LIBRARIES ${sycl_lib})
