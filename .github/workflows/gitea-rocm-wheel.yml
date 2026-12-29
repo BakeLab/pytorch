@@ -50,9 +50,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: pytorch
-          submodules: recursive
+          submodules: false
           token: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
           persist-credentials: false
+
+      - name: Checkout required submodules (ROCm)
+        env:
+          SUBMODULE_TOKEN: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
+        run: bash pytorch/.github/scripts/checkout_submodules.sh --repo pytorch --backend rocm --no-tests --jobs 8
 
       - name: Record source and build image
         run: |

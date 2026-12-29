@@ -45,6 +45,7 @@ jobs:
       CPU_ARCH: ${{ matrix.cpu_arch }}
       CPU_TOKEN: ${{ matrix.cpu_token }}
       CHANNEL: ${{ matrix.channel }}
+      USE_ROCM: "0"
       BUILD_TEST: "0"
       INSTALL_TEST: "0"
       SKIP_ALL_TESTS: "1"
@@ -58,9 +59,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: pytorch
-          submodules: recursive
+          submodules: false
           token: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
           persist-credentials: false
+
+      - name: Checkout required submodules (CUDA)
+        env:
+          SUBMODULE_TOKEN: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
+        run: bash pytorch/.github/scripts/checkout_submodules.sh --repo pytorch --backend cuda --no-tests --jobs 8
 
       - name: Record source and build image
         run: |
@@ -85,7 +91,7 @@ jobs:
             --env PACKAGE_TYPE --env DESIRED_CUDA --env GPU_ARCH_TYPE \
             --env GPU_ARCH_VERSION --env DESIRED_PYTHON --env BUILD_ENVIRONMENT \
             --env PYTORCH_WHEEL_PLATFORM --env CPU_ARCH --env CPU_TOKEN \
-            --env BUILD_TEST --env INSTALL_TEST --env SKIP_ALL_TESTS \
+            --env USE_ROCM --env BUILD_TEST --env INSTALL_TEST --env SKIP_ALL_TESTS \
             --env TORCH_NATIVE_AOT --env MAX_JOBS --env FLASH_ATTENTION_MAX_JOBS \
             --env BINARY_ENV_FILE \
             "$BUILD_IMAGE" bash -euc '
@@ -279,6 +285,7 @@ jobs:
       BUILD_ENVIRONMENT: linux-binary-arch
       PYTORCH_WHEEL_PLATFORM: linux_aarch64
       CHANNEL: bb-dev-cuda-arm64
+      USE_ROCM: "0"
       BUILD_TEST: "0"
       INSTALL_TEST: "0"
       SKIP_ALL_TESTS: "1"
@@ -295,9 +302,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: pytorch
-          submodules: recursive
+          submodules: false
           token: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
           persist-credentials: false
+
+      - name: Checkout required submodules (CUDA ARM64)
+        env:
+          SUBMODULE_TOKEN: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
+        run: bash pytorch/.github/scripts/checkout_submodules.sh --repo pytorch --backend cuda --no-tests --jobs 8
 
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
@@ -390,14 +402,40 @@ jobs:
           export NVSHMEM_HOME
           $SUDO ldconfig
 
-          # Bound compilation parallelism to available RAM (0-swap ARM64 sandboxes)
-          # and serialize heavy 7-arch MSLK CUTLASS + FlashAttention kernels via the
-          # shared flash_attention_compile Ninja job pool.
+          # Enable a temporary swapfile on 0-swap ARM64 sandboxes when ample root disk
+          # is free so peak nvcc/link spikes on 15 GiB VMs do not OOM-kill the runner.
+          swap_kb="$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)"
+          avail_gb="$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')"
+          SWAPFILE=""
+          cleanup_swap() {
+            if [[ -n "${SWAPFILE:-}" && -f "$SWAPFILE" ]]; then
+              $SUDO swapoff "$SWAPFILE" 2>/dev/null || true
+              $SUDO rm -f "$SWAPFILE" 2>/dev/null || true
+            fi
+          }
+          trap cleanup_swap EXIT
+          if (( swap_kb == 0 && avail_gb >= 32 )); then
+            SWAPFILE="/swapfile-pytorch-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            if $SUDO fallocate -l 16G "$SWAPFILE" 2>/dev/null \
+              && $SUDO chmod 600 "$SWAPFILE" \
+              && $SUDO mkswap "$SWAPFILE" >/dev/null \
+              && $SUDO swapon "$SWAPFILE" 2>/dev/null; then
+              echo "Enabled 16G temporary swapfile: $SWAPFILE"
+            else
+              echo "Swapfile unavailable in this sandbox (continuing without swap)"
+              $SUDO rm -f "$SWAPFILE" 2>/dev/null || true
+              SWAPFILE=""
+            fi
+          fi
+
+          # Bound compilation parallelism to available RAM (15-37 GiB ARM64 sandboxes)
+          # and serialize heavy multi-arch MSLK CUTLASS + FlashAttention kernels via
+          # the shared flash_attention_compile Ninja job pool.
           mem_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
           mem_gb="$(( mem_kb / 1024 / 1024 ))"
           cpus="$(nproc)"
-          ram_jobs="$(( mem_gb / 8 ))"
-          if (( ram_jobs < 2 )); then ram_jobs=2; fi
+          ram_jobs="$(( mem_gb / 12 ))"
+          if (( ram_jobs < 1 )); then ram_jobs=1; fi
           if (( ram_jobs > 4 )); then ram_jobs=4; fi
           if (( ram_jobs > cpus )); then ram_jobs="$cpus"; fi
           export MAX_JOBS="$ram_jobs"

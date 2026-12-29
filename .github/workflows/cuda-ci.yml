@@ -36,9 +36,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: pytorch
-          submodules: recursive
+          submodules: false
           token: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
           persist-credentials: false
+
+      - name: Checkout required submodules (CUDA CI)
+        env:
+          SUBMODULE_TOKEN: ${{ secrets.PYTORCH_SUBMODULE_TOKEN }}
+        run: bash pytorch/.github/scripts/checkout_submodules.sh --repo pytorch --backend cuda --jobs 8
 
       - name: Checkout BakeLab Triton trim
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -61,7 +66,7 @@ jobs:
             --workdir /workspace/pytorch --env TORCH_CUDA_ARCH_LIST \
             --env MAX_JOBS=2 --env FLASH_ATTENTION_MAX_JOBS=2 \
             --env TRITON_CODEGEN_BACKENDS=nvidia \
-            --env USE_CUDA=1 --env USE_BUNDLED_LIBUV=1 \
+            --env USE_CUDA=1 --env USE_ROCM=0 --env USE_BUNDLED_LIBUV=1 \
             "$image" bash -euc '
               pacman-key --init
               pacman-key --populate archlinux
