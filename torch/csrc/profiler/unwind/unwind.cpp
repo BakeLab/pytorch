@@ -41,6 +41,9 @@ Stats stats() {
 #include <elf.h>
 #include <link.h>
 #include <linux/limits.h>
+#if defined(__aarch64__)
+#include <pthread.h>
+#endif
 #include <algorithm>
 #include <climits>
 #include <cstring>

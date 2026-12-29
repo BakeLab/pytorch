@@ -13,7 +13,7 @@
 namespace at::vec {
 // See Note [CPU_CAPABILITY namespace]
 inline namespace CPU_CAPABILITY {
-#if (defined(__aarch64__) && !defined(CPU_CAPABILITY_SVE256))
+#if defined(__aarch64__)
 
 // vreinterpretq is a register rename, so these replace the stack round trip
 // that CastImpl in vec_base.h otherwise falls back to. Only the types with a
@@ -53,9 +53,6 @@ CAST_TEMPLATE_BIDIRECTIONAL(uint8_t, u8, float, f32)
 CAST_TEMPLATE_BIDIRECTIONAL(uint8_t, u8, double, f64)
 CAST_TEMPLATE_BIDIRECTIONAL(float, f32, double, f64)
 
-// bf16/fp16 vec classes are not available for C10_MOBILE
-#if !defined(C10_MOBILE)
-
 CAST_TEMPLATE_BIDIRECTIONAL(c10::Half, f16, int8_t, s8)
 CAST_TEMPLATE_BIDIRECTIONAL(c10::Half, f16, int16_t, s16)
 CAST_TEMPLATE_BIDIRECTIONAL(c10::Half, f16, int32_t, s32)
@@ -89,8 +86,6 @@ CAST_BF16_TEMPLATE(float, f32)
 CAST_BF16_TEMPLATE(double, f64)
 CAST_BF16_TEMPLATE(c10::Half, f16)
 
-#endif // !defined(C10_MOBILE)
-
-#endif // defined(__aarch64__) && !defined(CPU_CAPABILITY_SVE256)
+#endif // defined(__aarch64__)
 } // namespace CPU_CAPABILITY
 } // namespace at::vec

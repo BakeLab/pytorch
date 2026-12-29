@@ -380,40 +380,6 @@ struct VecConvert<
 };
 #endif
 
-#if defined(__ARM_FEATURE_BF16)
-
-template <>
-struct VecConvert<float, 1, BFloat16, 1> {
-  static inline VectorizedN<float, 1> apply(
-      const VectorizedN<BFloat16, 1>& src) {
-    VectorizedN<float, 1> res;
-    std::tie(res[0], std::ignore) = convert_bfloat16_float(src[0]);
-    return res;
-  }
-};
-
-template <>
-struct VecConvert<float, 2, BFloat16, 1> {
-  static inline VectorizedN<float, 2> apply(
-      const VectorizedN<BFloat16, 1>& src) {
-    VectorizedN<float, 2> res;
-    std::tie(res[0], res[1]) = convert_bfloat16_float(src[0]);
-    return res;
-  }
-};
-
-template <>
-struct VecConvert<BFloat16, 1, float, 2> {
-  static inline VectorizedN<BFloat16, 1> apply(
-      const VectorizedN<float, 2>& src) {
-    VectorizedN<BFloat16, 1> res;
-    res[0] = convert_float_bfloat16(src[0], src[1]);
-    return res;
-  }
-};
-
-#endif // defined(__ARM_FEATURE_BF16)
-
 template <typename src_t>
 struct VecConvert<
     float,

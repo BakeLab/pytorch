@@ -852,9 +852,11 @@ if(USE_MSLK)
   string(APPEND CMAKE_CXX_FLAGS " -DUSE_MSLK")
 endif()
 
-# Enable sleef on macOS with Apple silicon by default
-if((${CMAKE_SYSTEM_NAME} STREQUAL "Darwin") AND ("${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "arm64"))
-  message(STATUS "Running on macOS with Apple silicon")
+# Enable sleef on AArch64 (Linux and macOS Apple silicon) by default
+if(CPU_AARCH64)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    message(STATUS "Running on macOS with Apple silicon")
+  endif()
   string(APPEND CMAKE_CXX_FLAGS " -DAT_BUILD_ARM_VEC256_WITH_SLEEF")
   add_compile_definitions(AT_BUILD_ARM_VEC256_WITH_SLEEF)
 endif()

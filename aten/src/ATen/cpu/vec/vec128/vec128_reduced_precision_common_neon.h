@@ -134,13 +134,13 @@ struct Vectorized16 {
         static_cast<const Derived*>(this)->isnan());
   }
   Derived real() const {
-    return *this;
+    return *static_cast<const Derived*>(this);
   }
   Derived imag() const {
     return Derived(0);
   }
   Derived conj() const {
-    return *this;
+    return *static_cast<const Derived*>(this);
   }
 
   // Sleef does not support FP16/BF16, so many math functions are applied by
