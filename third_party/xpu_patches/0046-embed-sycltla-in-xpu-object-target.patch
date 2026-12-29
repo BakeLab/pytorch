@@ -1,19 +1,19 @@
 diff --git a/src/BuildOnLinux.cmake b/src/BuildOnLinux.cmake
-index d37511b3..1d6374fe 100644
+index bcb4a4a..32b32d0 100644
 --- a/src/BuildOnLinux.cmake
 +++ b/src/BuildOnLinux.cmake
 @@ -8,6 +8,10 @@
-
+ 
  # Build on Linux
-
+ 
 +if(USE_SYCLTLA)
 +  set(BUILD_SEPARATE_OPS OFF)
 +endif()
 +
  set(TORCH_XPU_OPS_LIBRARIES)
  set(SYCL_LINK_LIBRARIES_KEYWORD PRIVATE)
-
-@@ -77,7 +81,13 @@ else()
+ 
+@@ -67,7 +71,13 @@ else()
      torch_xpu_ops
      OBJECT
      CXX_SOURCES  ${ATen_XPU_MKL_SRCS} ${ATen_XPU_NATIVE_CPP_SRCS} ${ATen_XPU_XCCL_SRCS}
@@ -28,10 +28,10 @@ index d37511b3..1d6374fe 100644
    if(USE_C10D_XCCL)
      target_compile_definitions(torch_xpu_ops PRIVATE USE_C10D_XCCL)
      target_link_libraries(torch_xpu_ops  PUBLIC torch::xccl)
-@@ -91,28 +101,6 @@ else()
+@@ -81,29 +91,6 @@ else()
    list(APPEND TORCH_XPU_OPS_LIBRARIES torch_xpu_ops)
  endif()
-
+ 
 -if(USE_SYCLTLA)
 -  set(REPLACE_FLAGS_FOR_SYCLTLA TRUE)
 -  set_build_flags()
@@ -54,6 +54,7 @@ index d37511b3..1d6374fe 100644
 -  set(REPLACE_FLAGS_FOR_SYCLTLA FALSE)
 -  set_build_flags()
 -endif()
-
- set(SYCL_LINK_LIBRARIES_KEYWORD)
-
+-
+ set(REPLACE_FLAGS_FOR_SLEEP TRUE)
+ set_build_flags()
+ set(sycl_lib torch-xpu-ops-sycl-Sleep)

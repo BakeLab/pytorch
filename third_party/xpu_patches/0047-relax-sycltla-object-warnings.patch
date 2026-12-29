@@ -1,8 +1,8 @@
 diff --git a/src/BuildOnLinux.cmake b/src/BuildOnLinux.cmake
-index ae3da83..6ca5bf4 100644
+index 32b32d0..d3313fc 100644
 --- a/src/BuildOnLinux.cmake
 +++ b/src/BuildOnLinux.cmake
-@@ -87,6 +87,12 @@ else()
+@@ -77,6 +77,12 @@ else()
      target_compile_definitions(torch_xpu_ops PRIVATE ${SYCLTLA_COMPILE_DEFINITIONS})
      target_include_directories(torch_xpu_ops PRIVATE ${SYCLTLA_INCLUDE_DIRS})
      target_include_directories(torch_xpu_ops PRIVATE ${ATen_XPU_FLASH_ATTN_DIRS})

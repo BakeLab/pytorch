@@ -1,61 +1,110 @@
 # Fix XCCL test environment setup and distributed runner error propagation.
 diff --git a/test/xpu/distributed/test_c10d_ops_xccl.py b/test/xpu/distributed/test_c10d_ops_xccl.py
-index f8520461..cf36584a 100644
+index f852046..cf36584 100644
 --- a/test/xpu/distributed/test_c10d_ops_xccl.py
 +++ b/test/xpu/distributed/test_c10d_ops_xccl.py
-@@ -37 +37,5 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+@@ -34,7 +34,11 @@ if not c10d.is_available() or not c10d.is_xccl_available():
+ import torch.distributed as dist
+ 
+ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 -from test_c10d_xccl import init_multigpu_helper, requires_xccl
 +from test_c10d_xccl import (
 +    init_multigpu_helper,
 +    requires_xccl,
 +    set_xccl_launcher_env,
 +)
-@@ -61,0 +66,5 @@ class ProcessGroupXCCLOpTest(MultiProcContinuousTest):
+ from torch.testing._internal.common_distributed import MultiProcContinuousTest
+ from torch.testing._internal.common_utils import (
+     instantiate_parametrized_tests,
+@@ -59,6 +63,11 @@ class ProcessGroupXCCLOpTest(MultiProcContinuousTest):
+     def backend_str(cls) -> str:
+         return "xccl"
+ 
 +    @classmethod
 +    def _init_pg(cls, rank, world_size, rdvz_file):
 +        set_xccl_launcher_env(rank, world_size)
 +        super()._init_pg(rank, world_size, rdvz_file)
 +
+     # @classmethod
+     # def opts(cls):
+     #     opts = c10d.ProcessGroupXCCL.Options()
 diff --git a/test/xpu/distributed/test_c10d_xccl.py b/test/xpu/distributed/test_c10d_xccl.py
-index 7dc44f84..d153d89f 100644
+index ec09130..89947dd 100644
 --- a/test/xpu/distributed/test_c10d_xccl.py
 +++ b/test/xpu/distributed/test_c10d_xccl.py
-@@ -66,0 +67,6 @@ def requires_xccl():
+@@ -67,6 +67,12 @@ def requires_xccl():
+     )
+ 
+ 
 +def set_xccl_launcher_env(rank, world_size):
 +    os.environ["CCL_PROCESS_LAUNCHER"] = "none"
 +    os.environ["CCL_LOCAL_RANK"] = str(rank)
 +    os.environ["CCL_LOCAL_SIZE"] = str(world_size)
 +
 +
-@@ -124,0 +131,3 @@ class RendezvousEnvTest(TestCase):
+ def init_multigpu_helper(world_size: int, backend: str):
+     """Multigpu tests are designed to simulate the multi nodes with multi
+     GPUs on each node. Nccl backend requires equal #GPUs in each process.
+@@ -122,6 +128,9 @@ class RendezvousEnvTest(TestCase):
+     def test_common_errors(self):
+         vars = {
+             "WORLD_SIZE": "1",
 +            "CCL_PROCESS_LAUNCHER": "none",
 +            "CCL_LOCAL_RANK": "0",
 +            "CCL_LOCAL_SIZE": "1",
-@@ -215,0 +225,5 @@ class ProcessGroupXCCLTest(MultiProcessTestCase):
+             "RANK": "0",
+             "MASTER_ADDR": "127.0.0.1",
+             "MASTER_PORT": str(common.find_free_port()),
+@@ -216,6 +225,11 @@ class RendezvousEnvTest(TestCase):
+ 
+ 
+ class ProcessGroupXCCLTest(MultiProcessTestCase):
 +    @classmethod
 +    def _run(cls, rank, test_name, file_name, parent_pipe, **kwargs):
 +        set_xccl_launcher_env(rank, cls(test_name).world_size)
 +        super()._run(rank, test_name, file_name, parent_pipe, **kwargs)
 +
+     def _create_process_group_xccl(
+         self, timeout=timedelta(seconds=600), device_id=None
+     ):
 diff --git a/test/xpu/run_distributed.py b/test/xpu/run_distributed.py
-index 2477c801..7202dd9a 100644
+index 9415315..1fb5889 100644
 --- a/test/xpu/run_distributed.py
 +++ b/test/xpu/run_distributed.py
-@@ -16 +15,0 @@ from xpu_test_utils import launch_test
+@@ -13,13 +13,16 @@ import sys
+ from skip_list_dist import skip_dict
+ from xpu_test_utils import launch_test
+ 
 -res = 0
-@@ -20 +19,5 @@ fail_test = []
+ res2 = 0
+ fail_test = []
+ 
+ # -rA prints PASSED lines, which the UT check needs to collect passing cases.
+ os.environ.setdefault("PYTEST_ADDOPTS", "-rA")
 -os.environ["PYTHONPATH"] = "$PYTHONPATH:../../../../test/distributed/pipelining"
 +pipelining_path = os.path.abspath("../../../../test/distributed/pipelining")
 +python_path = os.environ.get("PYTHONPATH")
 +os.environ["PYTHONPATH"] = (
 +    os.pathsep.join((python_path, pipelining_path)) if python_path else pipelining_path
 +)
-@@ -50 +53,4 @@ if ret == 0:
+ # Get the xelink group card affinity
+ ret = os.system("xpu-smi topology -m 2>&1|tee topology.log")
+ if ret == 0:
+@@ -49,7 +52,10 @@ if ret == 0:
+         if len(value) > len(max_affinity):
+             max_affinity = value
+ 
 -    os.environ["ZE_AFFINITY_MASK"] = str(max_affinity)
 +    if max_affinity:
 +        os.environ["ZE_AFFINITY_MASK"] = max_affinity
 +    else:
 +        os.environ.setdefault("ZE_AFFINITY_MASK", "0")
-@@ -79 +85 @@ if fail_test:
+     print(str("ZE_AFFINITY_MASK=" + os.environ.get("ZE_AFFINITY_MASK")))
+ 
+ else:
+@@ -78,4 +84,4 @@ for key in skip_dict:
+ if fail_test:
+     print(",".join(fail_test) + " have failures")
+ 
 -sys.exit(res)
 +sys.exit(res2)
