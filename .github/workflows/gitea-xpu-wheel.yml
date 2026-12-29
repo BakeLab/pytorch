@@ -107,7 +107,8 @@ jobs:
               pacman -Syu --noconfirm --needed \
                 base-devel clang cmake curl git ninja openblas openmp \
                 patchelf pkgconf python python-pip zip openssl \
-                level-zero-headers level-zero-loader ocl-icd opencl-headers
+                intel-compute-runtime level-zero-headers level-zero-loader ocl-icd opencl-headers
+              command -v ocloc
               pacman -Q > /artifacts/arch-packages.txt
               python3 .github/scripts/install_oneapi_2026_2.py
               set +u
