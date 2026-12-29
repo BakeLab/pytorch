@@ -70,8 +70,8 @@ inline namespace CPU_CAPABILITY {
         const Vectorized<uint##bit##_t>& a,                                   \
         const Vectorized<uint##bit##_t>& b,                                   \
         uint64_t count = size());                                             \
-    const uint##bit##_t& operator[](uint idx) const = delete;                 \
-    uint##bit##_t& operator[](uint idx) = delete;                             \
+    const uint##bit##_t& operator[](int idx) const = delete;                  \
+    uint##bit##_t& operator[](int idx) = delete;                              \
     Vectorized<uint##bit##_t> abs() const {                                   \
       return values;                                                          \
     }                                                                         \

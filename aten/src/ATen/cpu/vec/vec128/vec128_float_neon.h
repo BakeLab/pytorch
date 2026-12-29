@@ -341,15 +341,7 @@ class Vectorized<float> {
   }
 #endif
   DEFINE_SLEEF_COMPATIBLE_UNARY_ELEMENTWISE_FUNC(exp)
-#if defined(AT_BUILD_ARM_VEC256_WITH_SLEEF)
-  Vectorized<float> exp2() const {
-    return Vectorized<float>(
-        sve_to_neon(Sleef_exp2fx_u10sve(neon_to_sve(values))));
-  }
-#endif
-#else
   DEFINE_SLEEF_COMPATIBLE_UNARY_ELEMENTWISE_FUNC(exp2)
-#endif
   DEFINE_SLEEF_COMPATIBLE_UNARY_ELEMENTWISE_FUNC(expm1)
   // Implementation copied from Arm Optimized Routine
   // https://github.com/ARM-software/optimized-routines/blob/master/math/aarch64/advsimd/expf.c
@@ -731,6 +723,7 @@ Vectorized<float> inline fnmsub(
   return Vectorized<float>(vnegq_f32(vfmaq_f32(c, a, b)));
 }
 
+#ifndef AT_VEC_CUSTOM_MATH
 inline Vectorized<float> Vectorized<float>::erf() const {
   // constants
   const Vectorized<float> neg_zero_vec(-0.f);

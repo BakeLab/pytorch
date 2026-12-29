@@ -504,7 +504,10 @@ def valid_vec_isa_list() -> list[VecISA]:
     if sys.platform != "linux":
         return isa_list
 
-    if platform.machine() == "x86_64":
+    arch = platform.machine()
+    if arch == "aarch64":
+        isa_list.append(VecNEON())
+    elif arch == "x86_64":
         # The x86 build baseline is x86-64-v3, so a machine that can run this
         # build always has AVX2; only the tiers above it are worth probing.
         _cpu_supported_x86_isa = x86_isa_checker()
