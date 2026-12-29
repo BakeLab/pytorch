@@ -390,18 +390,23 @@ jobs:
           export NVSHMEM_HOME
           $SUDO ldconfig
 
-          # Bound compilation parallelism to available RAM (~4 GiB per nvcc/clang job)
-          # so multi-arch Blackwell CUDA compilations (sm_100/110/120+PTX) do not OOM
-          # 16 GiB ARM64 sandboxes.
+          # Bound compilation parallelism to available RAM (0-swap ARM64 sandboxes)
+          # and serialize heavy 7-arch MSLK CUTLASS + FlashAttention kernels via the
+          # shared flash_attention_compile Ninja job pool.
           mem_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
           mem_gb="$(( mem_kb / 1024 / 1024 ))"
           cpus="$(nproc)"
-          ram_jobs="$(( mem_gb / 4 ))"
+          ram_jobs="$(( mem_gb / 8 ))"
           if (( ram_jobs < 2 )); then ram_jobs=2; fi
-          if (( ram_jobs > 6 )); then ram_jobs=6; fi
+          if (( ram_jobs > 4 )); then ram_jobs=4; fi
           if (( ram_jobs > cpus )); then ram_jobs="$cpus"; fi
           export MAX_JOBS="$ram_jobs"
           export CMAKE_BUILD_PARALLEL_LEVEL="$MAX_JOBS"
+          if (( mem_gb < 48 )); then
+            export FLASH_ATTENTION_MAX_JOBS="1"
+          else
+            export FLASH_ATTENTION_MAX_JOBS="2"
+          fi
           echo "ARM64 build resources: cpus=${cpus}, mem_gb=${mem_gb}, MAX_JOBS=${MAX_JOBS}, NVCC_THREADS=${NVCC_THREADS}, FLASH_ATTENTION_MAX_JOBS=${FLASH_ATTENTION_MAX_JOBS}"
           free -h || true
           df -h "$BUILD_ROOT" || true

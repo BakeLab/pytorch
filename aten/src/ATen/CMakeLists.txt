@@ -438,6 +438,19 @@ IF(USE_MSLK)
 
     set_target_properties(mslk PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+    # Share the heavy CUDA compile pool with flash_attention so multi-arch SM100a/103f/110a
+    # CUTLASS FP4/MXFP8 MSLK kernels do not run concurrently with FlashAttention backward
+    # kernels and OOM memory-constrained (e.g. 37 GiB, 0-swap ARM64) runners.
+    if(FLASH_ATTENTION_MAX_JOBS)
+      get_property(_existing_job_pools GLOBAL PROPERTY JOB_POOLS)
+      if(NOT ";${_existing_job_pools};" MATCHES ";flash_attention_compile=")
+        set_property(GLOBAL APPEND PROPERTY JOB_POOLS
+          flash_attention_compile=${FLASH_ATTENTION_MAX_JOBS})
+      endif()
+      set_property(TARGET mslk PROPERTY JOB_POOL_COMPILE
+        flash_attention_compile)
+    endif()
+
     set(mslk_cuh
       "${MSLK_SRCS}/cutlass/mx8mx8bf16_grouped/"
       "${MSLK_SRCS}/cutlass/f4f4bf16_grouped/"
