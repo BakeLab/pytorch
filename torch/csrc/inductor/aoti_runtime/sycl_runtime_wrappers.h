@@ -5,8 +5,10 @@
 
 #include <level_zero/ze_api.h>
 #include <sycl/sycl.hpp>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>

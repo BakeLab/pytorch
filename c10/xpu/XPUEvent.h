@@ -103,7 +103,6 @@ struct XPUEvent {
 
   void record(const XPUStream& stream) {
     namespace syclex = sycl::ext::oneapi::experimental;
-    const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
     const bool first_record = !isCreated();
     if (first_record) {
       createEvent(stream.device_index());
@@ -201,7 +200,6 @@ struct XPUEvent {
         enable_ipc_,
         "XPUEvent ipc_handle() requires the event to be constructed with enable_ipc=True.");
     if (!isCreated()) {
-      namespace syclex = sycl::ext::oneapi::experimental;
       createEvent(c10::xpu::current_device());
       const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
       if (interp) [[unlikely]] {

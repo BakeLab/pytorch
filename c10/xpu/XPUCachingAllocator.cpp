@@ -224,7 +224,12 @@ struct ExpandableSegment {
                 ,
                 syclex::properties{syclex::enable_ipc{ipc_supported}}
 #endif
-                )});
+                )
+#if SYCL_COMPILER_VERSION >= 20260200
+            ,
+            .shareable_handle = std::nullopt
+#endif
+        });
         auto& mem = handle->handle;
         mem.map(
             ptr_ + i * segment_size_,
@@ -356,7 +361,8 @@ struct ExpandableSegment {
           segment->ptr_ + i * segment->segment_size_,
           segment->segment_size_,
           syclex::address_access_mode::read_write);
-      segment->handles_.emplace_back(Handle{.handle = std::move(mem)});
+      segment->handles_.emplace_back(
+          Handle{.handle = std::move(mem), .shareable_handle = std::nullopt});
     }
     return segment;
 #else
@@ -463,7 +469,7 @@ struct ExpandableSegment {
     sycl::ext::oneapi::experimental::physical_mem handle;
 #if SYCL_COMPILER_VERSION >= 20260200
     std::optional<sycl::ext::oneapi::experimental::ipc::handle_data_t>
-        shareable_handle;
+        shareable_handle = std::nullopt;
 #endif
   };
   struct ShareHeader {
