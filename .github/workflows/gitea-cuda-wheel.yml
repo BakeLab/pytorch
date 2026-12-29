@@ -377,6 +377,15 @@ jobs:
               $SUDO cp -as "$pkg_dir"/lib/*.so* /opt/cuda/lib64/ 2>/dev/null || $SUDO cp -a "$pkg_dir"/lib/*.so* /opt/cuda/lib64/
             fi
           done
+          # Ensure unversioned dev symlinks (e.g. libnccl.so -> libnccl.so.2,
+          # libcusparseLt.so -> libcusparseLt.so.0) exist for CMake find_library.
+          shopt -s nullglob
+          for so in /opt/cuda/lib64/libnccl.so.* /opt/cuda/lib64/libcudnn*.so.* /opt/cuda/lib64/libcusparseLt.so.* /opt/cuda/lib64/libnvshmem*.so.*; do
+            base="${so%%.so.*}.so"
+            [[ -e "$base" ]] || $SUDO ln -sfn "$(basename "$so")" "$base"
+          done
+          shopt -u nullglob
+          ls -lh /opt/cuda/lib64/libnccl* /opt/cuda/lib64/libcusparseLt*
           NVSHMEM_HOME="$(python3 -c 'import importlib.util; print(next(iter(importlib.util.find_spec("nvidia.nvshmem").submodule_search_locations)))')"
           export NVSHMEM_HOME
           $SUDO ldconfig
