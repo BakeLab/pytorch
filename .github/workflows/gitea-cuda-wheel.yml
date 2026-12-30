@@ -452,6 +452,7 @@ jobs:
           bash .ci/pytorch/binary_populate_env.sh
           source "$BINARY_ENV_FILE"
           export PYTORCH_BUILD_VERSION="${PYTORCH_BUILD_VERSION/+cuda.${GPU_ARCH_VERSION}./+cuda.${GPU_ARCH_VERSION}.arm64.}"
+          export PYTORCH_BUILD_VERSION="${PYTORCH_BUILD_VERSION/+${DESIRED_CUDA}./+cuda.${GPU_ARCH_VERSION}.arm64.}"
           export OVERRIDE_PACKAGE_VERSION="$PYTORCH_BUILD_VERSION"
           export CC=/usr/bin/clang
           export CXX=/usr/bin/clang++
@@ -475,7 +476,7 @@ jobs:
           python3 -m pip install --no-deps --force-reinstall "$PYTORCH_FINAL_PACKAGE_DIR"/*.whl
           (
             cd /tmp
-            LD_LIBRARY_PATH="/opt/cuda/lib64:${NVSHMEM_HOME}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            LD_LIBRARY_PATH="/opt/cuda/lib64:/opt/cuda/extras/CUPTI/lib64:${NVSHMEM_HOME}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
               python3 -c "import torch; print(torch.__file__, torch.__version__, torch.version.cuda); assert torch.version.cuda == \"${GPU_ARCH_VERSION}\""
           )
           sha256sum "$BUILD_ROOT"/dist/*.whl
