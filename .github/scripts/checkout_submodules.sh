@@ -75,6 +75,42 @@ if [[ -n "${SUBMODULE_TOKEN:-}" && -n "$AUTH_SERVER" ]]; then
   AUTH_HEADER="AUTHORIZATION: basic ${AUTH_B64}"
 fi
 
+# Optional LAN pull-mirror base for large upstream submodules (Layer B).
+# Automatically enabled on BakeLab Gitea runners unless SUBMODULE_MIRROR_BASE="".
+if [[ -z "${SUBMODULE_MIRROR_BASE+x}" ]]; then
+  if [[ "$AUTH_SERVER" == "https://gitea.int.bb.pub" ]]; then
+    SUBMODULE_MIRROR_BASE="https://gitea.int.bb.pub/upstream-mirrors"
+  else
+    SUBMODULE_MIRROR_BASE=""
+  fi
+fi
+SUBMODULE_MIRROR_BASE="${SUBMODULE_MIRROR_BASE%/}"
+
+mirror_url_for() {
+  local u="$1"
+  [[ -n "$SUBMODULE_MIRROR_BASE" ]] || return 1
+  local norm
+  norm="$(printf '%s' "$u" | tr '[:upper:]' '[:lower:]')"
+  norm="${norm%/}"
+  norm="${norm%.git}"
+  case "$norm" in
+    https://github.com/rocm/composable_kernel)
+      printf '%s/ROCm--composable_kernel.git\n' "$SUBMODULE_MIRROR_BASE" ;;
+    https://github.com/nvidia/cutlass)
+      printf '%s/NVIDIA--cutlass.git\n' "$SUBMODULE_MIRROR_BASE" ;;
+    https://github.com/jwfromm/cutlass)
+      printf '%s/jwfromm--cutlass.git\n' "$SUBMODULE_MIRROR_BASE" ;;
+    https://github.com/intel/sycl-tla)
+      printf '%s/intel--sycl-tla.git\n' "$SUBMODULE_MIRROR_BASE" ;;
+    https://github.com/pytorch/fbgemm)
+      printf '%s/pytorch--fbgemm.git\n' "$SUBMODULE_MIRROR_BASE" ;;
+    https://github.com/meta-pytorch/mslk)
+      printf '%s/meta-pytorch--MSLK.git\n' "$SUBMODULE_MIRROR_BASE" ;;
+    *)
+      return 1 ;;
+  esac
+}
+
 hash_key() {
   local s="$1"
   if command -v sha256sum >/dev/null 2>&1; then
@@ -211,8 +247,22 @@ fetch_commit_into_cache() {
     git_cmd+=(-c "http.${AUTH_SERVER}/.extraheader=${AUTH_HEADER}")
   fi
 
-  local attempt err_log
+  local attempt err_log mirror_url
   err_log="${cache_git}.err"
+
+  if mirror_url="$(mirror_url_for "$url" 2>/dev/null)"; then
+    echo "[lan-mirror] ${label} (${mirror_url} @ ${sha:0:12})"
+    if git -c protocol.version=2 -c fetch.recurseSubmodules=false --git-dir="$cache_git" \
+      fetch --no-tags --depth=1 "$mirror_url" "${sha}:refs/heads/pin-${sha}" >"$err_log" 2>&1; then
+      if git --git-dir="$cache_git" cat-file -e "${sha}^{commit}" 2>/dev/null; then
+        git --git-dir="$cache_git" symbolic-ref HEAD "refs/heads/pin-${sha}"
+        rm -f "$err_log"
+        return 0
+      fi
+    fi
+    echo "[lan-mirror miss] ${label} @ ${sha:0:12}, falling back to ${url}"
+  fi
+
   for attempt in 1 2 3; do
     echo "[fetch #${attempt}] ${label} (${url} @ ${sha:0:12})"
     if "${git_cmd[@]}" --git-dir="$cache_git" fetch --no-tags --depth=1 "$url" "${sha}:refs/heads/pin-${sha}" >"$err_log" 2>&1; then
