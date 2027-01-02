@@ -331,11 +331,11 @@ jobs:
           export PYTORCH_ROOT="$GITHUB_WORKSPACE/pytorch"
           export PYTORCH_FINAL_PACKAGE_DIR="$BUILD_ROOT/dist"
 
-          # Install official NVIDIA CUDA 13.5.0 SBSA toolkit + cuDNN + cuSPARSELt
+          # Install official NVIDIA CUDA 13.5.1 SBSA toolkit + cuDNN + cuSPARSELt
           if [[ ! -x /opt/cuda/bin/nvcc ]]; then
             tmp_cuda="$BUILD_ROOT/cuda-tmp"
             mkdir -p "$tmp_cuda/extract"
-            wget -q "https://developer.download.nvidia.com/compute/cuda/13.5.0/local_installers/cuda_13.5.0_linux_sbsa.run" -O "$tmp_cuda/cuda.run"
+            wget -q "https://developer.download.nvidia.com/compute/cuda/13.5.1/local_installers/cuda_13.5.1_linux_sbsa.run" -O "$tmp_cuda/cuda.run"
             chmod +x "$tmp_cuda/cuda.run"
             $SUDO mkdir -p /opt/cuda /usr/local
             $SUDO env TMPDIR="$tmp_cuda/extract" "$tmp_cuda/cuda.run" --toolkit --silent --override --tmpdir="$tmp_cuda/extract" --toolkitpath=/opt/cuda || { tail -n 100 /var/log/cuda-installer.log 2>/dev/null || true; exit 1; }
